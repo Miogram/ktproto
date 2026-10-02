@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ktproto-mtproto`: generated MTProto service schema
 - `ktproto-api`: generated Telegram API schema, Layer 225 (1569 constructors, 783 functions)
 - `ktproto-session`: auth key exchange with all security checks, msg_id/seq_no generators, error types
+- encrypted mtproto 2.0 session: containers, acks, salts, resends, pings, reconnects, gzip results, bad_msg handling
 - `ktproto-testing`: in-process fake Telegram server (handshake), test fixtures
 - `ktproto-transport`: abridged, intermediate and padded intermediate framing over TCP, quick acks, transport errors, obfuscation
 - `ktproto-crypto`: AES-IGE, AES-CTR, RSA_PAD, pq factorization, DH checks, MTProto 2.0 key derivation

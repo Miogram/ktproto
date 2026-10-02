@@ -55,13 +55,13 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 
 ## M6. encrypted session (`ktproto-session`)
 
-- [ ] encrypt / decrypt with all security checks
-- [ ] msg_id generation and time offset, seq_no rules
-- [ ] salts (initial, bad_server_salt, future salts)
-- [ ] acks, containers, gzip_packed, resend, msgs_state_req handling
-- [ ] bad_msg_notification handling (16/17/32/33/48 ...)
-- [ ] pings (ping_delay_disconnect keep-alive)
-- [ ] tests: unit tests for every rule, fake server scenarios
+- [x] encrypt / decrypt with all security checks
+- [x] msg_id generation and time offset, seq_no rules
+- [x] salts (initial, bad_server_salt, future salts)
+- [x] acks, containers, gzip_packed, resend, msgs_state_req handling
+- [x] bad_msg_notification handling (16/17/32/33/48 ...)
+- [x] pings (ping_delay_disconnect keep-alive)
+- [x] tests: unit tests for every rule, fake server scenarios
 
 ## M7. client (`ktproto-client`)
 

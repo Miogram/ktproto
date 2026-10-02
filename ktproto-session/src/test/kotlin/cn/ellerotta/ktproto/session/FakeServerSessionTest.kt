@@ -1,0 +1,201 @@
+package cn.ellerotta.ktproto.session
+
+import cn.ellerotta.ktproto.api.functions.help.GetConfig
+import cn.ellerotta.ktproto.api.functions.help.GetNearestDc
+import cn.ellerotta.ktproto.api.functions.help.GetPremiumPromo
+import cn.ellerotta.ktproto.api.types.NearestDc
+import cn.ellerotta.ktproto.api.types.UpdatesTooLong
+import cn.ellerotta.ktproto.crypto.SecureRandomSource
+import cn.ellerotta.ktproto.testing.FakeAnswer
+import cn.ellerotta.ktproto.testing.FakeTelegramServer
+import cn.ellerotta.ktproto.tl.TlReader
+import cn.ellerotta.ktproto.transport.MtProtoTransport
+import cn.ellerotta.ktproto.transport.TcpConnection
+import cn.ellerotta.ktproto.transport.TransportOptions
+import cn.ellerotta.ktproto.transport.TransportProtocol
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+/** the encrypted session against the in-process server over real tcp */
+class FakeServerSessionTest {
+    private val random = SecureRandomSource()
+
+    private suspend fun openSession(
+        server: FakeTelegramServer,
+        config: SessionConfig = SessionConfig(fetchFutureSalts = false),
+        options: TransportOptions = TransportOptions(),
+        log: MutableList<String>? = null,
+    ): MtProtoSession {
+        val ids = MessageIdGenerator()
+        val connect = suspend { MtProtoTransport.connect("127.0.0.1", server.port, options, TcpConnection.factory(), random) }
+        val handshake = connect()
+        val key = try {
+            AuthKeyExchange(handshake, listOf(server.publicKey), server.address.handshakeDcId, random, ids).run()
+        } finally {
+            handshake.close()
+        }
+        val logger = log?.let { list -> ProtocolLogger { synchronized(list) { list += it } } }
+        return MtProtoSession(key.authKey, key.serverSalt, ids, random, connect, config, logger).also { it.start() }
+    }
+
+    private fun test(block: suspend CoroutineScope.(FakeTelegramServer) -> Unit) = runBlocking {
+        FakeTelegramServer().use { server -> withTimeout(60_000) { block(server) } }
+    }
+
+    @Test
+    fun simpleCallOverEveryTransport() = test { server ->
+        for (protocol in TransportProtocol.entries) {
+            val session = openSession(server, options = TransportOptions(protocol, obfuscated = protocol == TransportProtocol.PaddedIntermediate))
+            val result = session.invoke(GetNearestDc)
+            assertEquals(server.dcId, result.thisDc, protocol.name)
+            session.close()
+        }
+        assertTrue(server.events.contains("new_session_created"))
+    }
+
+    @Test
+    fun concurrentCallsAreBatchedAndAnswered() = test { server ->
+        val session = openSession(server)
+        val results = coroutineScope { List(30) { async { session.invoke(GetNearestDc) } }.awaitAll() }
+        assertEquals(30, results.size)
+        assertEquals(30, server.executions[GetNearestDc.CONSTRUCTOR_ID])
+        // acknowledgements of the answers reach the server
+        withTimeout(10_000) { while (server.receivedAcks.size < 30) delay(50) }
+        session.close()
+    }
+
+    @Test
+    fun badServerSaltIsRecovered() = test { server ->
+        server.behaviour.rotateSaltOnce = true
+        val session = openSession(server)
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        assertTrue(server.events.contains("bad_server_salt"))
+        session.close()
+    }
+
+    @Test
+    fun badMessageTimeIsRecovered() = test { server ->
+        server.behaviour.badTimeOnce = true
+        val session = openSession(server)
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        assertTrue(server.events.contains("bad_msg_notification 16"))
+        session.close()
+    }
+
+    @Test
+    fun badSeqNoStartsANewSession() = test { server ->
+        server.behaviour.badSeqNoOnce = true
+        val session = openSession(server)
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        assertEquals(2, server.events.count { it == "new_session_created" })
+        session.close()
+    }
+
+    @Test
+    fun gzipPackedResults() = test { server ->
+        server.behaviour.gzipResults = true
+        val session = openSession(server)
+        val config = session.invoke(GetConfig)
+        assertEquals(server.dcId, config.thisDc)
+        session.close()
+    }
+
+    @Test
+    fun answersInContainersWithAcks() = test { server ->
+        server.behaviour.containerizeAnswers = true
+        val session = openSession(server)
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        session.close()
+    }
+
+    @Test
+    fun rpcErrorsBecomeTypedExceptions() = test { server ->
+        server.rpc.on(GetNearestDc.CONSTRUCTOR_ID) { FakeAnswer.Error(420, "FLOOD_WAIT_7") }
+        val session = openSession(server)
+        val flood = assertFailsWith<FloodWaitException> { session.invoke(GetNearestDc) }
+        assertEquals(7, flood.seconds)
+        val unknown = assertFailsWith<RpcException> { session.invoke(GetPremiumPromo) }
+        assertEquals(400, unknown.code)
+        session.close()
+    }
+
+    @Test
+    fun lostAnswerIsResentAfterReconnect() = test { server ->
+        server.behaviour.dropFirstAnswer = true
+        val session = openSession(server, SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100))
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        // the request was executed once; the second delivery came from the server answer cache
+        assertEquals(1, server.executions[GetNearestDc.CONSTRUCTOR_ID])
+        assertTrue(server.events.contains("duplicate request, cached answer"))
+        session.close()
+    }
+
+    @Test
+    fun serverPushesReachTheUnhandledFlow() = test { server ->
+        val session = openSession(server)
+        session.invoke(GetNearestDc)
+        val received = async { session.unhandled.first() }
+        delay(100)
+        server.push(UpdatesTooLong)
+        val bytes = withTimeout(10_000) { received.await() }
+        assertEquals(UpdatesTooLong.CONSTRUCTOR_ID, TlReader(bytes).readInt())
+        session.close()
+    }
+
+    @Test
+    fun pingsAndFutureSalts() = test { server ->
+        val log = mutableListOf<String>()
+        val session = openSession(server, SessionConfig(pingIntervalMillis = 300, fetchFutureSalts = true), log = log)
+        session.invoke(GetNearestDc)
+        withTimeout(10_000) { while (!server.events.contains("ping_delay_disconnect")) delay(50) }
+        assertTrue(server.events.contains("get_future_salts"))
+        withTimeout(10_000) { while (synchronized(log) { log.none { it.startsWith("stored") } }) delay(50) }
+        session.invoke(GetNearestDc)
+        session.close()
+    }
+
+    @Test
+    fun closeFailsPendingCalls() = test { server ->
+        server.behaviour.answerDelayMillis = 5_000
+        val session = openSession(server)
+        coroutineScope {
+            val call = async { runCatching { session.invoke(GetNearestDc) } }
+            delay(300)
+            session.close()
+            assertTrue(call.await().exceptionOrNull() is SessionClosedException)
+        }
+        assertEquals(SessionState.Closed, session.state.value)
+    }
+
+    @Test
+    fun unknownAuthKeyIsFatal() = test { server ->
+        val session = openSession(server)
+        session.invoke(GetNearestDc)
+        server.authKeys.clear()
+        val event = async { session.sessionEvents.first() }
+        val error = assertFailsWith<TransportErrorException> { session.invoke(GetNearestDc) }
+        assertEquals(404, error.code)
+        assertEquals(SessionEvent.AuthKeyInvalid, withTimeout(5_000) { event.await() })
+    }
+
+    @Test
+    fun resultMatchesTheServerObject() = test { server ->
+        server.rpc.on(GetNearestDc.CONSTRUCTOR_ID) { FakeAnswer.Result(NearestDc("ZZ", 9, 8)) }
+        val session = openSession(server)
+        val result = session.invoke(GetNearestDc)
+        assertEquals(NearestDc("ZZ", 9, 8), result)
+        assertContentEquals("ZZ".toByteArray(), result.country.toByteArray())
+        session.close()
+    }
+}

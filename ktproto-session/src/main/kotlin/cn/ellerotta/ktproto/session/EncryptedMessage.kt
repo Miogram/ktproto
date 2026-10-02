@@ -1,0 +1,100 @@
+package cn.ellerotta.ktproto.session
+
+import cn.ellerotta.ktproto.InternalKtprotoApi
+import cn.ellerotta.ktproto.crypto.AesIge
+import cn.ellerotta.ktproto.crypto.AuthKey
+import cn.ellerotta.ktproto.crypto.MtProtoKdf
+import cn.ellerotta.ktproto.crypto.RandomSource
+import cn.ellerotta.ktproto.crypto.constantTimeEquals
+import cn.ellerotta.ktproto.crypto.readLongLe
+import cn.ellerotta.ktproto.tl.TlReader
+import cn.ellerotta.ktproto.tl.TlWriter
+
+/**
+ * a decrypted MTProto 2.0 message
+ * see https://core.telegram.org/mtproto/description#encrypted-message-encrypted-data
+ */
+@InternalKtprotoApi
+public class DecryptedMessage(
+    public val salt: Long,
+    public val sessionId: Long,
+    public val messageId: Long,
+    public val seqNo: Int,
+    public val body: ByteArray,
+)
+
+/** thrown when an incoming encrypted message fails a check; the message must be discarded */
+public class InvalidMessageException(message: String) : MtProtoException(message)
+
+/** encryption and decryption of MTProto 2.0 messages, for both directions */
+@InternalKtprotoApi
+public object EncryptedMessages {
+    private const val HEADER = 32
+    private const val MIN_PADDING = 12
+    private const val MAX_PADDING = 1024
+
+    /** encrypts one message */
+    public fun encrypt(
+        authKey: AuthKey,
+        salt: Long,
+        sessionId: Long,
+        messageId: Long,
+        seqNo: Int,
+        body: ByteArray,
+        random: RandomSource,
+        fromServer: Boolean,
+        extraPaddingBlocks: Int = 0,
+    ): ByteArray {
+        require(body.size % 4 == 0) { "message body must be a multiple of 4 bytes" }
+        require(extraPaddingBlocks in 0..62) { "extraPaddingBlocks out of range" }
+        val unpadded = HEADER + body.size
+        val padding = MIN_PADDING + (16 - (unpadded + MIN_PADDING) % 16) % 16 + 16 * extraPaddingBlocks
+        val w = TlWriter(unpadded + padding)
+        w.writeLong(salt)
+        w.writeLong(sessionId)
+        w.writeLong(messageId)
+        w.writeInt(seqNo)
+        w.writeInt(body.size)
+        w.writeRaw(body)
+        w.writeRaw(random.bytes(padding))
+        val plaintext = w.toByteArray()
+        val msgKey = MtProtoKdf.messageKey(authKey, plaintext, fromServer)
+        val (key, iv) = MtProtoKdf.aesKeyIv(authKey, msgKey, fromServer)
+        val out = TlWriter(24 + plaintext.size)
+        out.writeLong(authKey.id)
+        out.writeRaw(msgKey)
+        out.writeRaw(AesIge.encrypt(plaintext, key, iv))
+        return out.toByteArray()
+    }
+
+    /** reads the `auth_key_id` of an encrypted payload, or null if it is too short */
+    public fun authKeyIdOf(payload: ByteArray): Long? = if (payload.size >= 8) payload.readLongLe(0) else null
+
+    /**
+     * decrypts and verifies one message
+     * see https://core.telegram.org/mtproto/security_guidelines#mtproto-encrypted-messages:
+     */
+    public fun decrypt(authKey: AuthKey, payload: ByteArray, fromServer: Boolean): DecryptedMessage {
+        if (payload.size < 24 + HEADER + 16) throw InvalidMessageException("encrypted message too short")
+        if (payload.readLongLe(0) != authKey.id) throw InvalidMessageException("unknown auth_key_id")
+        val msgKey = payload.copyOfRange(8, 24)
+        val encryptedLength = (payload.size - 24) / 16 * 16
+        val (key, iv) = MtProtoKdf.aesKeyIv(authKey, msgKey, fromServer)
+        val plaintext = AesIge.decrypt(payload.copyOfRange(24, 24 + encryptedLength), key, iv)
+        val expectedKey = MtProtoKdf.messageKey(authKey, plaintext, fromServer)
+        if (!constantTimeEquals(expectedKey, msgKey)) throw InvalidMessageException("msg_key mismatch")
+        val r = TlReader(plaintext)
+        val salt = r.readLong()
+        val sessionId = r.readLong()
+        val messageId = r.readLong()
+        val seqNo = r.readInt()
+        val length = r.readInt()
+        val padding = plaintext.size - HEADER - length
+        if (length < 0 || length % 4 != 0 || padding < MIN_PADDING || padding > MAX_PADDING) {
+            throw InvalidMessageException("invalid message length $length")
+        }
+        val parity = (messageId and 1L) == 1L
+        if (parity != fromServer) throw InvalidMessageException("msg_id has the wrong parity")
+        return DecryptedMessage(salt, sessionId, messageId, seqNo, r.readRaw(length))
+    }
+}

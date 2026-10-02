@@ -91,3 +91,31 @@ source: https://core.telegram.org/mtproto/description
 - msg_id: `(unixtime << 32) | (fraction * 2^32)`, lowest two bits cleared, strictly increasing,
   corrected by the server time offset (`MessageIdGenerator`)
 - seq_no: content-related messages `2n + 1` (then `n++`), others `2n` (`SeqNoGenerator`)
+
+## encrypted messages
+
+source: https://core.telegram.org/mtproto/description, /mtproto/security_guidelines
+
+- layout `auth_key_id | msg_key | aes-ige(salt | session_id | msg_id | seq_no | length | body | padding)`
+- padding 12..1024 bytes, total a multiple of 16
+- receive checks: auth key id, msg_key (constant time, always computed), length and padding range,
+  msg_id parity, session id, replay window of the last 1000 msg_ids
+
+## service messages
+
+source: https://core.telegram.org/mtproto/service_messages,
+https://core.telegram.org/mtproto/service_messages_about_messages
+
+| message | handling in `MtProtoSession` |
+|---------|------------------------------|
+| `msg_container` | sent when more than one message is queued; received ones are unpacked recursively |
+| `rpc_result` | matched by `req_msg_id`; `gzip_packed` unpacked; `rpc_error` -> typed exception |
+| `msgs_ack` | sent for every content-related message; received ones mark requests delivered |
+| `bad_server_salt` | salt replaced, request re-sent with a new msg_id |
+| `bad_msg_notification` | 16/17 time sync + re-send, 20 re-send, 32/33 new session, others fail |
+| `new_session_created` | salt replaced, older requests re-sent, `SessionEvent.NewSession` |
+| `future_salts` | stored, salt chosen by validity window |
+| `ping_delay_disconnect` / `pong` | keep-alive every 60 s with a 75 s disconnect delay |
+| `msg_detailed_info` | ack if the answer was received, `msg_resend_req` otherwise |
+| `msgs_state_req` | answered with `msgs_state_info` |
+| `msg_resend_req` | requested messages re-sent |

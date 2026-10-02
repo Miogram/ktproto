@@ -13,7 +13,7 @@ ktproto-crypto      AES-IGE, AES-CTR, SHA, RSA_PAD, pq factorisation, DH checks,
 ktproto-transport   abridged / intermediate / padded intermediate framing, TCP  [done]
 ktproto-mtproto     generated MTProto service schema (handshake + service messages)  [done]
 ktproto-api         generated Telegram API schema  [done]
-ktproto-session     auth key exchange and the encrypted MTProto session  [handshake done]
+ktproto-session     auth key exchange and the encrypted MTProto session  [done]
 ktproto-client      TelegramClient: RPC, errors, migration, updates
 ktproto-android     Android library (minSdk 31) bundling the above
 ktproto-testing     in-process fake Telegram server for tests  [handshake done]
@@ -45,3 +45,15 @@ calling one method therefore keeps only that method class and the closure of its
 
 declarations that other ktproto modules need but applications should not use are marked with
 `@InternalKtprotoApi` (see [ADR 0003](decisions/0003-internal-api-opt-in.md))
+
+## session data flow
+
+```
+caller --invoke(fn)--> event channel --> session actor --encrypt--> transport --> tcp
+                                              ^                                    |
+             reader coroutine --Incoming------+------------- decrypt <-------------+
+             tick (250 ms) -------------------+  acks, resends, pings
+```
+
+the actor is the only owner of msg_ids, seq_no, salts, pending requests and acks, so the
+session needs no locks; callers suspend on a `CompletableDeferred` per request

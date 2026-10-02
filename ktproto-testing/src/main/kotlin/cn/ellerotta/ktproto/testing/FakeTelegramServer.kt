@@ -77,6 +77,7 @@ public class FakeTelegramServer(
     public val dcId: Int = 2,
     public val test: Boolean = true,
     private val key: FakeServerKey = FakeServerKey.shared,
+    public val rpc: FakeRpcHandler = FakeRpcHandler(),
 ) : AutoCloseable {
     private val random = SecureRandomSource()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -102,6 +103,33 @@ public class FakeTelegramServer(
     public val address: DcAddress get() = DcAddress(dcId, "127.0.0.1", port, test = test)
 
     private val connections = CopyOnWriteArrayList<ServerConnection>()
+
+    /** switches for rare session behaviour */
+    public val behaviour: SessionBehaviour = SessionBehaviour()
+
+    /** other fake dcs announced in `help.getConfig` */
+    public val otherDcs: MutableList<FakeTelegramServer> = CopyOnWriteArrayList()
+
+    /** when set, `initConnection` with another api id fails with `API_ID_INVALID` */
+    @Volatile
+    public var expectedApiId: Int? = null
+
+    /** how often each api method was executed, by constructor number */
+    public val executions: MutableMap<Int, Int> = ConcurrentHashMap()
+
+    /** message ids the client acknowledged */
+    public val receivedAcks: MutableList<Long> = CopyOnWriteArrayList()
+
+    internal val answerCache = ConcurrentHashMap<String, ByteArray>()
+    internal val initialSalts = ConcurrentHashMap<Long, Long>()
+    private val sessions = ConcurrentHashMap<Long, FakeSessionState>()
+
+    internal fun sessionState(sessionId: Long): FakeSessionState = sessions.getOrPut(sessionId) { FakeSessionState() }
+
+    /** pushes [update] to every connection that has an encrypted session */
+    public suspend fun push(update: TlObject) {
+        connections.forEach { it.push(update) }
+    }
 
     init {
         scope.launch {
@@ -232,7 +260,7 @@ public class FakeTelegramServer(
                     }
                     if (state.retried) require(inner.retryId != 0L) { "retry_id must be set after dh_gen_retry" }
                     authKeys[authKey.id] = authKey
-                    connection.serverSalt = MtProtoKdf.initialServerSalt(state.newNonce, state.serverNonce)
+                    initialSalts[authKey.id] = MtProtoKdf.initialServerSalt(state.newNonce, state.serverNonce)
                     events += "dh_gen_ok ${authKey.id}"
                     connection.sendPlain(DhGenOk(state.nonce, state.serverNonce, MtProtoKdf.newNonceHash(state.newNonce, 1, authKey)))
                 }

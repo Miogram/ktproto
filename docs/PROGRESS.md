@@ -62,3 +62,11 @@ ktproto-testing (test)     tests  3  skipped 0  failed 0
 ktproto-transport (test)   tests 11  skipped 0  failed 0
 TOTAL (all modules so far) tests 91  skipped 0  failed 0
 ```
+
+## M6. encrypted session (done)
+
+```
+./gradlew :ktproto-session:test --rerun   (three runs)
+ktproto-session (test)   tests 31  skipped 0  failed 0
+TOTAL (all modules so far)   tests 110  skipped 0  failed 0
+```

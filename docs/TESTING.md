@@ -84,6 +84,12 @@ exits with status 1 if anything failed
 - `AuthKeyExchangeGoldenTest`: the client against the server messages of the official sample
   (exact `set_client_DH_params` bytes, auth key and salt); unknown key, wrong nonce and transport
   error cases
+- `EncryptedMessagesTest`: both directions, padding limits, transport padding, tampering,
+  wrong direction, wrong key, msg_id parity
+- `FakeServerSessionTest`: the session against the fake server over tcp: every transport,
+  30 concurrent calls batched in containers and acknowledged, `bad_server_salt`, bad msg 16 and
+  32, gzip results, containerized answers with acks, rpc errors, a lost answer re-sent after a
+  reconnect without executing twice, pushed updates, pings and future salts, close, unknown key
 - `MessageIdsTest`: msg_id rules, clock going backwards, fraction encoding, time sync, seq_no
   rules, plain message codec (golden bytes of step 1), RPC error classification, handshake DC
   ids, built-in key fingerprints

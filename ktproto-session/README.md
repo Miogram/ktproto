@@ -1,16 +1,16 @@
 # ktproto-session
 
-the MTProto layer above the transport: auth key exchange and the encrypted session
+the mtproto layer above the transport: auth key exchange and the encrypted session
 
-- `AuthKeyExchange`: client side of https://core.telegram.org/mtproto/auth_key with every check
-  of the security guidelines (nonces, fingerprints, answer hash, DH prime and generator, `g_a`
-  and `g_b` ranges, new_nonce hashes in constant time), `dh_gen_retry` handling and optional
-  temporary keys (`p_q_inner_data_temp_dc`)
-- `PlainMessage`: unencrypted message envelope
-- `MessageIdGenerator`, `SeqNoGenerator`: msg_id and seq_no rules
-- `DcAddress`, `TelegramServers`: DC addresses and the built-in RSA keys
-- error types: `MtProtoException`, `AuthKeyExchangeException`, `TransportErrorException`,
+- `AuthKeyExchange`: client side of https://core.telegram.org/mtproto/auth_key with every check of
+  the security guidelines, `dh_gen_retry` handling and optional temporary keys
+- `MtProtoSession`: encrypted mtproto 2.0 session; one actor coroutine owns msg_id/seq_no, salts,
+  acks, containers, resends, pings and reconnects, and matches `rpc_result`s to requests
+- `EncryptedMessages`: encryption and verified decryption of messages in both directions
+- `PlainMessage`, `MessageIdGenerator`, `SeqNoGenerator`
+- `DcAddress`, `TelegramServers`: dc addresses and the built-in rsa keys
+- errors: `MtProtoException`, `AuthKeyExchangeException`, `TransportErrorException`,
   `RpcException`, `FloodWaitException`, `MigrateException`, `BadMessageException`,
-  `SessionClosedException`
+  `SessionClosedException`, `InvalidMessageException`
 
 tests: `./gradlew :ktproto-session:test`
