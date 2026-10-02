@@ -20,7 +20,7 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 
 ## M2. Schema and code generation
 
-- [ ] Script that downloads the current TL schemas from core.telegram.org (`schema/*.tl`)
+- [x] Script that downloads the current TL schemas from core.telegram.org (`schema/*.tl`)
 - [ ] TL parser (constructors, functions, flags, conditional fields, generics, bare types)
 - [ ] Kotlin generator: one class per constructor, sealed interface per multi-constructor type,
       one class per function, per-type decoders (no global registry)

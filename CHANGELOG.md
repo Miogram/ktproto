@@ -11,4 +11,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Project plan and documentation skeleton.
 - Gradle 9.8.0 build with a version catalog and the `ktproto.kotlin-library` convention plugin.
+- `scripts/update-schema.py` and the Layer 225 schemas in `schema/`.
 - `ktproto-core`: TL runtime (`TlWriter`, `TlReader`, `TlObject`, `TlFunction`, gzip helpers).
