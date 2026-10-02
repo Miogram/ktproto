@@ -100,3 +100,12 @@ exits with status 1 if anything failed
 
 - `FakeServerHandshakeTest`: full handshake over loopback TCP for every transport, plain and
   obfuscated; `dh_gen_retry`; `-444` on a wrong DC id
+
+### ktproto-client
+
+`./gradlew :ktproto-client:test`
+
+- `TelegramClientTest` against `FakeCluster` (two fake dcs over tcp): connect and config, one
+  initConnection per session, phone migration and login, cross-dc file download with exported
+  authorization, flood waits, restore from a session file, log out, rejected key replacement,
+  typed rpc errors, decoded updates, stored session encoding

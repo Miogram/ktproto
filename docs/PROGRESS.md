@@ -70,3 +70,11 @@ TOTAL (all modules so far) tests 91  skipped 0  failed 0
 ktproto-session (test)   tests 31  skipped 0  failed 0
 TOTAL (all modules so far)   tests 110  skipped 0  failed 0
 ```
+
+## M7. client (done)
+
+```
+./gradlew :ktproto-client:test :ktproto-testing:test --rerun
+ktproto-client (test)    tests 9  skipped 0  failed 0
+TOTAL (all modules so far)   tests 119  skipped 0  failed 0
+```

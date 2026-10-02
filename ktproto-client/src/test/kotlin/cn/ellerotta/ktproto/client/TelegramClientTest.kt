@@ -1,0 +1,203 @@
+package cn.ellerotta.ktproto.client
+
+import cn.ellerotta.ktproto.api.functions.auth.LogOut
+import cn.ellerotta.ktproto.api.functions.auth.SendCode
+import cn.ellerotta.ktproto.api.functions.auth.SignIn
+import cn.ellerotta.ktproto.api.functions.help.GetNearestDc
+import cn.ellerotta.ktproto.api.functions.users.GetUsers
+import cn.ellerotta.ktproto.api.types.CodeSettings
+import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
+import cn.ellerotta.ktproto.api.types.InputUserSelf
+import cn.ellerotta.ktproto.api.types.UpdatesTooLong
+import cn.ellerotta.ktproto.api.types.User
+import cn.ellerotta.ktproto.api.types.auth.SentCode
+import cn.ellerotta.ktproto.session.FloodWaitException
+import cn.ellerotta.ktproto.session.RpcException
+import cn.ellerotta.ktproto.testing.FakeAnswer
+import cn.ellerotta.ktproto.testing.FakeCluster
+import cn.ellerotta.ktproto.testing.FakeServerKey
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.io.ByteArrayOutputStream
+import java.nio.file.Files
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class TelegramClientTest {
+    private fun config(cluster: FakeCluster, storage: SessionStorage = InMemorySessionStorage(), defaultDc: Int = 2) = ClientConfig(
+        apiId = 12345,
+        apiHash = "hash",
+        testMode = true,
+        dcs = cluster.servers.map { it.address },
+        serverKeys = listOf(FakeServerKey.shared.publicKey),
+        defaultDcId = defaultDc,
+        storage = storage,
+        session = cn.ellerotta.ktproto.session.SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100),
+    )
+
+    private fun test(dcs: Int = 2, block: suspend CoroutineScope.(FakeCluster) -> Unit) = runBlocking {
+        FakeCluster(dcs).use { cluster -> withTimeout(90_000) { block(cluster) } }
+    }
+
+    private suspend fun TelegramClient.login(phone: String): User {
+        val sent = invoke(SendCode(phone, config.apiId, config.apiHash, CodeSettings()))
+        assertIs<SentCode>(sent)
+        val code = phone[5].toString().repeat(5)
+        val authorization = invoke(SignIn(phoneNumber = phone, phoneCodeHash = sent.phoneCodeHash, phoneCode = code))
+        return assertIs<User>((authorization as cn.ellerotta.ktproto.api.types.auth.Authorization).user)
+    }
+
+    @Test
+    fun connectFetchesConfigAndWrapsTheFirstCall() = test { cluster ->
+        val client = TelegramClient(config(cluster))
+        val config = client.connect()
+        assertEquals(2, config.thisDc)
+        assertEquals(ClientState.Ready, client.state.value)
+        assertTrue(cluster.dc(2).events.contains("initConnection 12345"))
+        assertTrue(cluster.dc(2).events.contains("invokeWithLayer ${cn.ellerotta.ktproto.api.LAYER}"))
+        // the dc list now comes from help.getConfig
+        assertEquals(setOf(1, 2), client.dcs.map { it.id }.toSet())
+        // later calls are not wrapped again
+        client.invoke(GetNearestDc)
+        assertEquals(1, cluster.dc(2).events.count { it.startsWith("initConnection") })
+        client.close()
+        assertEquals(ClientState.Closed, client.state.value)
+    }
+
+    @Test
+    fun phoneMigrationMovesTheHomeDcAndLogsIn() = test { cluster ->
+        val client = TelegramClient(config(cluster))
+        client.connect()
+        val changed = async { client.events.first { it is ClientEvent.HomeDcChanged } }
+        val user = client.login("9996611234")
+        assertEquals(1, client.homeDcId)
+        assertEquals(ClientEvent.HomeDcChanged(1), changed.await())
+        assertEquals(user.id, client.userId)
+        // calls now go to dc 1 where the key is logged in
+        val users = client.invoke(GetUsers(listOf(InputUserSelf)))
+        assertEquals(user.id, (users.single() as User).id)
+        client.close()
+    }
+
+    @Test
+    fun authorizationIsImportedForFilesOnAnotherDc() = test { cluster ->
+        val client = TelegramClient(config(cluster, defaultDc = 1))
+        client.connect()
+        client.login("9996612345")
+        val location = InputDocumentFileLocation(FakeCluster.FILE_ID, 1, byteArrayOf(), "")
+        val out = ByteArrayOutputStream()
+        val parts = client.downloadFile(location, size = cluster.fileBytes.size.toLong()).toList()
+        parts.forEach { out.write(it.bytes) }
+        assertContentEquals(cluster.fileBytes, out.toByteArray())
+        assertEquals(listOf(0L, 524288L, 1048576L), parts.map { it.offset })
+        assertEquals(cluster.fileBytes.size.toLong(), parts.last().downloaded)
+        // dc 1 answered FILE_MIGRATE_2, the client exported the authorization and imported it on dc 2
+        assertTrue(cluster.dc(2).events.any { it.startsWith("initConnection") })
+        client.close()
+    }
+
+    @Test
+    fun shortFloodWaitsAreWaitedOut() = test { cluster ->
+        var first = true
+        cluster.dc(2).rpc.on(GetNearestDc.CONSTRUCTOR_ID) {
+            if (first) {
+                first = false
+                FakeAnswer.Error(420, "FLOOD_WAIT_1")
+            } else {
+                FakeAnswer.Result(cn.ellerotta.ktproto.api.types.NearestDc("NL", 2, 2))
+            }
+        }
+        val client = TelegramClient(config(cluster))
+        client.connect()
+        val started = System.currentTimeMillis()
+        assertEquals(2, client.invoke(GetNearestDc).thisDc)
+        assertTrue(System.currentTimeMillis() - started >= 900)
+        cluster.dc(2).rpc.on(GetNearestDc.CONSTRUCTOR_ID) { FakeAnswer.Error(420, "FLOOD_WAIT_600") }
+        assertEquals(600, assertFailsWith<FloodWaitException> { client.invoke(GetNearestDc) }.seconds)
+        client.close()
+    }
+
+    @Test
+    fun sessionIsRestoredFromStorage() = test { cluster ->
+        val file = Files.createTempFile("ktproto", ".session").toFile()
+        file.delete()
+        val storage = FileSessionStorage(file)
+        val first = TelegramClient(config(cluster, storage))
+        first.connect()
+        val user = first.login("9996625555")
+        first.close()
+        val saved = assertNotNull(storage.load())
+        assertEquals(2, saved.homeDcId)
+        assertEquals(user.id, saved.userId)
+        assertTrue(saved.authKeys.containsKey(2))
+
+        val handshakes = cluster.dc(2).events.count { it == "req_pq_multi" }
+        val second = TelegramClient(config(cluster, FileSessionStorage(file)))
+        second.connect()
+        assertEquals(handshakes, cluster.dc(2).events.count { it == "req_pq_multi" }, "no new key exchange")
+        assertEquals(user.id, second.userId)
+        val users = second.invoke(GetUsers(listOf(InputUserSelf)))
+        assertEquals(user.id, (users.single() as User).id)
+        second.invoke(LogOut)
+        assertNull(second.userId)
+        second.close()
+        file.delete()
+    }
+
+    @Test
+    fun rejectedKeyIsReplaced() = test { cluster ->
+        val client = TelegramClient(config(cluster))
+        client.connect()
+        cluster.dc(2).authKeys.clear()
+        val reset = async { client.events.first { it is ClientEvent.AuthKeyReset } }
+        assertEquals(2, client.invoke(GetNearestDc).thisDc)
+        assertEquals(ClientEvent.AuthKeyReset(2), reset.await())
+        assertEquals(2, cluster.dc(2).events.count { it.startsWith("dh_gen_ok") })
+        client.close()
+    }
+
+    @Test
+    fun errorsAreTyped() = test { cluster ->
+        val client = TelegramClient(config(cluster))
+        client.connect()
+        val error = assertFailsWith<RpcException> { client.invoke(SendCode("12345", 1, "x", CodeSettings())) }
+        assertEquals(400, error.code)
+        assertEquals("PHONE_NUMBER_INVALID", error.errorMessage)
+        client.close()
+    }
+
+    @Test
+    fun updatesAreDecoded() = test { cluster ->
+        val client = TelegramClient(config(cluster))
+        client.connect()
+        val update = async { client.updates().first() }
+        delay(200)
+        cluster.dc(2).push(UpdatesTooLong)
+        assertEquals(UpdatesTooLong, withTimeout(10_000) { update.await() })
+        client.close()
+    }
+
+    @Test
+    fun storedSessionEncoding() {
+        val session = StoredSession(
+            homeDcId = 4,
+            testMode = false,
+            authKeys = mapOf(4 to ByteArray(256) { it.toByte() }, 5 to ByteArray(256)),
+            authorizedDcs = setOf(4, 5),
+            userId = 99L,
+            dcs = listOf(cn.ellerotta.ktproto.session.DcAddress(5, "149.154.171.5", 443, media = true)),
+        )
+        assertEquals(session, StoredSession.decode(session.encode()))
+    }
+}

@@ -50,6 +50,16 @@ see [decisions/](decisions/) for ADRs
 - gradle 9.8.0 prints a deprecation warning about `Configuration.setVisible(boolean)`. it comes
   from a third-party plugin applied by the build, not from the build scripts of this repository
 
+## client decisions
+
+- the client does not hard-code dc4/dc5 of the test servers: only dc1-3 are published as test
+  dcs, but every address announced by `help.getConfig` (any dc id, media-only entries included)
+  replaces the built-in list, and migrations to any dc id work
+- download sessions are separate sessions on the regular dc address; media-only endpoints are
+  stored but not used yet
+- the salt of a restored key is not stored; the first message gets `bad_server_salt`, which the
+  session handles
+
 ## blockers
 
 none yet

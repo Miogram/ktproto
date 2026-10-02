@@ -119,3 +119,16 @@ https://core.telegram.org/mtproto/service_messages_about_messages
 | `msg_detailed_info` | ack if the answer was received, `msg_resend_req` otherwise |
 | `msgs_state_req` | answered with `msgs_state_info` |
 | `msg_resend_req` | requested messages re-sent |
+
+## client
+
+source: https://core.telegram.org/api/invoking, /api/datacenter, /api/errors, /api/files
+
+| piece | implementation |
+|-------|----------------|
+| layer | first call of each session is `invokeWithLayer(225, initConnection(api_id, device, ..., query))` |
+| dc migration | `PHONE/NETWORK/USER_MIGRATE_X` change the home dc, `FILE/STATS_MIGRATE_X` repeat on dc X |
+| authorization transfer | `auth.exportAuthorization` on the home dc, `auth.importAuthorization` on the target |
+| flood wait | wait and retry up to the threshold (default 10 s), otherwise `FloodWaitException` |
+| files | `upload.getFile` with 512 kb parts (offset and limit divisible by 4 kb, 1 mb divisible by limit) |
+| key loss | transport error -404 drops the key, a new key is created and the call repeated once |

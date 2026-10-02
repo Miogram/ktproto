@@ -65,16 +65,16 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 
 ## M7. client (`ktproto-client`)
 
-- [ ] `TelegramClient` with `invoke`, `invokeWithLayer` + `initConnection`
-- [ ] error types (`RpcException`, flood wait, migrate errors)
-- [ ] DC migration with authorization export/import
-- [ ] flood wait policy
-- [ ] updates as `Flow`
-- [ ] auth key storage interface
-- [ ] file downloads: chunked `upload.getFile`, `FILE_MIGRATE_X` via `auth.exportAuthorization` /
+- [x] `TelegramClient` with `invoke`, `invokeWithLayer` + `initConnection`
+- [x] error types (`RpcException`, flood wait, migrate errors)
+- [x] DC migration with authorization export/import
+- [x] flood wait policy
+- [x] updates as `Flow`
+- [x] auth key storage interface
+- [x] file downloads: chunked `upload.getFile`, `FILE_MIGRATE_X` via `auth.exportAuthorization` /
       `auth.importAuthorization`, separate sessions for media DCs, progress as a `Flow`
-- [ ] profile photo helper (`inputPeerPhotoFileLocation`, small and big sizes)
-- [ ] tests: fake server end to end
+- [x] profile photo helper (`inputPeerPhotoFileLocation`, small and big sizes)
+- [x] tests: fake server end to end
 
 ## M8. integration tests against Telegram test DCs
 

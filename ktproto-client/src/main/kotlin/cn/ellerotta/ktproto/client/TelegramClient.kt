@@ -1,0 +1,359 @@
+package cn.ellerotta.ktproto.client
+
+import cn.ellerotta.ktproto.api.LAYER
+import cn.ellerotta.ktproto.api.functions.InitConnection
+import cn.ellerotta.ktproto.api.functions.InvokeWithLayer
+import cn.ellerotta.ktproto.api.functions.auth.ExportAuthorization
+import cn.ellerotta.ktproto.api.functions.auth.ImportAuthorization
+import cn.ellerotta.ktproto.api.functions.auth.LogOut
+import cn.ellerotta.ktproto.api.functions.help.GetConfig
+import cn.ellerotta.ktproto.api.types.Config
+import cn.ellerotta.ktproto.api.types.User
+import cn.ellerotta.ktproto.api.types.auth.Authorization
+import cn.ellerotta.ktproto.crypto.AuthKey
+import cn.ellerotta.ktproto.crypto.SecureRandomSource
+import cn.ellerotta.ktproto.session.AuthKeyExchange
+import cn.ellerotta.ktproto.session.DcAddress
+import cn.ellerotta.ktproto.session.FloodWaitException
+import cn.ellerotta.ktproto.session.MessageIdGenerator
+import cn.ellerotta.ktproto.session.MigrateException
+import cn.ellerotta.ktproto.session.MtProtoException
+import cn.ellerotta.ktproto.session.MtProtoSession
+import cn.ellerotta.ktproto.session.SessionClosedException
+import cn.ellerotta.ktproto.session.SessionEvent
+import cn.ellerotta.ktproto.session.SessionState
+import cn.ellerotta.ktproto.session.TransportErrorException
+import cn.ellerotta.ktproto.tl.TlFunction
+import cn.ellerotta.ktproto.transport.MtProtoTransport
+import cn.ellerotta.ktproto.transport.TcpConnection
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** connection state of a [TelegramClient] */
+public enum class ClientState { Disconnected, Connecting, Ready, Closed }
+
+/** notable client events */
+public sealed interface ClientEvent {
+    /** the home dc changed after a `*_MIGRATE_X` error */
+    public data class HomeDcChanged(val dcId: Int) : ClientEvent
+
+    /** the server started a new session; updates may have been lost, call `updates.getDifference` */
+    public data object UpdatesGap : ClientEvent
+
+    /** the auth key of a dc was rejected and replaced; on the home dc this means a new login */
+    public data class AuthKeyReset(val dcId: Int) : ClientEvent
+
+    /** the user logged in (`auth.authorization` received) or out */
+    public data class AuthorizationChanged(val userId: Long?) : ClientEvent
+}
+
+/**
+ * a telegram client over mtproto 2.0
+ *
+ * ```
+ * val client = TelegramClient(ClientConfig(apiId, apiHash, testMode = true))
+ * client.connect()
+ * val config = client.invoke(GetConfig)
+ * ```
+ *
+ * every call goes through [invoke]: the first call of each session is wrapped in
+ * `invokeWithLayer(initConnection(...))`, `*_MIGRATE_X` errors move the call (and for phone, network
+ * and user migrations the home dc) to the right dc, short flood waits are waited out, and auth
+ * keys are created per dc on demand
+ */
+public class TelegramClient(public val config: ClientConfig) {
+    private val random = SecureRandomSource()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val lock = Mutex()
+    private val dcLocks = HashMap<Int, Mutex>()
+    private val sessions = HashMap<Pair<Int, Kind>, DcSession>()
+    private var stored = StoredSession(homeDcId = config.defaultDcId, testMode = config.testMode, dcs = config.dcs)
+    private var loaded = false
+    private var homeJob: Job? = null
+
+    private val stateFlow = MutableStateFlow(ClientState.Disconnected)
+
+    /** connection state of the home dc */
+    public val state: StateFlow<ClientState> = stateFlow.asStateFlow()
+
+    private val updatesFlow = MutableSharedFlow<ByteArray>(extraBufferCapacity = 1024, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** serialized objects pushed by the home dc (mostly `Updates`), see [updates] */
+    public val rawUpdates: SharedFlow<ByteArray> = updatesFlow.asSharedFlow()
+
+    private val eventFlow = MutableSharedFlow<ClientEvent>(extraBufferCapacity = 64)
+
+    /** client events */
+    public val events: SharedFlow<ClientEvent> = eventFlow.asSharedFlow()
+
+    /** current home dc */
+    public val homeDcId: Int get() = stored.homeDcId
+
+    /** id of the logged in user, or null */
+    public val userId: Long? get() = stored.userId
+
+    /** dc addresses known to the client (from the config or `help.getConfig`) */
+    public val dcs: List<DcAddress> get() = stored.dcs
+
+    internal enum class Kind { Main, Download }
+
+    private inner class DcSession(val dcId: Int, val kind: Kind, val session: MtProtoSession) {
+        @Volatile var initialized = false
+        val initLock = Mutex()
+
+        suspend fun <R> call(function: TlFunction<R>): R {
+            if (initialized) return session.invoke(function)
+            return initLock.withLock {
+                if (initialized) return@withLock session.invoke(function)
+                val wrapped = InvokeWithLayer(
+                    layer = LAYER,
+                    query = InitConnection(
+                        apiId = config.apiId,
+                        deviceModel = config.deviceModel,
+                        systemVersion = config.systemVersion,
+                        appVersion = config.appVersion,
+                        systemLangCode = config.systemLangCode,
+                        langPack = config.langPack,
+                        langCode = config.langCode,
+                        query = function,
+                    ),
+                )
+                session.invoke(wrapped).also { initialized = true }
+            }
+        }
+    }
+
+    /**
+     * loads the stored session, makes sure the home dc has an auth key and fetches `help.getConfig`
+     * to learn the current dc addresses
+     */
+    public suspend fun connect(): Config {
+        stateFlow.value = ClientState.Connecting
+        ensureLoaded()
+        val result = invoke(GetConfig)
+        updateDcs(result)
+        return result
+    }
+
+    /** calls [function] on the home dc */
+    public suspend fun <R> invoke(function: TlFunction<R>): R = invokeOn(null, function, Kind.Main)
+
+    /** calls [function] on [dcId], importing the authorization there first if the user is logged in */
+    public suspend fun <R> invokeOn(dcId: Int, function: TlFunction<R>): R = invokeOn(dcId, function, Kind.Main)
+
+    internal suspend fun <R> invokeOn(dcId: Int?, function: TlFunction<R>, kind: Kind): R {
+        ensureLoaded()
+        var target = dcId ?: homeDcId
+        var migrations = 0
+        var floodRetries = 0
+        var keyResets = 0
+        while (true) {
+            val follow = dcId == null && kind == Kind.Main
+            try {
+                val session = sessionFor(target, kind)
+                if (target != homeDcId && stored.userId != null && target !in stored.authorizedDcs) importAuthorization(target, session)
+                val result = session.call(function)
+                afterCall(target, function, result)
+                return result
+            } catch (e: MigrateException) {
+                if (++migrations > MAX_MIGRATIONS) throw e
+                log("${e.errorMessage}: moving to dc ${e.dcId}")
+                if (follow && e.kind in setOf("PHONE", "NETWORK", "USER")) setHomeDc(e.dcId)
+                target = e.dcId
+            } catch (e: FloodWaitException) {
+                if (e.seconds > config.floodWaitThresholdSeconds || ++floodRetries > MAX_FLOOD_RETRIES) throw e
+                log("flood wait ${e.seconds} s")
+                delay(e.seconds * 1000L)
+            } catch (e: TransportErrorException) {
+                if (e.code != 404 || ++keyResets > 1) throw e
+                resetKey(target)
+            } catch (e: SessionClosedException) {
+                if (stateFlow.value == ClientState.Closed || ++keyResets > 1) throw e
+                dropSessions(target)
+            }
+        }
+    }
+
+    private suspend fun importAuthorization(dcId: Int, session: DcSession) {
+        log("exporting authorization to dc $dcId")
+        val exported = invoke(ExportAuthorization(dcId))
+        session.call(ImportAuthorization(exported.id, exported.bytes))
+        lock.withLock { stored = stored.copy(authorizedDcs = stored.authorizedDcs + dcId) }
+        persist()
+    }
+
+    private suspend fun afterCall(dcId: Int, function: TlFunction<*>, result: Any?) {
+        when {
+            result is Authorization -> {
+                val id = (result.user as? User)?.id
+                lock.withLock { stored = stored.copy(userId = id, authorizedDcs = setOf(dcId), homeDcId = dcId) }
+                persist()
+                eventFlow.tryEmit(ClientEvent.AuthorizationChanged(id))
+            }
+            function is LogOut -> {
+                lock.withLock { stored = stored.copy(userId = null, authorizedDcs = emptySet()) }
+                persist()
+                eventFlow.tryEmit(ClientEvent.AuthorizationChanged(null))
+            }
+        }
+    }
+
+    private suspend fun ensureLoaded() {
+        lock.withLock {
+            if (loaded) return
+            config.storage.load()?.takeIf { it.testMode == config.testMode }?.let { saved ->
+                stored = if (saved.dcs.isEmpty()) saved.copy(dcs = config.dcs) else saved
+            }
+            loaded = true
+        }
+    }
+
+    private suspend fun persist() {
+        config.storage.save(lock.withLock { stored })
+    }
+
+    private fun log(line: String) {
+        config.logger?.log(line)
+    }
+
+    private suspend fun setHomeDc(dcId: Int) {
+        lock.withLock { stored = stored.copy(homeDcId = dcId) }
+        persist()
+        eventFlow.tryEmit(ClientEvent.HomeDcChanged(dcId))
+    }
+
+    private suspend fun updateDcs(config: Config) {
+        val obfuscated = this.config.transport.obfuscated
+        val addresses = config.dcOptions
+            .filter { !it.ipv6 && !it.cdn && (!it.tcpoOnly || obfuscated) }
+            .distinctBy { it.id to it.mediaOnly }
+            .map { DcAddress(it.id, it.ipAddress, it.port, test = this.config.testMode, media = it.mediaOnly) }
+        if (addresses.isEmpty()) return
+        log("dc options: ${addresses.filter { !it.media }.joinToString { "dc${it.id} ${it.host}:${it.port}" }}")
+        lock.withLock { stored = stored.copy(dcs = addresses) }
+        persist()
+    }
+
+    private fun address(dcId: Int): DcAddress =
+        stored.dcs.firstOrNull { it.id == dcId && !it.media }
+            ?: config.dcs.firstOrNull { it.id == dcId }
+            ?: throw MtProtoException("no address known for dc $dcId")
+
+    private suspend fun sessionFor(dcId: Int, kind: Kind): DcSession {
+        lock.withLock { sessions[dcId to kind]?.let { return it } }
+        val dcLock = lock.withLock { dcLocks.getOrPut(dcId) { Mutex() } }
+        return dcLock.withLock {
+            lock.withLock { sessions[dcId to kind] }?.let { return@withLock it }
+            val address = address(dcId)
+            val messageIds = MessageIdGenerator()
+            val connect: suspend () -> MtProtoTransport = {
+                MtProtoTransport.connect(address.host, address.port, config.transport, TcpConnection.factory(), random)
+            }
+            val known = lock.withLock { stored.authKeys[dcId] }
+            val key: AuthKey
+            val salt: Long
+            if (known != null) {
+                key = AuthKey(known)
+                salt = 0L // the server answers with bad_server_salt and the right salt
+            } else {
+                log("creating auth key for dc $dcId (${address.host}:${address.port})")
+                val transport = connect()
+                val result = try {
+                    AuthKeyExchange(
+                        transport, config.serverKeys, address.handshakeDcId, random, messageIds,
+                        listener = { log("handshake: $it") },
+                    ).run()
+                } finally {
+                    transport.close()
+                }
+                key = result.authKey
+                salt = result.serverSalt
+                lock.withLock { stored = stored.copy(authKeys = stored.authKeys + (dcId to key.toByteArray())) }
+                persist()
+            }
+            val session = MtProtoSession(key, salt, messageIds, random, connect, config.session, config.logger)
+            session.start()
+            val dcSession = DcSession(dcId, kind, session)
+            lock.withLock { sessions[dcId to kind] = dcSession }
+            watch(dcSession)
+            dcSession
+        }
+    }
+
+    private fun watch(dcSession: DcSession) {
+        val isHome = dcSession.kind == Kind.Main && dcSession.dcId == homeDcId
+        scope.launch {
+            dcSession.session.sessionEvents.collect { event ->
+                when (event) {
+                    is SessionEvent.NewSession -> if (dcSession.dcId == homeDcId) eventFlow.tryEmit(ClientEvent.UpdatesGap)
+                    SessionEvent.AuthKeyInvalid -> resetKey(dcSession.dcId)
+                }
+            }
+        }
+        if (isHome && dcSession.kind == Kind.Main) {
+            homeJob?.cancel()
+            homeJob = scope.launch {
+                launch { dcSession.session.unhandled.collect { updatesFlow.tryEmit(it) } }
+                dcSession.session.state.collect { s ->
+                    if (stateFlow.value == ClientState.Closed) return@collect
+                    stateFlow.value = when (s) {
+                        SessionState.Connected -> ClientState.Ready
+                        SessionState.Connecting -> ClientState.Connecting
+                        SessionState.Disconnected -> ClientState.Disconnected
+                        SessionState.Closed -> ClientState.Disconnected
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun resetKey(dcId: Int) {
+        dropSessions(dcId)
+        if (lock.withLock { dcId !in stored.authKeys }) return
+        log("auth key of dc $dcId rejected, creating a new one")
+        lock.withLock {
+            stored = stored.copy(
+                authKeys = stored.authKeys - dcId,
+                authorizedDcs = stored.authorizedDcs - dcId,
+                userId = if (dcId == stored.homeDcId) null else stored.userId,
+            )
+        }
+        persist()
+        eventFlow.tryEmit(ClientEvent.AuthKeyReset(dcId))
+    }
+
+    private suspend fun dropSessions(dcId: Int) {
+        val removed = lock.withLock {
+            val keys = sessions.keys.filter { it.first == dcId }
+            keys.mapNotNull { sessions.remove(it) }
+        }
+        removed.forEach { it.session.close() }
+    }
+
+    /** closes every session; the client cannot be used afterwards */
+    public suspend fun close() {
+        stateFlow.value = ClientState.Closed
+        val all = lock.withLock { sessions.values.toList().also { sessions.clear() } }
+        all.forEach { it.session.close() }
+        scope.cancel()
+    }
+
+    private companion object {
+        const val MAX_MIGRATIONS = 5
+        const val MAX_FLOOD_RETRIES = 3
+    }
+}

@@ -1,0 +1,38 @@
+package cn.ellerotta.ktproto.client
+
+import cn.ellerotta.ktproto.crypto.RsaPublicKey
+import cn.ellerotta.ktproto.session.DcAddress
+import cn.ellerotta.ktproto.session.ProtocolLogger
+import cn.ellerotta.ktproto.session.SessionConfig
+import cn.ellerotta.ktproto.session.TelegramServers
+import cn.ellerotta.ktproto.transport.TransportOptions
+
+/**
+ * configuration of a [TelegramClient]
+ *
+ * @property apiId api id from https://my.telegram.org
+ * @property apiHash api hash from https://my.telegram.org
+ * @property testMode use the test servers and the test rsa key
+ * @property dcs addresses for the first connection; replaced by `help.getConfig` later
+ * @property defaultDcId dc used when no session is stored
+ * @property floodWaitThresholdSeconds flood waits up to this long are waited out and retried
+ */
+public data class ClientConfig(
+    val apiId: Int,
+    val apiHash: String,
+    val testMode: Boolean = false,
+    val dcs: List<DcAddress> = if (testMode) TelegramServers.testDcs() else TelegramServers.productionDcs(),
+    val serverKeys: List<RsaPublicKey> = if (testMode) TelegramServers.testKeys() else TelegramServers.productionKeys(),
+    val defaultDcId: Int = 2,
+    val transport: TransportOptions = TransportOptions(),
+    val storage: SessionStorage = InMemorySessionStorage(),
+    val deviceModel: String = "ktproto",
+    val systemVersion: String = System.getProperty("os.name") ?: "unknown",
+    val appVersion: String = "0.1.0",
+    val systemLangCode: String = "en",
+    val langPack: String = "",
+    val langCode: String = "en",
+    val floodWaitThresholdSeconds: Int = 10,
+    val session: SessionConfig = SessionConfig(),
+    val logger: ProtocolLogger? = null,
+)

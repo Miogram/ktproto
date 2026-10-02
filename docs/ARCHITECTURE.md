@@ -14,7 +14,7 @@ ktproto-transport   abridged / intermediate / padded intermediate framing, TCP  
 ktproto-mtproto     generated MTProto service schema (handshake + service messages)  [done]
 ktproto-api         generated Telegram API schema  [done]
 ktproto-session     auth key exchange and the encrypted MTProto session  [done]
-ktproto-client      TelegramClient: RPC, errors, migration, updates
+ktproto-client      TelegramClient: RPC, errors, migration, updates  [done]
 ktproto-android     Android library (minSdk 31) bundling the above
 ktproto-testing     in-process fake Telegram server for tests  [handshake done]
 ```
