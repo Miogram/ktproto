@@ -34,3 +34,12 @@ TOTAL                    tests    47  skipped   0  failed   0
 Generation report: mtproto.tl 33 constructors / 9 functions (4 skipped, all `Object` based),
 api.tl 1569 constructors / 783 functions (0 skipped). The API round-trip test alone checks 4303
 samples.
+
+## M3. Crypto (done)
+
+```
+./gradlew :ktproto-crypto:test
+BUILD SUCCESSFUL in 59s
+ktproto-crypto (test)   tests 18  skipped 0  failed 0
+TOTAL (all modules so far)   tests 65  skipped 0  failed 0
+```

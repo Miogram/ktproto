@@ -9,7 +9,7 @@ Planned layout (see [PLAN.md](PLAN.md)); modules are added milestone by mileston
 
 ```
 ktproto-core        TL runtime: TlWriter, TlReader, TlObject, TlFunction, TlDecoder  [done]
-ktproto-crypto      AES-IGE, AES-CTR, SHA, RSA_PAD, pq factorisation, DH checks, KDF
+ktproto-crypto      AES-IGE, AES-CTR, SHA, RSA_PAD, pq factorisation, DH checks, KDF  [done]
 ktproto-transport   abridged / intermediate / padded intermediate framing, TCP
 ktproto-mtproto     generated MTProto service schema (handshake + service messages)  [done]
 ktproto-api         generated Telegram API schema  [done]
@@ -40,3 +40,8 @@ TL classes are generated at build time from `schema/*.tl` by the `ktproto.tl-sch
 - no global registry, no reflection, no static initializers with side effects.
 
 Calling one method therefore keeps only that method class and the closure of its result type.
+
+## Public API boundary
+
+Declarations that other ktproto modules need but applications should not use are marked with
+`@InternalKtprotoApi` (see [ADR 0003](decisions/0003-internal-api-opt-in.md)).

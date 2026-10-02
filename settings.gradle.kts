@@ -20,3 +20,4 @@ rootProject.name = "ktproto"
 include(":ktproto-core")
 include(":ktproto-mtproto")
 include(":ktproto-api")
+include(":ktproto-crypto")

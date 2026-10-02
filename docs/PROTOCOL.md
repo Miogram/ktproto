@@ -37,3 +37,18 @@ Sources: https://core.telegram.org/mtproto/TL, https://core.telegram.org/mtproto
 | type with one constructor | the constructor class |
 | type with several constructors | `sealed interface Type<Name>` |
 | `{X:Type} query:!X = X` | `class F<X>(query: TlFunction<X>) : TlFunction<X>` |
+
+## Cryptography
+
+| Piece | Implementation | Source |
+|-------|----------------|--------|
+| AES-256-IGE | `AesIge`, block chaining over `AES/ECB/NoPadding`, iv = c0 (16) + p0 (16) | /mtproto/description |
+| msg_key | `SHA256(substr(auth_key, 88+x, 32) + plaintext)[8..24]`, x = 0 client, 8 server | /mtproto/description |
+| aes_key, aes_iv | `MtProtoKdf.aesKeyIv` (sha256_a / sha256_b slices) | /mtproto/description |
+| auth_key_id | last 8 bytes of SHA1(auth_key), little endian | /mtproto/description |
+| RSA_PAD | `rsaPad`: pad to 192, reverse, SHA256(temp_key + data), AES-IGE zero iv, xor key, RSA | /mtproto/auth_key 4.1 |
+| tmp_aes_key/iv | `MtProtoKdf.handshakeKeyIv` | /mtproto/auth_key step 6 |
+| new_nonce_hashN | last 16 bytes of SHA1(new_nonce + N + aux_hash) | /mtproto/auth_key step 9 |
+| server salt | new_nonce[0..8] xor server_nonce[0..8] | /mtproto/auth_key step 9 |
+| DH checks | `DhChecks.checkDhParams`, `checkPublicValue` | /mtproto/security_guidelines |
+| pq | `PqFactorization` (Pollard rho, Brent) | /mtproto/auth_key step 3 |

@@ -29,13 +29,13 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 
 ## M3. Crypto (`ktproto-crypto`)
 
-- [ ] AES-256-IGE, AES-256-CTR, SHA-1, SHA-256 wrappers
-- [ ] RSA with RSA_PAD, public key fingerprints
-- [ ] pq factorisation (Pollard rho, Brent)
-- [ ] DH parameter validation (safe prime, generator, g_a/g_b ranges)
-- [ ] MTProto 2.0 msg_key and AES key/iv derivation
-- [ ] Constant time comparisons, secure random
-- [ ] Tests: known vectors, the auth key sample, IGE vectors
+- [x] AES-256-IGE, AES-256-CTR, SHA-1, SHA-256 wrappers
+- [x] RSA with RSA_PAD, public key fingerprints
+- [x] pq factorisation (Pollard rho, Brent)
+- [x] DH parameter validation (safe prime, generator, g_a/g_b ranges)
+- [x] MTProto 2.0 msg_key and AES key/iv derivation
+- [x] Constant time comparisons, secure random
+- [x] Tests: known vectors, the auth key sample, IGE vectors
 
 ## M4. Transports (`ktproto-transport`)
 

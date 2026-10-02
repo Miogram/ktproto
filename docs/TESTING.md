@@ -54,3 +54,14 @@ exits with status 1 if anything failed.
 - `GeneratedRoundTripTest`: 4303 samples, every API constructor and non-generic function.
 - `ApiSchemaTest`: layer constant, generic wrappers, flags, shared flag bits, `Bool` and vector
   results, decoder dispatch, `toString`.
+
+### ktproto-crypto
+
+`./gradlew :ktproto-crypto:test`
+
+- `AuthKeySampleCryptoTest`: replays every crypto step of the official auth key sample
+  (tmp key/iv, answer decryption, client data encryption, g_b, auth_key, new_nonce_hash1, pq).
+- `PrimitivesTest`: AES-IGE OpenSSL vectors, AES-CTR NIST vector and streaming, SHA vectors,
+  pq factorization, overflow-safe mulmod, DH parameter and range checks, production key
+  fingerprint, RSA_PAD round trip with a generated key and tamper detection, MTProto 2.0 key
+  derivation vectors, `AuthKey` basics.

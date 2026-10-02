@@ -23,6 +23,8 @@ kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
         allWarningsAsErrors.set(true)
+        // Modules of this repository may use each other's internal APIs.
+        optIn.add("cn.ellerotta.ktproto.InternalKtprotoApi")
     }
 }
 

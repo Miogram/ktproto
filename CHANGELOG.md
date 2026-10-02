@@ -15,4 +15,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - TL parser and Kotlin code generator (`ktproto.tl-schema` plugin) with generated round-trip samples.
 - `ktproto-mtproto`: generated MTProto service schema.
 - `ktproto-api`: generated Telegram API schema, Layer 225 (1569 constructors, 783 functions).
+- `ktproto-crypto`: AES-IGE, AES-CTR, RSA_PAD, pq factorization, DH checks, MTProto 2.0 key derivation.
+- `InternalKtprotoApi` opt-in marker for cross-module internals.
 - `ktproto-core`: TL runtime (`TlWriter`, `TlReader`, `TlObject`, `TlFunction`, gzip helpers).
