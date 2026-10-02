@@ -47,11 +47,11 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 
 ## M5. Auth key exchange (`ktproto-session`)
 
-- [ ] Plain (unencrypted) message envelope
-- [ ] req_pq_multi, req_DH_params, set_client_DH_params, retry handling
-- [ ] All nonce, hash, fingerprint and DH checks
-- [ ] Fake server (`ktproto-testing`) that performs the server side of the handshake
-- [ ] Tests: golden sample replay, fake server handshake
+- [x] Plain (unencrypted) message envelope
+- [x] req_pq_multi, req_DH_params, set_client_DH_params, retry handling
+- [x] All nonce, hash, fingerprint and DH checks
+- [x] Fake server (`ktproto-testing`) that performs the server side of the handshake
+- [x] Tests: golden sample replay, fake server handshake
 
 ## M6. Encrypted session (`ktproto-session`)
 

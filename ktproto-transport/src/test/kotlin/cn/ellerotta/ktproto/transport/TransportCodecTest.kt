@@ -2,6 +2,7 @@ package cn.ellerotta.ktproto.transport
 
 import cn.ellerotta.ktproto.crypto.RandomSource
 import cn.ellerotta.ktproto.crypto.SecureRandomSource
+import cn.ellerotta.ktproto.testing.PipeConnection
 import kotlinx.coroutines.test.runTest
 import kotlin.random.Random
 import kotlin.test.Test

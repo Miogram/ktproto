@@ -52,3 +52,13 @@ BUILD SUCCESSFUL in 18s
 ktproto-transport (test)   tests 11  skipped 0  failed 0
 TOTAL (all modules so far)   tests 76  skipped 0  failed 0
 ```
+
+## M5. Auth key exchange (done)
+
+```
+./gradlew :ktproto-session:test :ktproto-testing:test :ktproto-transport:test
+ktproto-session (test)     tests 12  skipped 0  failed 0
+ktproto-testing (test)     tests  3  skipped 0  failed 0
+ktproto-transport (test)   tests 11  skipped 0  failed 0
+TOTAL (all modules so far) tests 91  skipped 0  failed 0
+```

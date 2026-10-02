@@ -76,3 +76,21 @@ exits with status 1 if anything failed.
   both directions with and without an MTProxy secret.
 - `TcpTransportTest`: real loopback TCP exchange for every protocol, plain and obfuscated,
   connect failure and peer close.
+
+### ktproto-session
+
+`./gradlew :ktproto-session:test`
+
+- `AuthKeyExchangeGoldenTest`: the client against the server messages of the official sample
+  (exact `set_client_DH_params` bytes, auth key and salt); unknown key, wrong nonce and transport
+  error cases.
+- `MessageIdsTest`: msg_id rules, clock going backwards, fraction encoding, time sync, seq_no
+  rules, plain message codec (golden bytes of step 1), RPC error classification, handshake DC
+  ids, built-in key fingerprints.
+
+### ktproto-testing (fake server)
+
+`./gradlew :ktproto-testing:test`
+
+- `FakeServerHandshakeTest`: full handshake over loopback TCP for every transport, plain and
+  obfuscated; `dh_gen_retry`; `-444` on a wrong DC id.

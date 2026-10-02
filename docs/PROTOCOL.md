@@ -66,3 +66,28 @@ Source: https://core.telegram.org/mtproto/mtproto-transports
 Incoming quick acks and transport errors (negative 32-bit codes) are returned as separate
 `TransportPacket` variants. Obfuscation follows the pseudocode on the transports page (64-byte
 init payload, AES-256-CTR both ways, protocol tag at offset 56).
+
+## Auth key exchange
+
+Source: https://core.telegram.org/mtproto/auth_key. Implementation: `AuthKeyExchange`.
+
+| Step | Message | Checks |
+|------|---------|--------|
+| 1-2 | `req_pq_multi` -> `resPQ` | nonce equal, a known fingerprint offered |
+| 3 | factorize `pq` | `p < q`, `p * q == pq` |
+| 4-5 | `req_DH_params` with `RSA_PAD(p_q_inner_data_dc)` | data <= 144 bytes |
+| 6 | `server_DH_params_ok` | nonces, SHA-1 of the answer, padding < 16, safe prime, generator, `g_a` range |
+| 7 | `set_client_DH_params` | `g_b` range, `retry_id` = previous aux hash on retry |
+| 9 | `dh_gen_ok` / `dh_gen_retry` / `dh_gen_fail` | nonces, `new_nonce_hash1/2/3` in constant time |
+
+The first salt is `new_nonce[0..8] xor server_nonce[0..8]`; `server_time` sets the time offset of
+the msg_id generator. The DC id sent in `p_q_inner_data_dc` is +10000 for test DCs and negative
+for media DCs.
+
+## Message identifiers and sequence numbers
+
+Source: https://core.telegram.org/mtproto/description
+
+- msg_id: `(unixtime << 32) | (fraction * 2^32)`, lowest two bits cleared, strictly increasing,
+  corrected by the server time offset (`MessageIdGenerator`).
+- seq_no: content-related messages `2n + 1` (then `n++`), others `2n` (`SeqNoGenerator`).

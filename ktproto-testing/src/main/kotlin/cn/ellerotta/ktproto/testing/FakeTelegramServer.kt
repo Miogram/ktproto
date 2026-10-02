@@ -1,0 +1,262 @@
+package cn.ellerotta.ktproto.testing
+
+import cn.ellerotta.ktproto.crypto.AesIge
+import cn.ellerotta.ktproto.crypto.AuthKey
+import cn.ellerotta.ktproto.crypto.DhChecks
+import cn.ellerotta.ktproto.crypto.MtProtoKdf
+import cn.ellerotta.ktproto.crypto.RsaPublicKey
+import cn.ellerotta.ktproto.crypto.SecureRandomSource
+import cn.ellerotta.ktproto.crypto.constantTimeEquals
+import cn.ellerotta.ktproto.crypto.rsaUnpad
+import cn.ellerotta.ktproto.crypto.sha1
+import cn.ellerotta.ktproto.crypto.toFixedBytes
+import cn.ellerotta.ktproto.crypto.toUnsignedBytes
+import cn.ellerotta.ktproto.crypto.unsignedBigInteger
+import cn.ellerotta.ktproto.mtproto.functions.ReqDHParams
+import cn.ellerotta.ktproto.mtproto.functions.ReqPqMulti
+import cn.ellerotta.ktproto.mtproto.functions.SetClientDHParams
+import cn.ellerotta.ktproto.mtproto.types.ClientDHInnerData
+import cn.ellerotta.ktproto.mtproto.types.DhGenOk
+import cn.ellerotta.ktproto.mtproto.types.DhGenRetry
+import cn.ellerotta.ktproto.mtproto.types.PQInnerDataDc
+import cn.ellerotta.ktproto.mtproto.types.PQInnerDataTempDc
+import cn.ellerotta.ktproto.mtproto.types.ResPQ
+import cn.ellerotta.ktproto.mtproto.types.ServerDHInnerData
+import cn.ellerotta.ktproto.mtproto.types.ServerDHParamsOk
+import cn.ellerotta.ktproto.session.DcAddress
+import cn.ellerotta.ktproto.session.PlainMessage
+import cn.ellerotta.ktproto.tl.TlObject
+import cn.ellerotta.ktproto.tl.TlReader
+import cn.ellerotta.ktproto.tl.toByteArray
+import cn.ellerotta.ktproto.transport.MtProtoTransport
+import cn.ellerotta.ktproto.transport.TcpConnection
+import cn.ellerotta.ktproto.transport.TransportPacket
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.math.BigInteger
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.SocketException
+import java.security.KeyPairGenerator
+import java.security.interfaces.RSAPrivateKey
+import java.security.interfaces.RSAPublicKey
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** RSA key pair of the fake server. Generating a 2048-bit key is slow, so tests share one. */
+public class FakeServerKey private constructor(
+    public val publicKey: RsaPublicKey,
+    internal val modulus: BigInteger,
+    internal val privateExponent: BigInteger,
+) {
+    public companion object {
+        /** A key generated once per test JVM. */
+        public val shared: FakeServerKey by lazy { generate() }
+
+        /** Generates a new 2048-bit key pair. */
+        public fun generate(): FakeServerKey {
+            val generator = KeyPairGenerator.getInstance("RSA")
+            generator.initialize(2048)
+            val pair = generator.generateKeyPair()
+            val pub = pair.public as RSAPublicKey
+            val priv = pair.private as RSAPrivateKey
+            return FakeServerKey(RsaPublicKey(pub.modulus, pub.publicExponent), priv.modulus, priv.privateExponent)
+        }
+    }
+}
+
+/**
+ * An in-process MTProto server on a loopback TCP port, used to run the full client flow offline.
+ *
+ * It implements the server side of the auth key exchange (https://core.telegram.org/mtproto/auth_key)
+ * with its own RSA key and the published DH prime. Behaviour switches let tests trigger rare
+ * server answers.
+ *
+ * @param dcId DC number this server pretends to be.
+ * @param test whether it is a test DC (the handshake DC id must then be `dcId + 10000`).
+ */
+public class FakeTelegramServer(
+    public val dcId: Int = 2,
+    public val test: Boolean = true,
+    private val key: FakeServerKey = FakeServerKey.shared,
+) : AutoCloseable {
+    private val random = SecureRandomSource()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val listener = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
+
+    /** Auth keys created by this server, by key id. Tests may also insert keys. */
+    public val authKeys: MutableMap<Long, AuthKey> = ConcurrentHashMap()
+
+    /** Human readable log of what the server received and did, for assertions and debugging. */
+    public val events: MutableList<String> = CopyOnWriteArrayList()
+
+    /** Answer the first `set_client_DH_params` with `dh_gen_retry`. */
+    @Volatile
+    public var retryDhOnce: Boolean = false
+
+    /** The server public key, to be passed to the client as its server key. */
+    public val publicKey: RsaPublicKey get() = key.publicKey
+
+    /** TCP port of the server. */
+    public val port: Int get() = listener.localPort
+
+    /** Address for the client configuration. */
+    public val address: DcAddress get() = DcAddress(dcId, "127.0.0.1", port, test = test)
+
+    private val connections = CopyOnWriteArrayList<ServerConnection>()
+
+    init {
+        scope.launch {
+            while (isActive) {
+                val socket = try {
+                    listener.accept()
+                } catch (_: SocketException) {
+                    break
+                }
+                launch { handle(socket) }
+            }
+        }
+    }
+
+    /** Closes every open client connection (the server keeps listening). */
+    public fun dropConnections() {
+        connections.forEach { it.transport.close() }
+    }
+
+    override fun close() {
+        listener.close()
+        dropConnections()
+        scope.cancel()
+    }
+
+    private suspend fun handle(socket: java.net.Socket) {
+        val transport = try {
+            MtProtoTransport.accept(TcpConnection.wrap(socket), random)
+        } catch (e: Exception) {
+            events += "accept failed: ${e.message}"
+            socket.close()
+            return
+        }
+        val connection = ServerConnection(this, transport, random)
+        connections += connection
+        try {
+            while (true) {
+                val packet = transport.receive()
+                if (packet !is TransportPacket.Payload) continue
+                val bytes = packet.bytes
+                if (bytes.size >= 8 && TlReader(bytes).readLong() == 0L) {
+                    handshake.handle(connection, PlainMessage.decode(bytes))
+                } else {
+                    connection.onEncrypted(bytes)
+                }
+            }
+        } catch (e: Exception) {
+            events += "connection closed: ${e::class.simpleName}: ${e.message}"
+        } finally {
+            connections -= connection
+            transport.close()
+        }
+    }
+
+    private val handshake = HandshakeHandler()
+
+    /** Server side of the auth key exchange. */
+    private inner class HandshakeHandler {
+        suspend fun handle(connection: ServerConnection, message: PlainMessage) {
+            val reader = TlReader(message.body)
+            val state = connection.handshake
+            when (reader.peekInt()) {
+                ReqPqMulti.CONSTRUCTOR_ID -> {
+                    val request = ReqPqMulti.decode(reader)
+                    events += "req_pq_multi"
+                    val p = BigInteger.probablePrime(31, java.security.SecureRandom())
+                    var q = BigInteger.probablePrime(31, java.security.SecureRandom())
+                    while (q == p) q = BigInteger.probablePrime(31, java.security.SecureRandom())
+                    state.nonce = request.nonce
+                    state.serverNonce = random.bytes(16)
+                    state.pq = p.multiply(q)
+                    connection.sendPlain(ResPQ(request.nonce, state.serverNonce, state.pq.toUnsignedBytes(), listOf(publicKey.fingerprint)))
+                }
+                ReqDHParams.CONSTRUCTOR_ID -> {
+                    val request = ReqDHParams.decode(reader)
+                    events += "req_DH_params"
+                    require(constantTimeEquals(request.nonce, state.nonce)) { "nonce" }
+                    require(constantTimeEquals(request.serverNonce, state.serverNonce)) { "server_nonce" }
+                    require(request.publicKeyFingerprint == publicKey.fingerprint) { "fingerprint" }
+                    require(unsignedBigInteger(request.p).multiply(unsignedBigInteger(request.q)) == state.pq) { "p*q" }
+                    val data = rsaUnpad(request.encryptedData, key.modulus, key.privateExponent)
+                    val innerReader = TlReader(data)
+                    val (newNonce, dc) = when (innerReader.peekInt()) {
+                        PQInnerDataDc.CONSTRUCTOR_ID -> PQInnerDataDc.decode(innerReader).let { it.newNonce to it.dc }
+                        PQInnerDataTempDc.CONSTRUCTOR_ID -> PQInnerDataTempDc.decode(innerReader).let { it.newNonce to it.dc }
+                        else -> error("unexpected inner data")
+                    }
+                    if (dc != address.handshakeDcId) {
+                        events += "wrong dc $dc"
+                        connection.sendTransportError(-444)
+                        return
+                    }
+                    state.newNonce = newNonce
+                    state.a = unsignedBigInteger(random.bytes(256))
+                    val g = BigInteger.valueOf(3)
+                    val gA = g.modPow(state.a, DhChecks.KNOWN_SAFE_PRIME)
+                    val answer = ServerDHInnerData(
+                        nonce = state.nonce,
+                        serverNonce = state.serverNonce,
+                        g = 3,
+                        dhPrime = DhChecks.KNOWN_SAFE_PRIME.toUnsignedBytes(),
+                        gA = gA.toUnsignedBytes(),
+                        serverTime = (System.currentTimeMillis() / 1000).toInt(),
+                    ).toByteArray()
+                    val withHash = sha1(answer) + answer
+                    val padded = withHash + random.bytes((16 - withHash.size % 16) % 16)
+                    val (tmpKey, tmpIv) = MtProtoKdf.handshakeKeyIv(newNonce, state.serverNonce)
+                    connection.sendPlain(ServerDHParamsOk(state.nonce, state.serverNonce, AesIge.encrypt(padded, tmpKey, tmpIv)))
+                }
+                SetClientDHParams.CONSTRUCTOR_ID -> {
+                    val request = SetClientDHParams.decode(reader)
+                    events += "set_client_DH_params"
+                    val (tmpKey, tmpIv) = MtProtoKdf.handshakeKeyIv(state.newNonce, state.serverNonce)
+                    val decrypted = AesIge.decrypt(request.encryptedData, tmpKey, tmpIv)
+                    val innerReader = TlReader(decrypted, 20)
+                    val inner = ClientDHInnerData.decode(innerReader)
+                    require(constantTimeEquals(sha1(decrypted.copyOfRange(20, innerReader.position)), decrypted.copyOfRange(0, 20))) {
+                        "client data hash"
+                    }
+                    val gB = unsignedBigInteger(inner.gB)
+                    DhChecks.checkPublicValue(gB, DhChecks.KNOWN_SAFE_PRIME, "g_b")
+                    val authKey = AuthKey(gB.modPow(state.a, DhChecks.KNOWN_SAFE_PRIME).toFixedBytes(256))
+                    if (retryDhOnce && !state.retried) {
+                        state.retried = true
+                        events += "dh_gen_retry"
+                        connection.sendPlain(DhGenRetry(state.nonce, state.serverNonce, MtProtoKdf.newNonceHash(state.newNonce, 2, authKey)))
+                        return
+                    }
+                    if (state.retried) require(inner.retryId != 0L) { "retry_id must be set after dh_gen_retry" }
+                    authKeys[authKey.id] = authKey
+                    connection.serverSalt = MtProtoKdf.initialServerSalt(state.newNonce, state.serverNonce)
+                    events += "dh_gen_ok ${authKey.id}"
+                    connection.sendPlain(DhGenOk(state.nonce, state.serverNonce, MtProtoKdf.newNonceHash(state.newNonce, 1, authKey)))
+                }
+                else -> {
+                    events += "unexpected plain message"
+                    connection.sendTransportError(-404)
+                }
+            }
+        }
+    }
+}
+
+/** Per-connection handshake state of the fake server. */
+internal class HandshakeState {
+    var nonce = ByteArray(16)
+    var serverNonce = ByteArray(16)
+    var newNonce = ByteArray(32)
+    var pq: BigInteger = BigInteger.ZERO
+    var a: BigInteger = BigInteger.ZERO
+    var retried = false
+}

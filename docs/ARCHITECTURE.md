@@ -13,10 +13,10 @@ ktproto-crypto      AES-IGE, AES-CTR, SHA, RSA_PAD, pq factorisation, DH checks,
 ktproto-transport   abridged / intermediate / padded intermediate framing, TCP  [done]
 ktproto-mtproto     generated MTProto service schema (handshake + service messages)  [done]
 ktproto-api         generated Telegram API schema  [done]
-ktproto-session     auth key exchange and the encrypted MTProto session
+ktproto-session     auth key exchange and the encrypted MTProto session  [handshake done]
 ktproto-client      TelegramClient: RPC, errors, migration, updates
 ktproto-android     Android library (minSdk 31) bundling the above
-ktproto-testing     in-process fake Telegram server for tests
+ktproto-testing     in-process fake Telegram server for tests  [handshake done]
 ```
 
 The protocol modules are plain Kotlin/JVM; only `ktproto-android` is an Android library. See

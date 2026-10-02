@@ -8,3 +8,7 @@ dependencies {
     api(libs.kotlinx.coroutines.core)
     testImplementation(libs.kotlinx.coroutines.test)
 }
+
+dependencies {
+    testImplementation(project(":ktproto-testing"))
+}
