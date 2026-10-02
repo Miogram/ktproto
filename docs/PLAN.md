@@ -6,9 +6,9 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 
 ## M0. Bootstrap
 
-- [ ] Repository identity, README, living documents, journal
-- [ ] Gradle wrapper (latest stable), version catalog, convention plugins in `build-logic`
-- [ ] Module layout decided and documented (ADR)
+- [x] Repository identity, README, living documents, journal
+- [x] Gradle wrapper (latest stable), version catalog, convention plugins in `build-logic`
+- [x] Module layout decided and documented (ADR)
 
 ## M1. TL runtime (`ktproto-core`)
 

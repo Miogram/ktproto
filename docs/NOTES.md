@@ -30,6 +30,14 @@ The production key is the same one listed by tdlib and Telegram Android.
 
 See [decisions/](decisions/) for ADRs.
 
+## Build environment
+
+- The build runs on a memory constrained WSL2 machine (about 11 GB). Heavy Gradle commands are
+  wrapped in `systemd-run --user --scope -p MemoryMax=6G -p MemorySwapMax=2G`, and both the
+  Gradle and Kotlin daemons have explicit heaps in `gradle.properties`.
+- Gradle 9.8.0 prints a deprecation warning about `Configuration.setVisible(boolean)`. It comes
+  from a third-party plugin applied by the build, not from the build scripts of this repository.
+
 ## Blockers
 
 None yet.
