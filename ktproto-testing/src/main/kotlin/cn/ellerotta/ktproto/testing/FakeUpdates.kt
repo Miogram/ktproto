@@ -1,0 +1,264 @@
+package cn.ellerotta.ktproto.testing
+
+import cn.ellerotta.ktproto.api.functions.messages.ReadHistory
+import cn.ellerotta.ktproto.api.functions.messages.SendMessage
+import cn.ellerotta.ktproto.api.functions.updates.GetChannelDifference
+import cn.ellerotta.ktproto.api.functions.updates.GetDifference
+import cn.ellerotta.ktproto.api.functions.updates.GetState
+import cn.ellerotta.ktproto.api.types.Channel
+import cn.ellerotta.ktproto.api.types.ChatPhotoEmpty
+import cn.ellerotta.ktproto.api.types.Dialog
+import cn.ellerotta.ktproto.api.types.InputChannel
+import cn.ellerotta.ktproto.api.types.InputPeerChat
+import cn.ellerotta.ktproto.api.types.InputPeerSelf
+import cn.ellerotta.ktproto.api.types.InputPeerUser
+import cn.ellerotta.ktproto.api.types.Message
+import cn.ellerotta.ktproto.api.types.PeerChannel
+import cn.ellerotta.ktproto.api.types.PeerChat
+import cn.ellerotta.ktproto.api.types.PeerNotifySettings
+import cn.ellerotta.ktproto.api.types.PeerUser
+import cn.ellerotta.ktproto.api.types.TypeInputPeer
+import cn.ellerotta.ktproto.api.types.TypePeer
+import cn.ellerotta.ktproto.api.types.TypeUpdate
+import cn.ellerotta.ktproto.api.types.TypeUpdates
+import cn.ellerotta.ktproto.api.types.UpdateChannelTooLong
+import cn.ellerotta.ktproto.api.types.UpdateDeleteMessages
+import cn.ellerotta.ktproto.api.types.UpdateNewChannelMessage
+import cn.ellerotta.ktproto.api.types.UpdateNewMessage
+import cn.ellerotta.ktproto.api.types.UpdateReadHistoryInbox
+import cn.ellerotta.ktproto.api.types.UpdateShort
+import cn.ellerotta.ktproto.api.types.UpdateShortMessage
+import cn.ellerotta.ktproto.api.types.UpdateShortSentMessage
+import cn.ellerotta.ktproto.api.types.Updates
+import cn.ellerotta.ktproto.api.types.UpdatesTooLong
+import cn.ellerotta.ktproto.api.types.User
+import cn.ellerotta.ktproto.api.types.messages.AffectedMessages
+import cn.ellerotta.ktproto.api.types.updates.ChannelDifference
+import cn.ellerotta.ktproto.api.types.updates.ChannelDifferenceEmpty
+import cn.ellerotta.ktproto.api.types.updates.ChannelDifferenceTooLong
+import cn.ellerotta.ktproto.api.types.updates.Difference
+import cn.ellerotta.ktproto.api.types.updates.DifferenceEmpty
+import cn.ellerotta.ktproto.api.types.updates.DifferenceSlice
+import cn.ellerotta.ktproto.api.types.updates.DifferenceTooLong
+import cn.ellerotta.ktproto.api.types.updates.State
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * the server side of https://core.telegram.org/api/updates for the account of a [FakeCluster]:
+ * a common box with pts, qts and seq, and channels with their own pts. [message],
+ * [channelMessage] and [deleteMessages] change the boxes and push the change to every connected
+ * client; with `push = false` the client only learns about it through `updates.getDifference` or
+ * `updates.getChannelDifference`, which is how tests make gaps
+ */
+public class FakeUpdates internal constructor(private val servers: List<FakeTelegramServer>) {
+    private class Event(val pts: Int, val count: Int, val update: TypeUpdate, val message: Message?)
+
+    private class FakeChannel(val id: Long, val accessHash: Long, val title: String) {
+        var pts = 1
+        val events = mutableListOf<Event>()
+    }
+
+    private val lock = Any()
+    private val events = mutableListOf<Event>()
+    private val channels = HashMap<Long, FakeChannel>()
+    private var nextMessageId = 1
+
+    /** pts of the common box */
+    public var pts: Int = 1
+        private set
+
+    /** qts of the common box */
+    public var qts: Int = 0
+        private set
+
+    /** seq of the `updates` containers pushed so far */
+    public var seq: Int = 0
+        private set
+
+    /** at most this many events per `updates.getDifference`, more make an `updates.differenceSlice` */
+    @Volatile public var sliceSize: Int = 100
+
+    /** a client further behind than this gets `updates.differenceTooLong` */
+    @Volatile public var tooLongAfter: Int = 1000
+
+    /** every `updates.getDifference` request as `pts`, in order */
+    public val differenceRequests: MutableList<Int> = CopyOnWriteArrayList()
+
+    /** every `updates.getChannelDifference` request as `channel id to pts`, in order */
+    public val channelDifferenceRequests: MutableList<Pair<Long, Int>> = CopyOnWriteArrayList()
+
+    private fun now() = (System.currentTimeMillis() / 1000).toInt()
+
+    /** a user the fake messages come from */
+    public fun user(id: Long): User = User(id = id, accessHash = id * 3, firstName = "User", lastName = "$id")
+
+    /** creates channel [id], known to clients through the `chats` of its updates */
+    public fun channel(id: Long, title: String = "Channel $id"): Channel = synchronized(lock) {
+        channels.getOrPut(id) { FakeChannel(id, id * 11, title) }.let(::channelOf)
+    }
+
+    /** pts of channel [id] */
+    public fun channelPts(id: Long): Int = synchronized(lock) { channels.getValue(id).pts }
+
+    private fun channelOf(channel: FakeChannel) =
+        Channel(id = channel.id, accessHash = channel.accessHash, title = channel.title, photo = ChatPhotoEmpty, date = 0, broadcast = true)
+
+    /**
+     * a new private message from [fromId]; pushed as `updateShortMessage`, or as an `updates`
+     * container with the next seq when [container] is set
+     */
+    public suspend fun message(fromId: Long, text: String, push: Boolean = true, container: Boolean = false): Message {
+        val (message, pushed) = synchronized(lock) {
+            pts += 1
+            val message = Message(id = nextMessageId++, fromId = PeerUser(fromId), peerId = PeerUser(fromId), date = now(), message = text)
+            events += Event(pts, 1, UpdateNewMessage(message, pts, 1), message)
+            val pushed: TypeUpdates = if (container) {
+                seq += 1
+                Updates(listOf(UpdateNewMessage(message, pts, 1)), listOf(user(fromId)), emptyList(), message.date, seq)
+            } else {
+                UpdateShortMessage(id = message.id, userId = fromId, message = text, pts = pts, ptsCount = 1, date = message.date)
+            }
+            message to pushed
+        }
+        last = pushed
+        if (push) push(pushed)
+        return message
+    }
+
+    /** deletes [ids] for the account, a common pts event without a message */
+    public suspend fun deleteMessages(ids: List<Int>, push: Boolean = true) {
+        val update = synchronized(lock) {
+            pts += ids.size
+            UpdateDeleteMessages(ids, pts, ids.size).also { events += Event(pts, ids.size, it, null) }
+        }
+        val pushed = UpdateShort(update, now())
+        last = pushed
+        if (push) push(pushed)
+    }
+
+    /** a new post in channel [channelId] (created on demand), pushed with the channel in `chats` */
+    public suspend fun channelMessage(channelId: Long, text: String, push: Boolean = true): Message {
+        val (message, pushed) = synchronized(lock) {
+            val channel = channels.getOrPut(channelId) { FakeChannel(channelId, channelId * 11, "Channel $channelId") }
+            channel.pts += 1
+            val message = Message(id = channel.pts, peerId = PeerChannel(channelId), date = now(), message = text, post = true)
+            channel.events += Event(channel.pts, 1, UpdateNewChannelMessage(message, channel.pts, 1), message)
+            message to Updates(listOf(UpdateNewChannelMessage(message, channel.pts, 1)), emptyList(), listOf(channelOf(channel)), message.date, 0)
+        }
+        last = pushed
+        if (push) push(pushed)
+        return message
+    }
+
+    /** tells clients to fetch channel [channelId] themselves (`updateChannelTooLong`) */
+    public suspend fun channelTooLong(channelId: Long) {
+        val pts = channelPts(channelId)
+        push(UpdateShort(UpdateChannelTooLong(channelId, pts), now()))
+    }
+
+    /** asks clients to call `updates.getDifference` (`updatesTooLong`) */
+    public suspend fun tooLong() {
+        push(UpdatesTooLong)
+    }
+
+    /** what [message], [deleteMessages] or [channelMessage] pushed last, or would have pushed */
+    @Volatile public var last: TypeUpdates? = null
+        private set
+
+    /** pushes [updates] as they are, for duplicates and odd orders */
+    public suspend fun push(updates: TypeUpdates) {
+        servers.forEach { it.push(updates) }
+    }
+
+    internal fun install(server: FakeTelegramServer) {
+        val rpc = server.rpc
+        rpc.on(GetState.CONSTRUCTOR_ID) { FakeAnswer.Result(synchronized(lock) { state() }) }
+        rpc.on(GetDifference.CONSTRUCTOR_ID) { request -> FakeAnswer.Result(difference(GetDifference.decode(request))) }
+        rpc.on(GetChannelDifference.CONSTRUCTOR_ID) { request ->
+            channelDifference(GetChannelDifference.decode(request))
+        }
+        rpc.on(SendMessage.CONSTRUCTOR_ID) { request ->
+            val call = SendMessage.decode(request)
+            val sent = synchronized(lock) {
+                pts += 1
+                val message = Message(out = true, id = nextMessageId++, peerId = peerOf(call.peer), date = now(), message = call.message)
+                events += Event(pts, 1, UpdateNewMessage(message, pts, 1), message)
+                UpdateShortSentMessage(out = true, id = message.id, pts = pts, ptsCount = 1, date = message.date)
+            }
+            FakeAnswer.Result(sent)
+        }
+        rpc.on(ReadHistory.CONSTRUCTOR_ID) { request ->
+            val call = ReadHistory.decode(request)
+            val affected = synchronized(lock) {
+                pts += 1
+                events += Event(pts, 1, UpdateReadHistoryInbox(peer = peerOf(call.peer), maxId = call.maxId, stillUnreadCount = 0, pts = pts, ptsCount = 1), null)
+                AffectedMessages(pts, 1)
+            }
+            FakeAnswer.Result(affected)
+        }
+    }
+
+    private fun peerOf(peer: TypeInputPeer): TypePeer = when (peer) {
+        is InputPeerUser -> PeerUser(peer.userId)
+        is InputPeerChat -> PeerChat(peer.chatId)
+        is InputPeerSelf -> PeerUser(0)
+        else -> PeerUser(0)
+    }
+
+    private fun state() = State(pts = pts, qts = qts, date = now(), seq = seq, unreadCount = 0)
+
+    private fun difference(request: GetDifference) = synchronized(lock) {
+        differenceRequests += request.pts
+        val missing = events.filter { it.pts > request.pts }
+        when {
+            missing.isEmpty() -> DifferenceEmpty(date = now(), seq = seq)
+            pts - request.pts > tooLongAfter -> DifferenceTooLong(pts)
+            else -> {
+                val slice = missing.take(sliceSize)
+                val messages = slice.mapNotNull { it.message }
+                val others = slice.filter { it.message == null }.map { it.update }
+                val users = messages.mapNotNull { (it.fromId as? PeerUser)?.userId }.distinct().map(::user)
+                if (slice.size == missing.size) {
+                    Difference(messages, emptyList(), others, emptyList(), users, state())
+                } else {
+                    val intermediate = State(pts = slice.last().pts, qts = qts, date = now(), seq = seq, unreadCount = 0)
+                    DifferenceSlice(messages, emptyList(), others, emptyList(), users, intermediate)
+                }
+            }
+        }
+    }
+
+    private fun channelDifference(request: GetChannelDifference): FakeAnswer = synchronized(lock) {
+        val input = request.channel as? InputChannel ?: return FakeAnswer.Error(400, "CHANNEL_INVALID")
+        val channel = channels[input.channelId]?.takeIf { it.accessHash == input.accessHash }
+            ?: return FakeAnswer.Error(400, "CHANNEL_INVALID")
+        channelDifferenceRequests += channel.id to request.pts
+        val missing = channel.events.filter { it.pts > request.pts }
+        val answer = when {
+            missing.isEmpty() -> ChannelDifferenceEmpty(final = true, pts = channel.pts)
+            channel.pts - request.pts > tooLongAfter -> ChannelDifferenceTooLong(
+                final = true,
+                dialog = Dialog(
+                    peer = PeerChannel(channel.id), topMessage = channel.pts, readInboxMaxId = 0, readOutboxMaxId = 0,
+                    unreadCount = 0, unreadMentionsCount = 0, unreadReactionsCount = 0, unreadPollVotesCount = 0,
+                    notifySettings = PeerNotifySettings(), pts = channel.pts,
+                ),
+                messages = missing.takeLast(1).mapNotNull { it.message },
+                chats = listOf(channelOf(channel)),
+                users = emptyList(),
+            )
+            else -> {
+                val slice = missing.take(minOf(request.limit, sliceSize))
+                ChannelDifference(
+                    final = slice.size == missing.size,
+                    pts = slice.last().pts,
+                    newMessages = slice.mapNotNull { it.message },
+                    otherUpdates = slice.filter { it.message == null }.map { it.update },
+                    chats = listOf(channelOf(channel)),
+                    users = emptyList(),
+                )
+            }
+        }
+        FakeAnswer.Result(answer)
+    }
+}

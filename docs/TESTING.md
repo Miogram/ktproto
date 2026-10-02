@@ -125,6 +125,9 @@ exits with status 1 if anything failed
 
 - `FakeServerHandshakeTest`: full handshake over loopback TCP for every transport, plain and
   obfuscated; `dh_gen_retry`; `-444` on a wrong DC id
+- `FakeUpdatesTest`: the update boxes of `FakeCluster.updates` called without a client:
+  `updates.getState`, a difference with messages and other updates, slices, `differenceTooLong`,
+  channel differences, `channelDifferenceTooLong` and a wrong access hash
 
 ### ktproto-client
 

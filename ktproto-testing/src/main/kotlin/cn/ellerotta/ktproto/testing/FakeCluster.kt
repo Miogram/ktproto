@@ -48,6 +48,9 @@ public class FakeCluster(
     /** the fake dcs, index 0 is dc 1 */
     public val servers: List<FakeTelegramServer> = List(dcCount) { FakeTelegramServer(dcId = it + 1) }
 
+    /** the update boxes of the account, see [FakeUpdates] */
+    public val updates: FakeUpdates = FakeUpdates(servers)
+
     /** contents of the fake document with id [FILE_ID] */
     public val fileBytes: ByteArray = Random(42).nextBytes(1_300_000)
 
@@ -67,6 +70,7 @@ public class FakeCluster(
         servers.forEach { server ->
             server.otherDcs += servers.filter { it !== server }
             install(server)
+            updates.install(server)
         }
     }
 
