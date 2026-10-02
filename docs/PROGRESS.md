@@ -110,3 +110,17 @@ scripts/check-all.sh
 coverage TOTAL lines 93.0% (1367/1470)  branches 72.2% (592/820)
 tests TOTAL 126  skipped 1 (server-blocked login)  failed 0
 ```
+
+## M11. proof-of-concept app (done, real login blocked as in M8)
+
+in `../ktproto-poc`
+
+```
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+BUILD SUCCESSFUL
+app-debug.apk 43,421,625 bytes, app-debug-androidTest.apk 2,464,956 bytes
+
+./gradlew :app:testDebugUnitTest
+RepositoryFlowTest   tests 1  skipped 0  failed 0
+ScreensTest          tests 2  skipped 0  failed 0
+```

@@ -95,22 +95,22 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 - [x] coverage report (Kover)
 - [x] GitHub Actions workflow
 
-## M11. proof-of-concept app (separate repository `ktproto-poc`)
+## M11. proof-of-concept app (separate repository `ktproto-poc`, done)
 
-- [ ] Compose + Material 3 Expressive app depending on the library through an included build
-- [ ] theme from the provided files: `MioTheme` (dynamic color, expressive motion), `Shapes` and
+- [x] Compose + Material 3 Expressive app depending on the library through an included build
+- [x] theme from the provided files: `MioTheme` (dynamic color, expressive motion), `Shapes` and
       `MioShapes`, `Typography` with Google Sans Flex (variable font resource plus the downloadable
       font provider certificates in `font_certs.xml`)
-- [ ] connect, key exchange, help.getConfig, log in with a test phone number and code
-- [ ] dialogs list with user, group and channel profile photos (avatars downloaded through the
+- [x] connect, key exchange, help.getConfig, log in with a test phone number and code
+- [x] dialogs list with user, group and channel profile photos (avatars downloaded through the
       library, cached on disk)
-- [ ] chat history of a dialog, sending a message (Saved Messages and any dialog)
-- [ ] file downloads: photos and documents from messages with progress, saved to app storage,
+- [x] chat history of a dialog, sending a message (Saved Messages and any dialog)
+- [x] file downloads: photos and documents from messages with progress, saved to app storage,
       including files that live on another DC
-- [ ] own profile screen (name, phone, profile photo), log out
-- [ ] live protocol log screen
-- [ ] UI test (Robolectric) and an instrumented test
-- [ ] `./gradlew assembleDebug` passes
+- [x] own profile screen (name, phone, profile photo), log out
+- [x] live protocol log screen
+- [x] UI test (Robolectric) and an instrumented test
+- [x] `./gradlew assembleDebug` passes
 
 ## M12. final review
 

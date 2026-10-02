@@ -74,6 +74,8 @@ errors are typed: `RpcException` (with `FloodWaitException`, `MigrateException`)
 
 get your own `api_id` and `api_hash` on https://my.telegram.org
 
+a complete compose app using the library lives in the separate `ktproto-poc` repository
+
 ## documentation
 
 - [docs/PLAN.md](docs/PLAN.md), [docs/PROGRESS.md](docs/PROGRESS.md)
