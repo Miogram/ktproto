@@ -1,0 +1,35 @@
+# Notes
+
+Blockers, decisions and spec discrepancies found while building ktproto.
+
+## Spec discrepancies
+
+### `string` vs `bytes` in the MTProto schema
+
+The [auth key page](https://core.telegram.org/mtproto/auth_key) declares binary fields such as
+`pq`, `p`, `q`, `encrypted_data` as `string`. The current
+[MTProto schema](https://core.telegram.org/schema/mtproto) declares them as `bytes`. Both have the
+same wire format, so the generator follows the schema and maps them to `ByteArray`.
+
+### Test DC addresses
+
+The docs say the test DC addresses are shown in the API development tools panel on
+my.telegram.org. They are not listed on core.telegram.org. The addresses used here come from
+tdlib (`td/telegram/ConfigManager.cpp`), used for reference only:
+
+| DC | Address |
+|----|---------|
+| 1  | 149.154.175.10 |
+| 2  | 149.154.167.40 |
+| 3  | 149.154.175.117 |
+
+The test RSA public key is also taken from tdlib (`td/telegram/net/PublicRsaKeySharedMain.cpp`).
+The production key is the same one listed by tdlib and Telegram Android.
+
+## Decisions
+
+See [decisions/](decisions/) for ADRs.
+
+## Blockers
+
+None yet.
