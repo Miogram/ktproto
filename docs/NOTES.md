@@ -78,7 +78,12 @@ done for every module before the first release
   `auth.signIn` the code and `auth.importAuthorization` the start of the token. it now logs
   only request names (`InvokeWithLayer > InitConnection > SignIn`); full requests need
   `SessionConfig(logRequestBodies = true)`
-- the session file lives in `noBackupFilesDir` and is written through a temp file
+- the session file lives in `noBackupFilesDir` and is written through a temp file, one write at
+  a time (two concurrent saves used to share the temp file)
+- on android the session file is encrypted with aes-256-gcm under a non-exportable keystore key
+  (strongbox when available). a stolen file without the device is useless, root on the device
+  can still use the key through the keystore. `setUnlockedDeviceRequired` is not set: it would
+  stop background reconnects while the screen is locked
 
 ## blockers
 

@@ -134,6 +134,8 @@ exits with status 1 if anything failed
   initConnection per session, phone migration and login, cross-dc file download with exported
   authorization, flood waits, restore from a session file, log out, rejected key replacement,
   typed rpc errors, decoded updates, stored session encoding
+- `EncryptedSessionStorageTest`: no plaintext auth key on disk, fresh iv per save, tampering,
+  wrong key and a renamed file load as no session, plaintext migration, concurrent saves
 - `PasswordTest`: 2fa login against `FakeCluster(password = ...)`, which verifies the srp proof
   like the server: `SESSION_PASSWORD_NEEDED`, hint, wrong password, login, account without password
 

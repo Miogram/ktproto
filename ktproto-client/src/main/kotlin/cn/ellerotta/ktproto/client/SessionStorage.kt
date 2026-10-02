@@ -5,8 +5,14 @@ import cn.ellerotta.ktproto.tl.TlDecodeException
 import cn.ellerotta.ktproto.tl.TlReader
 import cn.ellerotta.ktproto.tl.TlWriter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.security.GeneralSecurityException
+import javax.crypto.Cipher
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /**
  * everything a client needs to resume without a new key exchange and login
@@ -91,26 +97,114 @@ public class InMemorySessionStorage(@Volatile private var session: StoredSession
 
 /** stores the session in [file], written atomically through a temporary file */
 public class FileSessionStorage(private val file: File) : SessionStorage {
+    private val writer = AtomicFile(file)
+
     override suspend fun load(): StoredSession? = withContext(Dispatchers.IO) {
-        if (!file.exists()) return@withContext null
+        val bytes = writer.read() ?: return@withContext null
         try {
-            StoredSession.decode(file.readBytes())
+            StoredSession.decode(bytes)
         } catch (_: TlDecodeException) {
             null
         }
     }
 
-    override suspend fun save(session: StoredSession): Unit = withContext(Dispatchers.IO) {
-        file.parentFile?.mkdirs()
-        val temp = File(file.parentFile, file.name + ".tmp")
-        temp.writeBytes(session.encode())
-        if (!temp.renameTo(file)) {
-            file.delete()
-            temp.renameTo(file)
+    override suspend fun save(session: StoredSession): Unit = writer.write(session.encode())
+
+    override suspend fun clear(): Unit = writer.delete()
+}
+
+/**
+ * stores the session in [file] encrypted with aes-256-gcm under [key], for example a
+ * non-exportable android keystore key. the file is `KTPE`, a format version, the 12 byte iv and
+ * the ciphertext with its tag; the file name is authenticated too. a file that fails to decrypt
+ * (tampered, or the key is gone) loads as no session, so the user logs in again. a plaintext
+ * file from [FileSessionStorage] is encrypted on the first load
+ */
+public class EncryptedSessionStorage(
+    private val file: File,
+    private val key: () -> SecretKey,
+) : SessionStorage {
+    private val writer = AtomicFile(file)
+
+    override suspend fun load(): StoredSession? = withContext(Dispatchers.IO) {
+        val bytes = writer.read() ?: return@withContext null
+        if (!bytes.startsWith(MAGIC)) {
+            val plain = try {
+                StoredSession.decode(bytes)
+            } catch (_: TlDecodeException) {
+                return@withContext null
+            }
+            writer.write(encrypt(plain.encode()))
+            return@withContext plain
+        }
+        try {
+            StoredSession.decode(decrypt(bytes))
+        } catch (_: GeneralSecurityException) {
+            null
+        } catch (_: TlDecodeException) {
+            null
         }
     }
 
-    override suspend fun clear(): Unit = withContext(Dispatchers.IO) {
-        file.delete()
+    override suspend fun save(session: StoredSession): Unit = writer.write(encrypt(session.encode()))
+
+    override suspend fun clear(): Unit = writer.delete()
+
+    private fun aad(): ByteArray = MAGIC + FORMAT + file.name.encodeToByteArray()
+
+    private fun encrypt(plain: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        // keystore keys insist on generating the iv themselves
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val iv = cipher.iv
+        check(iv.size == IV_SIZE) { "unexpected iv size ${iv.size}" }
+        cipher.updateAAD(aad())
+        return MAGIC + FORMAT + iv + cipher.doFinal(plain)
+    }
+
+    private fun decrypt(bytes: ByteArray): ByteArray {
+        val header = MAGIC.size + 1
+        if (bytes.size < header + IV_SIZE + TAG_BITS / 8 || bytes[MAGIC.size] != FORMAT[0]) {
+            throw GeneralSecurityException("unsupported session file")
+        }
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, bytes, header, IV_SIZE))
+        cipher.updateAAD(aad())
+        return cipher.doFinal(bytes, header + IV_SIZE, bytes.size - header - IV_SIZE)
+    }
+
+    private fun ByteArray.startsWith(prefix: ByteArray) = size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }
+
+    private companion object {
+        const val TRANSFORMATION = "AES/GCM/NoPadding"
+        const val IV_SIZE = 12
+        const val TAG_BITS = 128
+        val MAGIC = "KTPE".encodeToByteArray()
+        val FORMAT = byteArrayOf(1)
+    }
+}
+
+/** whole-file reads and atomic replacement through a temporary file, one write at a time */
+private class AtomicFile(private val file: File) {
+    private val lock = Mutex()
+
+    fun read(): ByteArray? = if (file.exists()) file.readBytes() else null
+
+    suspend fun write(bytes: ByteArray) {
+        lock.withLock {
+            withContext(Dispatchers.IO) {
+                file.parentFile?.mkdirs()
+                val temp = File(file.parentFile, file.name + ".tmp")
+                temp.writeBytes(bytes)
+                if (!temp.renameTo(file)) {
+                    file.delete()
+                    temp.renameTo(file)
+                }
+            }
+        }
+    }
+
+    suspend fun delete() {
+        lock.withLock { withContext(Dispatchers.IO) { file.delete() } }
     }
 }

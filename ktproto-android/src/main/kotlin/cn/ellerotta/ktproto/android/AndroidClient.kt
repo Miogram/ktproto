@@ -2,11 +2,18 @@ package cn.ellerotta.ktproto.android
 
 import android.content.Context
 import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.security.keystore.StrongBoxUnavailableException
 import cn.ellerotta.ktproto.client.ClientConfig
+import cn.ellerotta.ktproto.client.EncryptedSessionStorage
 import cn.ellerotta.ktproto.client.FileSessionStorage
 import cn.ellerotta.ktproto.client.SessionStorage
 import java.io.File
+import java.security.KeyStore
 import java.util.Locale
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 
 /** session file `ktproto/<name>.session` under [directory] */
 public fun sessionFile(directory: File, name: String = "default"): File {
@@ -14,9 +21,42 @@ public fun sessionFile(directory: File, name: String = "default"): File {
     return File(File(directory, "ktproto"), "$name.session")
 }
 
-/** stores the session in the no-backup files directory, so auth keys are never part of backups */
-public fun androidSessionStorage(context: Context, name: String = "default"): SessionStorage =
-    FileSessionStorage(sessionFile(context.noBackupFilesDir, name))
+/**
+ * stores the session in the no-backup files directory, so auth keys are never part of backups.
+ * [encrypted] sessions use aes-256-gcm with a key from [androidKeystoreKey] that never leaves the
+ * keystore; an old plaintext file is encrypted on the first load
+ */
+public fun androidSessionStorage(context: Context, name: String = "default", encrypted: Boolean = true): SessionStorage {
+    val file = sessionFile(context.noBackupFilesDir, name)
+    if (!encrypted) return FileSessionStorage(file)
+    val key by lazy { androidKeystoreKey("ktproto-session-$name") }
+    return EncryptedSessionStorage(file) { key }
+}
+
+/**
+ * aes-256-gcm key [alias] in the android keystore, created on first use; backed by strongbox when
+ * the device has one, otherwise by the tee
+ */
+public fun androidKeystoreKey(alias: String): SecretKey {
+    val store = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+    (store.getKey(alias, null) as? SecretKey)?.let { return it }
+    fun generate(strongBox: Boolean): SecretKey {
+        val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setIsStrongBoxBacked(strongBox)
+            .build()
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE).apply { init(spec) }.generateKey()
+    }
+    return try {
+        generate(strongBox = true)
+    } catch (_: StrongBoxUnavailableException) {
+        generate(strongBox = false)
+    }
+}
+
+private const val KEYSTORE = "AndroidKeyStore"
 
 /** a [ClientConfig] with device model, os version, app version and language taken from the device */
 public fun androidClientConfig(

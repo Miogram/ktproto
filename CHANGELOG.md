@@ -9,11 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- two concurrent session saves could write the same temporary file
 - `TelegramClient.state` could still be `Connecting` right after `connect()` returned
 - the tl generator sources in `build-logic` were ignored by the `build/` rule and missing from the repository
 
 ### Security
 
+- android sessions are encrypted with aes-256-gcm under an android keystore key (`EncryptedSessionStorage`, `androidKeystoreKey`), plaintext files are migrated
 - the protocol log shows request names only; whole requests with codes and tokens need `SessionConfig.logRequestBodies`
 
 ### Changed

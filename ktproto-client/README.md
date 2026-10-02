@@ -13,7 +13,8 @@ client.downloadFile(location, dcId).collect { part -> sink.write(part.bytes) }
 - `TelegramClient`: `connect`, `invoke`, `invokeOn`, `state`, `events`, `rawUpdates`, `close`
 - `ClientConfig`: api id and hash, test mode, dcs, rsa keys, transport, storage, flood wait
   threshold, device info, logger
-- `SessionStorage`: `InMemorySessionStorage`, `FileSessionStorage`, `StoredSession`
+- `SessionStorage`: `InMemorySessionStorage`, `FileSessionStorage`, `EncryptedSessionStorage`
+  (aes-256-gcm with any `SecretKey`, plaintext files migrated), `StoredSession`
 - `updates()`: `Flow<TypeUpdates>`, in its own file so the `Updates` graph is only kept when used
 - `downloadFile`, `downloadProfilePhoto`: chunked `upload.getFile` on a separate download session
 - `checkPassword`: 2fa login after `SESSION_PASSWORD_NEEDED` (`account.getPassword`, srp, `auth.checkPassword`);
