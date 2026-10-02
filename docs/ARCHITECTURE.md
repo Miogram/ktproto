@@ -28,3 +28,15 @@ The protocol modules are plain Kotlin/JVM; only `ktproto-android` is an Android 
   applies `ktproto.kotlin-library`, which enables explicit API mode, Java 17 bytecode, JUnit
   Platform tests and Kover coverage.
 - Versions live in `gradle/libs.versions.toml`.
+
+## Code generation and tree shaking
+
+TL classes are generated at build time from `schema/*.tl` by the `ktproto.tl-schema` plugin
+(`build-logic`). The design is recorded in [ADR 0002](decisions/0002-tl-code-generation.md):
+
+- one class per constructor and per function, a sealed interface per multi-constructor type;
+- decoders are companion objects that only reference the constructors of their own type;
+- every function decodes its own result (`TlFunction.decodeResult`);
+- no global registry, no reflection, no static initializers with side effects.
+
+Calling one method therefore keeps only that method class and the closure of its result type.

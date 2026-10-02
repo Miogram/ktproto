@@ -23,3 +23,17 @@ Runs the JUnit Platform tests of every module. Results are written to
   golden test that decodes and re-encodes the `resPQ` sample from
   https://core.telegram.org/mtproto/samples-auth_key.
 - `GzipTest`: gzip round trip, `gzip_packed` unwrapping, size limit, trailing byte detection.
+
+### build-logic (TL parser and generator)
+
+`./gradlew -p build-logic test`
+
+- `TlParserTest`: flags, conditional fields, namespaces, high constructor numbers, generics,
+  bare types, built-in skipping, sections and the layer header.
+- `KotlinGeneratorTest`: generated layout, namespaces, generic functions, transitive skipping of
+  `Object`, keyword escaping, clash detection, sample coverage.
+
+### Test summary
+
+`scripts/test-summary.py` prints tests/skipped/failed per module from the JUnit XML files and
+exits with status 1 if anything failed.
