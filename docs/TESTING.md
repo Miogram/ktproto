@@ -117,3 +117,9 @@ exits with status 1 if anything failed
 not part of `check`. credentials: `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` or `telegram.apiId` /
 `telegram.apiHash` in `local.properties` (never committed). tests that need them are skipped
 otherwise. see `integration-tests/README.md` for the list
+
+### ktproto-android
+
+`./gradlew :ktproto-android:testDebugUnitTest`
+
+- `SessionFileTest`: session file layout and name validation, file storage round trip
