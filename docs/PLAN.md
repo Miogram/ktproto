@@ -86,8 +86,8 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 ## M9. android packaging and tree shaking
 
 - [x] `ktproto-android` Android library (minSdk 31)
-- [ ] R8 probe app that uses one method
-- [ ] script that builds the probe and reports which schema classes survived
+- [x] R8 probe app that uses one method
+- [x] script that builds the probe and reports which schema classes survived
 
 ## M10. tooling
 

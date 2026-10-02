@@ -89,3 +89,16 @@ AuthKeyExchangeIT > encryptedSessionRpcs() PASSED
 ClientIT > configGzipAndPhoneMigration() PASSED
 ClientIT > loginMessagesAndFiles() SKIPPED (PHONE_CODE_INVALID from the test server)
 ```
+
+## M9. android packaging and tree shaking (done)
+
+```
+./gradlew :ktproto-android:testDebugUnitTest :ktproto-android:assembleRelease
+ktproto-android (testDebugUnitTest)   tests 2  skipped 0  failed 0
+
+./gradlew :samples:r8-probe:assembleRelease :samples:r8-probe:assembleDebug
+scripts/tree-shaking-report.py
+top-level api classes: 2589 generated, 76 kept
+dex size: release 282,392 bytes, debug (no r8) 11,480,080 bytes
+all checks ok
+```

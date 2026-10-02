@@ -123,3 +123,13 @@ otherwise. see `integration-tests/README.md` for the list
 `./gradlew :ktproto-android:testDebugUnitTest`
 
 - `SessionFileTest`: session file layout and name validation, file storage round trip
+
+## tree-shaking proof
+
+```
+./gradlew :samples:r8-probe:assembleRelease :samples:r8-probe:assembleDebug
+scripts/tree-shaking-report.py
+```
+
+fails if r8 keeps classes that the probe does not use (messages, updates, files, config) or
+drops the one method it calls

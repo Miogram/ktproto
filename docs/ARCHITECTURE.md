@@ -57,3 +57,9 @@ caller --invoke(fn)--> event channel --> session actor --encrypt--> transport --
 
 the actor is the only owner of msg_ids, seq_no, salts, pending requests and acks, so the
 session needs no locks; callers suspend on a `CompletableDeferred` per request
+
+## tree-shaking result
+
+`samples/r8-probe` calls only `help.getNearestDc`. r8 keeps 76 of 2589 generated top-level api
+classes (128 of 5034 including companions); the dex shrinks from 11,480,080 to 282,392 bytes.
+see [ADR 0004](decisions/0004-tree-shaking-proof.md) and `scripts/tree-shaking-report.py`
