@@ -13,3 +13,13 @@ All commands are run from the repository root. On a memory constrained machine w
 
 Runs the JUnit Platform tests of every module. Results are written to
 `<module>/build/test-results/test/` and `<module>/build/reports/tests/test/index.html`.
+
+### ktproto-core
+
+`./gradlew :ktproto-core:test`
+
+- `TlCodecTest`: primitive round trips, little-endian layout, string/bytes length boundaries
+  (0, 253, 254, 65536, ...), zero padding, vectors, `Bool`, truncated input rejection, and a
+  golden test that decodes and re-encodes the `resPQ` sample from
+  https://core.telegram.org/mtproto/samples-auth_key.
+- `GzipTest`: gzip round trip, `gzip_packed` unwrapping, size limit, trailing byte detection.

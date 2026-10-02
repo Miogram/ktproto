@@ -12,10 +12,10 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 
 ## M1. TL runtime (`ktproto-core`)
 
-- [ ] `TlWriter` / `TlReader` for int, long, double, int128, int256, string, bytes, Bool, vectors
-- [ ] Boxed/bare handling, `TlObject`, `TlFunction<R>`, `TlDecoder<T>` contracts
-- [ ] gzip_packed unpacking
-- [ ] Unit tests: primitive round trips, string/bytes padding boundaries (253/254), golden bytes
+- [x] `TlWriter` / `TlReader` for int, long, double, int128, int256, string, bytes, Bool, vectors
+- [x] Boxed/bare handling, `TlObject`, `TlFunction<R>`, `TlDecoder<T>` contracts
+- [x] gzip_packed unpacking
+- [x] Unit tests: primitive round trips, string/bytes padding boundaries (253/254), golden bytes
       from the docs
 
 ## M2. Schema and code generation
