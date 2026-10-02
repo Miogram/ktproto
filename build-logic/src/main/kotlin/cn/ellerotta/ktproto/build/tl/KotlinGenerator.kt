@@ -1,0 +1,612 @@
+package cn.ellerotta.ktproto.build.tl
+
+/** generates Kotlin sources from a [TlSchema] */
+class KotlinGenerator(
+    private val schema: TlSchema,
+    private val basePackage: String,
+    private val sourceName: String,
+) {
+    private val runtimePackage = "cn.ellerotta.ktproto.tl"
+
+    /** constructors handled by the runtime itself */
+    private val builtinConstructors = setOf("boolFalse", "boolTrue", "true")
+    private val primitives = setOf("int", "long", "double", "string", "bytes", "int128", "int256")
+
+    private val constructorsByName: Map<String, TlCombinator>
+    private val constructorsByType: Map<String, List<TlCombinator>>
+
+    /** constructors and functions that are generated */
+    val supportedConstructors: List<TlCombinator>
+    val supportedFunctions: List<TlCombinator>
+
+    /** names of skipped combinators with the reason */
+    val skipped: Map<String, String>
+
+    init {
+        val all = schema.constructors.filter { it.name !in builtinConstructors && it.result.nameOrNull() != "Object" }
+        var current = all
+        val skippedMap = LinkedHashMap<String, String>()
+        schema.constructors.filter { it.result.nameOrNull() == "Object" }
+            .forEach { skippedMap[it.name] = "result type Object is handled by the runtime" }
+        // fixed point: drop constructors that reference unsupported types until nothing changes
+        while (true) {
+            val byName = current.associateBy { it.name }
+            val byType = current.groupBy { (it.result as TlTypeRef.Named).name }
+            val next = current.filter { c ->
+                val reason = c.params.firstNotNullOfOrNull { unsupportedReason(it.type, c, byName, byType) }
+                if (reason != null) skippedMap[c.name] = reason
+                reason == null
+            }
+            if (next.size == current.size) break
+            current = next
+        }
+        constructorsByName = current.associateBy { it.name }
+        constructorsByType = current.groupBy { (it.result as TlTypeRef.Named).name }
+        supportedConstructors = current
+        supportedFunctions = schema.functions.filter { f ->
+            val reason = (f.params.map { it.type } + f.result)
+                .firstNotNullOfOrNull { unsupportedReason(it, f, constructorsByName, constructorsByType) }
+            if (reason != null) skippedMap[f.name] = reason
+            reason == null
+        }
+        skipped = skippedMap
+        checkNameClashes()
+    }
+
+    private fun TlTypeRef.nameOrNull(): String? = (this as? TlTypeRef.Named)?.name
+
+    private fun unsupportedReason(
+        type: TlTypeRef,
+        owner: TlCombinator,
+        byName: Map<String, TlCombinator>,
+        byType: Map<String, List<TlCombinator>>,
+    ): String? = when (type) {
+        TlTypeRef.Nat -> null
+        is TlTypeRef.Bang -> if (type.param in owner.typeParams && owner.isFunction) null else "unsupported !${type.param}"
+        is TlTypeRef.Named -> when {
+            type.name in owner.typeParams -> if (owner.isFunction) null else "generic constructor"
+            type.name == "Vector" || type.name == "vector" ->
+                type.args.singleOrNull()?.let { unsupportedReason(it, owner, byName, byType) }
+                    ?: if (type.args.size != 1) "vector without argument" else null
+            type.name in primitives || type.name == "Bool" || type.name == "true" -> null
+            type.name == "Object" -> "references Object"
+            type.bare && type.name.substringAfterLast('.').first().isLowerCase() ->
+                if (type.name in byName) null else "unknown bare constructor ${type.name}"
+            type.bare -> if (byType[type.name]?.size == 1) null else "bare %${type.name} needs exactly one constructor"
+            else -> if (byType[type.name].isNullOrEmpty()) "unknown type ${type.name}" else null
+        }
+    }
+
+    // ---------------------------------------------------------------- naming
+
+    private fun pascal(name: String): String =
+        name.split('_').filter { it.isNotEmpty() }.joinToString("") { it.replaceFirstChar(Char::uppercaseChar) }
+
+    private fun camel(name: String): String {
+        val parts = name.split('_').filter { it.isNotEmpty() }
+        val joined = parts.first() + parts.drop(1).joinToString("") { it.replaceFirstChar(Char::uppercaseChar) }
+        val safe = if (joined in reservedMembers) joined + "Value" else joined
+        return escape(safe)
+    }
+
+    private val reservedMembers = setOf(
+        "constructorId", "serialize", "serializeBare", "decodeResult", "equals", "hashCode", "toString",
+        "CONSTRUCTOR_ID", "Companion", "decode", "decodeBare", "writer", "reader",
+    )
+
+    private val keywords = setOf(
+        "as", "break", "class", "continue", "do", "else", "false", "for", "fun", "if", "in", "interface",
+        "is", "null", "object", "package", "return", "super", "this", "throw", "true", "try", "typealias",
+        "typeof", "val", "var", "when", "while",
+    )
+
+    private fun escape(name: String) = if (name in keywords) "`$name`" else name
+
+    private fun pkg(kind: String, namespace: String?) =
+        listOfNotNull(basePackage, kind, namespace).joinToString(".")
+
+    private fun constructorPackage(c: TlCombinator) = pkg("types", c.namespace)
+    private fun constructorClass(c: TlCombinator) = pascal(c.simpleName)
+    private fun constructorFq(c: TlCombinator) = constructorPackage(c) + "." + constructorClass(c)
+
+    private fun typeNamespace(type: String) = type.substringBeforeLast('.', "").ifEmpty { null }
+    private fun typeInterface(type: String) = "Type" + pascal(type.substringAfterLast('.'))
+    private fun typeInterfaceFq(type: String) = pkg("types", typeNamespace(type)) + "." + typeInterface(type)
+
+    private fun functionPackage(f: TlCombinator) = pkg("functions", f.namespace)
+    private fun functionClass(f: TlCombinator) = pascal(f.simpleName)
+
+    private fun isSingle(type: String) = constructorsByType.getValue(type).size == 1
+
+    /** kotlin class used for a boxed reference to [type] */
+    private fun boxedFq(type: String): String =
+        if (isSingle(type)) constructorFq(constructorsByType.getValue(type).single()) else typeInterfaceFq(type)
+
+    private fun bareConstructor(type: TlTypeRef.Named): TlCombinator =
+        if (type.name.substringAfterLast('.').first().isLowerCase()) constructorsByName.getValue(type.name)
+        else constructorsByType.getValue(type.name).single()
+
+    private fun isObjectLike(c: TlCombinator) = c.params.isEmpty() && c.typeParams.isEmpty()
+
+    private fun checkNameClashes() {
+        val seen = HashMap<String, String>()
+        fun add(fq: String, what: String) {
+            val key = fq.lowercase()
+            val previous = seen.put(key, what)
+            require(previous == null) { "generated name clash for $fq: $previous and $what" }
+        }
+        supportedConstructors.forEach { add(constructorFq(it), it.name) }
+        constructorsByType.filterValues { it.size > 1 }.keys.forEach { add(typeInterfaceFq(it), "type $it") }
+        supportedFunctions.forEach { add(functionPackage(it) + "." + functionClass(it), it.name) }
+    }
+
+    // ---------------------------------------------------------------- types and expressions
+
+    private fun kotlinType(type: TlTypeRef, owner: TlCombinator): String = when (type) {
+        TlTypeRef.Nat -> "kotlin.Int"
+        is TlTypeRef.Bang -> "$runtimePackage.TlFunction<${type.param}>"
+        is TlTypeRef.Named -> when (type.name) {
+            in owner.typeParams -> type.name
+            "int" -> "kotlin.Int"
+            "long" -> "kotlin.Long"
+            "double" -> "kotlin.Double"
+            "string" -> "kotlin.String"
+            "bytes", "int128", "int256" -> "kotlin.ByteArray"
+            "Bool", "true" -> "kotlin.Boolean"
+            "Vector", "vector" -> "kotlin.collections.List<${kotlinType(type.args.single(), owner)}>"
+            else -> if (type.bare) constructorFq(bareConstructor(type)) else boxedFq(type.name)
+        }
+    }
+
+    private fun writeExpr(type: TlTypeRef, value: String, depth: Int): String = when (type) {
+        TlTypeRef.Nat -> "writer.writeInt($value)"
+        is TlTypeRef.Bang -> "$value.serialize(writer)"
+        is TlTypeRef.Named -> when (type.name) {
+            "int" -> "writer.writeInt($value)"
+            "long" -> "writer.writeLong($value)"
+            "double" -> "writer.writeDouble($value)"
+            "string" -> "writer.writeString($value)"
+            "bytes" -> "writer.writeBytes($value)"
+            "int128" -> "writer.writeInt128($value)"
+            "int256" -> "writer.writeInt256($value)"
+            "Bool" -> "writer.writeBool($value)"
+            "Vector", "vector" -> {
+                val e = "e$depth"
+                val fn = if (type.name == "Vector") "writeVector" else "writeBareVector"
+                "writer.$fn($value) { $e -> ${writeExpr(type.args.single(), e, depth + 1)} }"
+            }
+            else -> if (type.bare) "$value.serializeBare(writer)" else "$value.serialize(writer)"
+        }
+    }
+
+    private fun readExpr(type: TlTypeRef): String = when (type) {
+        TlTypeRef.Nat -> "reader.readInt()"
+        is TlTypeRef.Bang -> error("generic values cannot be decoded")
+        is TlTypeRef.Named -> when (type.name) {
+            "int" -> "reader.readInt()"
+            "long" -> "reader.readLong()"
+            "double" -> "reader.readDouble()"
+            "string" -> "reader.readString()"
+            "bytes" -> "reader.readBytes()"
+            "int128" -> "reader.readInt128()"
+            "int256" -> "reader.readInt256()"
+            "Bool" -> "reader.readBool()"
+            "Vector" -> "reader.readVector { ${readExpr(type.args.single())} }"
+            "vector" -> "reader.readBareVector { ${readExpr(type.args.single())} }"
+            else -> if (type.bare) "${constructorFq(bareConstructor(type))}.decodeBare(reader)"
+            else "${boxedFq(type.name)}.decode(reader)"
+        }
+    }
+
+    private fun resultExpr(f: TlCombinator): String {
+        val result = f.result as TlTypeRef.Named
+        if (result.name in f.typeParams) {
+            val query = f.params.first { (it.type as? TlTypeRef.Bang)?.param == result.name }
+            return "this.${camel(query.name)}.decodeResult(reader)"
+        }
+        return readExpr(result)
+    }
+
+    // ---------------------------------------------------------------- fields
+
+    private class Field(
+        val param: TlParam,
+        val name: String,
+        val isFlags: Boolean,
+        val isTrueFlag: Boolean,
+    )
+
+    private fun fields(c: TlCombinator): List<Field> {
+        val flagNames = c.params.mapNotNull { it.condition?.flagsField }.toSet()
+        return c.params.map { p ->
+            Field(
+                param = p,
+                name = camel(p.name),
+                isFlags = p.type == TlTypeRef.Nat && p.name in flagNames,
+                isTrueFlag = p.condition != null && (p.type as? TlTypeRef.Named)?.name == "true",
+            )
+        }
+    }
+
+    private fun propertyType(f: Field, owner: TlCombinator): String {
+        val base = kotlinType(f.param.type, owner)
+        return if (f.param.condition != null && !f.isTrueFlag) "$base?" else base
+    }
+
+    private fun flagsLocal(name: String) = "f_${camel(name).trim('`')}"
+
+    // ---------------------------------------------------------------- emitters
+
+    private fun StringBuilder.header(pkg: String) {
+        append("// generated from $sourceName by the ktproto tl generator, do not edit\n")
+        append("@file:Suppress(\"RedundantVisibilityModifier\", \"unused\", \"LocalVariableName\", \"ClassName\")\n\n")
+        append("package $pkg\n\n")
+        append("import $runtimePackage.TlDecodeException\n")
+        append("import $runtimePackage.TlDecoder\n")
+        append("import $runtimePackage.TlReader\n")
+        append("import $runtimePackage.TlWriter\n\n")
+    }
+
+    private fun docLink(kind: String, name: String) = "https://core.telegram.org/$kind/$name"
+
+    private fun StringBuilder.kdoc(c: TlCombinator, kind: String) {
+        append("/**\n")
+        append(" * `${c.line}`\n")
+        append(" *\n")
+        append(" * see ${docLink(kind, c.name)}\n")
+        append(" */\n")
+    }
+
+    private fun typeText(t: TlTypeRef): String = when (t) {
+        TlTypeRef.Nat -> "#"
+        is TlTypeRef.Bang -> "!${t.param}"
+        is TlTypeRef.Named -> buildString {
+            if (t.bare && t.name.first().isUpperCase()) append('%')
+            append(t.name)
+            if (t.args.isNotEmpty()) append('<').append(typeText(t.args.single())).append('>')
+        }
+    }
+
+    private fun StringBuilder.serializeBody(c: TlCombinator, fs: List<Field>, indent: String) {
+        val flagFields = fs.filter { it.isFlags }
+        for (ff in flagFields) {
+            val local = flagsLocal(ff.param.name)
+            append("${indent}var $local = 0\n")
+            for (f in fs.filter { it.param.condition?.flagsField == ff.param.name }) {
+                val mask = "(1 shl ${f.param.condition!!.bit})"
+                val test = if (f.isTrueFlag) "this.${f.name}" else "this.${f.name} != null"
+                append("${indent}if ($test) $local = $local or $mask\n")
+            }
+        }
+        for (f in fs) {
+            val cond = f.param.condition
+            when {
+                f.isFlags -> append("${indent}writer.writeInt(${flagsLocal(f.param.name)})\n")
+                f.isTrueFlag -> Unit
+                cond != null -> {
+                    val local = flagsLocal(cond.flagsField)
+                    val message = "\"${f.param.name} is required when ${cond.flagsField}.${cond.bit} is set\""
+                    append("${indent}if (($local and (1 shl ${cond.bit})) != 0) {\n")
+                    append("$indent    val v = this.${f.name} ?: throw kotlin.IllegalArgumentException($message)\n")
+                    append("$indent    ${writeExpr(f.param.type, "v", 0)}\n")
+                    append("$indent}\n")
+                }
+                else -> append("$indent${writeExpr(f.param.type, "this.${f.name}", 0)}\n")
+            }
+        }
+        if (fs.isEmpty()) append("${indent}// no fields\n")
+    }
+
+    private fun StringBuilder.decodeBody(c: TlCombinator, className: String, fs: List<Field>, indent: String) {
+        for (f in fs) {
+            val local = flagsLocal(f.param.name)
+            val cond = f.param.condition
+            val expr = when {
+                f.isTrueFlag -> "(${flagsLocal(cond!!.flagsField)} and (1 shl ${cond.bit})) != 0"
+                cond != null -> "if ((${flagsLocal(cond.flagsField)} and (1 shl ${cond.bit})) != 0) ${readExpr(f.param.type)} else null"
+                else -> readExpr(f.param.type)
+            }
+            append("${indent}val $local = $expr\n")
+        }
+        val args = fs.filter { !it.isFlags }.joinToString(", ") { "${it.name} = ${flagsLocal(it.param.name)}" }
+        append("${indent}return $className($args)\n")
+    }
+
+    private fun StringBuilder.equalsHashToString(className: String, typeArgs: String, fs: List<Field>, owner: TlCombinator) {
+        val props = fs.filter { !it.isFlags }
+        append("\n    override fun equals(other: kotlin.Any?): kotlin.Boolean {\n")
+        append("        if (this === other) return true\n")
+        append("        if (other !is $className$typeArgs) return false\n")
+        for (f in props) {
+            val t = propertyType(f, owner)
+            val cmp = when {
+                t.startsWith("kotlin.ByteArray") -> "this.${f.name}.contentEquals(other.${f.name})"
+                t.startsWith("kotlin.collections.List<kotlin.ByteArray>") ->
+                    "$runtimePackage.tlBytesListEquals(this.${f.name}, other.${f.name})"
+                else -> "this.${f.name} == other.${f.name}"
+            }
+            append("        if (!($cmp)) return false\n")
+        }
+        append("        return true\n    }\n")
+        append("\n    override fun hashCode(): kotlin.Int {\n")
+        append("        var h = CONSTRUCTOR_ID\n")
+        for (f in props) {
+            val t = propertyType(f, owner)
+            val hc = when {
+                t.startsWith("kotlin.ByteArray") -> "this.${f.name}.contentHashCode()"
+                t.startsWith("kotlin.collections.List<kotlin.ByteArray>") -> "$runtimePackage.tlBytesListHashCode(this.${f.name})"
+                t.endsWith("?") -> "(this.${f.name}?.hashCode() ?: 0)"
+                else -> "this.${f.name}.hashCode()"
+            }
+            append("        h = 31 * h + $hc\n")
+        }
+        append("        return h\n    }\n")
+        append("\n    override fun toString(): kotlin.String {\n")
+        append("        val sb = kotlin.text.StringBuilder(\"${className}(\")\n")
+        props.forEachIndexed { i, f ->
+            val sep = if (i == 0) "" else ", "
+            val t = propertyType(f, owner)
+            val value = when {
+                t.startsWith("kotlin.ByteArray") -> "$runtimePackage.tlBytesToString(this.${f.name})"
+                t.startsWith("kotlin.collections.List<kotlin.ByteArray>") -> "$runtimePackage.tlBytesListToString(this.${f.name})"
+                else -> "this.${f.name}"
+            }
+            append("        sb.append(\"$sep${f.name.trim('`')}=\").append($value)\n")
+        }
+        append("        return sb.append(')').toString()\n    }\n")
+    }
+
+    private fun StringBuilder.combinatorClass(c: TlCombinator, supertypes: String, resultType: String?) {
+        val className = if (c.isFunction) functionClass(c) else constructorClass(c)
+        val kind = if (c.isFunction) "method" else "constructor"
+        val fs = fields(c)
+        val generic = c.typeParams.isNotEmpty()
+        val typeArgs = if (generic) "<${c.typeParams.joinToString(", ")}>" else ""
+        val starArgs = if (generic) "<${c.typeParams.joinToString(", ") { "*" }}>" else ""
+        kdoc(c, kind)
+        if (isObjectLike(c)) {
+            append("public data object $className : $supertypes, TlDecoder<$className> {\n")
+                        append("    public const val CONSTRUCTOR_ID: kotlin.Int = ${c.id}\n\n")
+            append("    override val constructorId: kotlin.Int get() = CONSTRUCTOR_ID\n\n")
+            append("    override fun serializeBare(writer: TlWriter) {}\n")
+            if (resultType != null) {
+                append("\n    override fun decodeResult(reader: TlReader): $resultType = ${resultExpr(c)}\n")
+            }
+            append("\n    override fun decode(reader: TlReader): $className {\n")
+            append("        reader.expectConstructor(CONSTRUCTOR_ID, \"${c.name}\")\n")
+            append("        return this\n    }\n")
+            append("\n")
+            append("    public fun decodeBare(@Suppress(\"UNUSED_PARAMETER\") reader: TlReader): $className = this\n")
+            append("}\n\n")
+            return
+        }
+        append("public class $className$typeArgs(\n")
+        for (f in fs.filter { !it.isFlags }) {
+            val t = propertyType(f, c)
+            val default = when {
+                f.isTrueFlag -> " = false"
+                f.param.condition != null -> " = null"
+                else -> ""
+            }
+            append("    public val ${f.name}: $t$default,\n")
+        }
+        append(") : $supertypes {\n")
+        append("    override val constructorId: kotlin.Int get() = CONSTRUCTOR_ID\n\n")
+        append("    override fun serializeBare(writer: TlWriter) {\n")
+        serializeBody(c, fs, "        ")
+        append("    }\n")
+        if (resultType != null) {
+            append("\n    override fun decodeResult(reader: TlReader): $resultType = ${resultExpr(c)}\n")
+        }
+        equalsHashToString(className, starArgs, fs, c)
+        if (generic) {
+            append("\n")
+            append("    public companion object {\n")
+                        append("        public const val CONSTRUCTOR_ID: kotlin.Int = ${c.id}\n")
+            append("    }\n")
+        } else {
+            append("\n")
+            append("    public companion object : TlDecoder<$className> {\n")
+                        append("        public const val CONSTRUCTOR_ID: kotlin.Int = ${c.id}\n\n")
+            append("        override fun decode(reader: TlReader): $className {\n")
+            append("            reader.expectConstructor(CONSTRUCTOR_ID, \"${c.name}\")\n")
+            append("            return decodeBare(reader)\n")
+            append("        }\n\n")
+            
+            append("        public fun decodeBare(reader: TlReader): $className {\n")
+            decodeBody(c, className, fs, "            ")
+            append("        }\n")
+            append("    }\n")
+        }
+        append("}\n\n")
+    }
+
+    // ---------------------------------------------------------------- files
+
+    /** generates all files; keys are paths relative to the source root */
+    fun generate(): Map<String, String> {
+        val files = LinkedHashMap<String, String>()
+        fun path(pkg: String, name: String) = pkg.replace('.', '/') + "/" + name + ".kt"
+
+        for ((type, constructors) in constructorsByType) {
+            val pkg = pkg("types", typeNamespace(type))
+            // sealed hierarchies must stay in one package; the Telegram schemas always put a type and its
+            // constructors in the same namespace
+            for (c in constructors) {
+                require(constructorPackage(c) == pkg) { "constructor ${c.name} is not in the namespace of $type" }
+            }
+            val single = constructors.size == 1
+            val sb = StringBuilder()
+            sb.header(pkg)
+            if (!single) sb.typeInterface(type, constructors)
+            val supertype = if (single) "$runtimePackage.TlObject" else typeInterfaceFq(type)
+            for (c in constructors) sb.combinatorClass(c, supertype, null)
+            val fileName = if (single) constructorClass(constructors.single()) else typeInterface(type)
+            files[path(pkg, fileName)] = sb.toString()
+        }
+
+        for ((ns, functions) in supportedFunctions.groupBy { it.namespace }) {
+            val pkg = pkg("functions", ns)
+            val sb = StringBuilder()
+            sb.header(pkg)
+            for (f in functions) {
+                val result = kotlinType(f.result, f)
+                sb.combinatorClass(f, "$runtimePackage.TlFunction<$result>", result)
+            }
+            files[path(pkg, "Functions" + (ns?.let { pascal(it).replaceFirstChar(Char::uppercaseChar) } ?: ""))] = sb.toString()
+        }
+
+        schema.layer?.let { layer ->
+            files[path(basePackage, "Layer")] = buildString {
+                append("// generated from $sourceName by the ktproto tl generator, do not edit\n")
+                append("package $basePackage\n\n")
+                append("/** schema layer of the generated classes */\n")
+                append("public const val LAYER: Int = $layer\n")
+            }
+        }
+        return files
+    }
+
+    private fun StringBuilder.typeInterface(type: String, constructors: List<TlCombinator>) {
+        val name = typeInterface(type)
+        append("/** tl type `$type`, see ${docLink("type", type)} */\n")
+        append("public sealed interface $name : $runtimePackage.TlObject {\n")
+        
+        append("    public companion object : TlDecoder<$name> {\n")
+        append("        override fun decode(reader: TlReader): $name = when (val id = reader.readInt()) {\n")
+        for (c in constructors) {
+            append("            ${constructorFq(c)}.CONSTRUCTOR_ID -> ${constructorFq(c)}.decodeBare(reader)\n")
+        }
+        append("            else -> throw TlDecodeException.unexpectedConstructor(id, \"$type\")\n")
+        append("        }\n    }\n}\n\n")
+    }
+
+    // ---------------------------------------------------------------- test samples
+
+    /** cheapest constructor of every type, measured by the number of nested required objects */
+    private val minimalConstructorOfType: Map<String, TlCombinator> by lazy {
+        val inf = Int.MAX_VALUE / 4
+        val cost = HashMap<String, Int>() // constructor name -> cost
+        fun refCost(type: TlTypeRef): Int = when (type) {
+            is TlTypeRef.Named -> when {
+                type.name in primitives || type.name == "Bool" || type.name == "true" -> 0
+                type.name == "Vector" || type.name == "vector" -> 0
+                type.bare -> cost[bareConstructor(type).name] ?: inf
+                else -> constructorsByType.getValue(type.name).minOf { cost[it.name] ?: inf }
+            }
+            else -> 0
+        }
+        var changed = true
+        while (changed) {
+            changed = false
+            for (c in supportedConstructors) {
+                val value = 1 + c.params.filter { it.condition == null }.sumOf { minOf(refCost(it.type), inf) }
+                val bounded = minOf(value, inf)
+                if (bounded < (cost[c.name] ?: inf)) {
+                    cost[c.name] = bounded
+                    changed = true
+                }
+            }
+        }
+        constructorsByType.mapValues { (type, list) ->
+            val best = list.minBy { cost[it.name] ?: inf }
+            require((cost[best.name] ?: inf) < inf) { "type $type has no finite sample" }
+            best
+        }
+    }
+
+    private fun sampleValue(type: TlTypeRef, owner: TlCombinator, full: Boolean, seed: Int): String = when (type) {
+        TlTypeRef.Nat -> "$seed"
+        is TlTypeRef.Bang -> error("no samples for generic values")
+        is TlTypeRef.Named -> when (type.name) {
+            "int" -> "$seed"
+            "long" -> "${seed}L * 1_000_003L"
+            "double" -> "$seed.5"
+            "string" -> "\"s$seed\""
+            "bytes" -> "kotlin.byteArrayOf(1, 2, ${seed % 100})"
+            "int128" -> "kotlin.ByteArray(16) { (it + $seed).toByte() }"
+            "int256" -> "kotlin.ByteArray(32) { (it + $seed).toByte() }"
+            "Bool" -> "${seed % 2 == 0}"
+            "true" -> "$full"
+            "Vector", "vector" ->
+                if (full) "kotlin.collections.listOf(${sampleValue(type.args.single(), owner, false, seed + 1)})"
+                else "kotlin.collections.emptyList()"
+            else -> if (type.bare) "sampleMin${supportedConstructors.indexOf(bareConstructor(type))}()"
+            else "sampleMin${supportedConstructors.indexOf(minimalConstructorOfType.getValue(type.name))}()"
+        }
+    }
+
+    private fun sampleConstruct(c: TlCombinator, fq: String, full: Boolean): String {
+        if (isObjectLike(c)) return fq
+        val args = fields(c).filter { !it.isFlags }.mapIndexed { i, f ->
+            val value = if (f.param.condition != null && !full) {
+                if (f.isTrueFlag) "false" else "null"
+            } else {
+                sampleValue(f.param.type, c, full, i + 1)
+            }
+            "${f.name} = $value"
+        }
+        return "$fq(${args.joinToString(", ")})"
+    }
+
+    /**
+     * generates test-only sources with a minimal and a full sample value of every generated constructor and
+     * non-generic function, plus the decoder that must read it back
+     */
+    fun generateSamples(): Map<String, String> {
+        val pkg = "$basePackage.samples"
+        val files = LinkedHashMap<String, String>()
+        fun header() = buildString {
+            append("// generated from $sourceName by the ktproto tl generator, do not edit\n")
+            append("@file:Suppress(\"unused\", \"RedundantSuppression\")\n\n")
+            append("package $pkg\n\n")
+        }
+        val entries = ArrayList<String>()
+        val chunkSize = 150
+        supportedConstructors.chunked(chunkSize).forEachIndexed { chunk, list ->
+            val sb = StringBuilder(header())
+            for (c in list) {
+                val i = supportedConstructors.indexOf(c)
+                val fq = constructorFq(c)
+                sb.append("internal fun sampleMin$i(): $fq = ${sampleConstruct(c, fq, false)}\n\n")
+                sb.append("internal fun sampleFull$i(): $fq = ${sampleConstruct(c, fq, true)}\n\n")
+                val decoder = boxedFq((c.result as TlTypeRef.Named).name)
+                entries += "TlSample(\"${c.name} (min)\", sampleMin$i(), $decoder)"
+                if (!isObjectLike(c)) entries += "TlSample(\"${c.name} (full)\", sampleFull$i(), $decoder)"
+            }
+            files[pkg.replace('.', '/') + "/ConstructorSamples$chunk.kt"] = sb.toString()
+        }
+        val functions = supportedFunctions.filter { it.typeParams.isEmpty() }
+        functions.chunked(chunkSize).forEachIndexed { chunk, list ->
+            val sb = StringBuilder(header())
+            for (f in list) {
+                val i = functions.indexOf(f)
+                val fq = functionPackage(f) + "." + functionClass(f)
+                sb.append("internal fun functionSampleMin$i(): $fq = ${sampleConstruct(f, fq, false)}\n\n")
+                sb.append("internal fun functionSampleFull$i(): $fq = ${sampleConstruct(f, fq, true)}\n\n")
+                entries += "TlSample(\"${f.name} (min)\", functionSampleMin$i(), $fq)"
+                if (!isObjectLike(f)) entries += "TlSample(\"${f.name} (full)\", functionSampleFull$i(), $fq)"
+            }
+            files[pkg.replace('.', '/') + "/FunctionSamples$chunk.kt"] = sb.toString()
+        }
+        val index = StringBuilder(header())
+        index.append("/** a sample value together with the decoder that reads its boxed form */\n")
+        index.append("internal class TlSample(\n")
+        index.append("    val name: String,\n")
+        index.append("    val value: cn.ellerotta.ktproto.tl.TlObject,\n")
+        index.append("    val decoder: cn.ellerotta.ktproto.tl.TlDecoder<cn.ellerotta.ktproto.tl.TlObject>,\n")
+        index.append(")\n\n")
+        val chunks = entries.chunked(100)
+        chunks.forEachIndexed { i, list ->
+            index.append("private fun samples$i(): List<TlSample> = listOf(\n")
+            list.forEach { index.append("    $it,\n") }
+            index.append(")\n\n")
+        }
+        index.append("/** every generated sample */\n")
+        index.append("internal fun allSamples(): List<TlSample> = ")
+        index.append(if (chunks.isEmpty()) "emptyList()" else chunks.indices.joinToString(" + ") { "samples$it()" })
+        index.append("\n")
+        files[pkg.replace('.', '/') + "/AllSamples.kt"] = index.toString()
+        return files
+    }
+}

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- the tl generator sources in `build-logic` were ignored by the `build/` rule and missing from the repository
+
 ### Security
 
 - the protocol log shows request names only; whole requests with codes and tokens need `SessionConfig.logRequestBodies`
