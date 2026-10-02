@@ -124,3 +124,18 @@ app-debug.apk 43,421,625 bytes, app-debug-androidTest.apk 2,464,956 bytes
 RepositoryFlowTest   tests 1  skipped 0  failed 0
 ScreensTest          tests 2  skipped 0  failed 0
 ```
+
+## M12. final review (done)
+
+```
+scripts/check-all.sh
+BUILD SUCCESSFUL, tree shaking: ok
+coverage TOTAL lines 93.0% (1380/1484)  branches 71.9% (598/832)
+tests TOTAL 129  skipped 1 (server-blocked login)  failed 0
+
+../ktproto-poc: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest
+BUILD SUCCESSFUL, RepositoryFlowTest 1/1, ScreensTest 2/2
+```
+
+security review in journal 0023, git history of both repositories checked: one identity,
+subject-only messages

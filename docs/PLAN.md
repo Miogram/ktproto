@@ -112,8 +112,8 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 - [x] UI test (Robolectric) and an instrumented test
 - [x] `./gradlew assembleDebug` passes
 
-## M12. final review
+## M12. final review (done)
 
 - [x] security self review of every module
-- [ ] living documents up to date
-- [ ] git history check (identity, subject-only messages)
+- [x] living documents up to date
+- [x] git history check (identity, subject-only messages)
