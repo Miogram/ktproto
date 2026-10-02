@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ktproto-mtproto`: generated MTProto service schema
 - `ktproto-api`: generated Telegram API schema, Layer 225 (1569 constructors, 783 functions)
 - `ktproto-session`: auth key exchange with all security checks, msg_id/seq_no generators, error types
+- maven coordinates `cn.ellerotta.ktproto:<module>:0.1.0` for included builds
 - `scripts/check-all.sh`, aggregated kover coverage with an 80 % bound, github actions workflow
 - r8 tree-shaking proof (`samples/r8-probe`, `scripts/tree-shaking-report.py`)
 - `ktproto-android`: android library (minSdk 31) with session storage in `noBackupFilesDir` and a device based config

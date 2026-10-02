@@ -2,8 +2,81 @@
 
 # ktproto
 
-a pure Kotlin implementation of Telegram's [MTProto 2.0](https://core.telegram.org/mtproto)
-protocol for Android (minSdk 31), designed to be tree-shakeable
+a pure kotlin implementation of telegram's [mtproto 2.0](https://core.telegram.org/mtproto)
+for android (minSdk 31), built to be tree-shakeable
 
-status: under construction. see [docs/PLAN.md](docs/PLAN.md) and
-[docs/PROGRESS.md](docs/PROGRESS.md)
+- tl runtime and a code generator for the current schema (layer 225, 1569 constructors and 783
+  methods), with no constructor registry and no reflection, so r8 keeps only what an app calls
+- auth key exchange with every check of the security guidelines
+- mtproto 2.0 encryption, msg_id and seq_no rules, salts, acks, containers, gzip_packed,
+  re-sends, pings, bad_msg_notification handling, reconnects
+- abridged, intermediate and padded intermediate transports over tcp, optional obfuscation
+- `TelegramClient`: coroutine based calls, dc migration, flood waits, authorization transfer,
+  session storage, updates as a `Flow`, file downloads
+- in-process fake telegram server for offline tests, integration tests against the telegram
+  test servers
+
+## modules
+
+| module | content |
+|--------|---------|
+| `ktproto-core` | tl reader/writer, `TlObject`, `TlFunction`, gzip |
+| `ktproto-crypto` | aes-ige, aes-ctr, rsa_pad, pq factorization, dh checks, key derivation |
+| `ktproto-transport` | transports, tcp, obfuscation |
+| `ktproto-mtproto` | generated mtproto service schema |
+| `ktproto-api` | generated telegram api schema |
+| `ktproto-session` | auth key exchange, encrypted session |
+| `ktproto-client` | `TelegramClient`, storage, updates, downloads |
+| `ktproto-android` | android library with device config and session storage |
+| `ktproto-testing` | fake server and test fixtures |
+
+see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/PROTOCOL.md](docs/PROTOCOL.md)
+
+## quick start
+
+requirements: jdk 17, android sdk with platform 37 (`sdk.dir` in `local.properties`)
+
+```
+./gradlew build                 # all modules and unit/fake server tests
+scripts/check-all.sh            # everything: coverage, r8 proof, integration tests
+```
+
+## install
+
+ktproto is not published to a repository yet. use it as an included build:
+
+```kotlin
+// settings.gradle.kts of your app
+includeBuild("../ktproto")
+
+// app/build.gradle.kts
+dependencies {
+    implementation("cn.ellerotta.ktproto:ktproto-android:0.1.0")
+}
+```
+
+## usage
+
+```kotlin
+val client = TelegramClient(androidClientConfig(context, apiId, apiHash, testMode = true))
+val config = client.connect()
+
+val sent = client.invoke(SendCode(phone, apiId, apiHash, CodeSettings())) as SentCode
+val auth = client.invoke(SignIn(phone, sent.phoneCodeHash, phoneCode = code))
+
+client.invoke(SendMessage(peer = InputPeerSelf, message = "hello", randomId = Random.nextLong()))
+
+client.updates().collect { update -> println(update) }
+```
+
+errors are typed: `RpcException` (with `FloodWaitException`, `MigrateException`),
+`TransportErrorException`, `AuthKeyExchangeException`, `SessionClosedException`
+
+get your own `api_id` and `api_hash` on https://my.telegram.org
+
+## documentation
+
+- [docs/PLAN.md](docs/PLAN.md), [docs/PROGRESS.md](docs/PROGRESS.md)
+- [docs/TESTING.md](docs/TESTING.md), [docs/NOTES.md](docs/NOTES.md)
+- [docs/decisions](docs/decisions), [docs/journal](docs/journal)
+- [CHANGELOG.md](CHANGELOG.md)
