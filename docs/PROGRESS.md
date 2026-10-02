@@ -139,3 +139,20 @@ BUILD SUCCESSFUL, RepositoryFlowTest 1/1, ScreensTest 2/2
 
 security review in journal 0023, git history of both repositories checked: one identity,
 subject-only messages
+
+## M14. update gap recovery (library done, app pending)
+
+```
+./gradlew :ktproto-testing:test :ktproto-client:test :ktproto-android:testDebugUnitTest
+ktproto-android (testDebugUnitTest)   tests  3  skipped 0  failed 0
+ktproto-client (test)                 tests 25  skipped 0  failed 0   (10 in UpdatesManagerTest)
+ktproto-testing (test)                tests  6  skipped 0  failed 0   (3 in FakeUpdatesTest)
+TOTAL                                 tests 152 skipped 1  failed 0
+
+./gradlew :ktproto-client:test --tests '*UpdatesManagerTest*' --rerun   (two more runs)
+tests 10  skipped 0  failed 0
+
+./gradlew :samples:r8-probe:assembleRelease :samples:r8-probe:assembleDebug && scripts/tree-shaking-report.py
+top-level api classes: 2589 generated, 76 kept
+dex size: release 286,120 bytes, debug (no r8) 11,579,168 bytes
+```

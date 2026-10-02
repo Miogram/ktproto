@@ -1,0 +1,279 @@
+package cn.ellerotta.ktproto.client
+
+import cn.ellerotta.ktproto.api.functions.auth.LogOut
+import cn.ellerotta.ktproto.api.functions.auth.SendCode
+import cn.ellerotta.ktproto.api.functions.auth.SignIn
+import cn.ellerotta.ktproto.api.functions.messages.ReadHistory
+import cn.ellerotta.ktproto.api.functions.messages.SendMessage
+import cn.ellerotta.ktproto.api.types.CodeSettings
+import cn.ellerotta.ktproto.api.types.InputPeerUser
+import cn.ellerotta.ktproto.api.types.Message
+import cn.ellerotta.ktproto.api.types.PeerChannel
+import cn.ellerotta.ktproto.api.types.TypeUpdate
+import cn.ellerotta.ktproto.api.types.UpdateNewChannelMessage
+import cn.ellerotta.ktproto.api.types.UpdateNewMessage
+import cn.ellerotta.ktproto.api.types.auth.SentCode
+import cn.ellerotta.ktproto.session.SessionConfig
+import cn.ellerotta.ktproto.testing.FakeCluster
+import cn.ellerotta.ktproto.testing.FakeServerKey
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.nio.file.Files
+import kotlin.random.Random
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class UpdatesManagerTest {
+    private class Harness(val cluster: FakeCluster, val client: TelegramClient, val manager: UpdatesManager, val received: Channel<UpdateEvent>, val collector: Job) {
+        val updates get() = cluster.updates
+
+        suspend fun stop() {
+            manager.close()
+            collector.cancel()
+        }
+
+        suspend fun next(): UpdateEvent = withTimeout(10_000) { received.receive() }
+
+        /** texts of the next messages, across as many batches as needed */
+        suspend fun texts(count: Int): List<String> {
+            val texts = mutableListOf<String>()
+            while (texts.size < count) {
+                val event = next()
+                if (event is UpdateEvent.Batch) texts += event.updates.mapNotNull(::textOf)
+            }
+            return texts
+        }
+
+        /** nothing else arrives within [millis] */
+        suspend fun quiet(millis: Long = 1_500) {
+            val extra = withTimeoutOrNull(millis) { received.receive() }
+            assertNull(extra, "unexpected $extra")
+        }
+    }
+
+    private fun config(cluster: FakeCluster) = ClientConfig(
+        apiId = 12345,
+        apiHash = "hash",
+        testMode = true,
+        dcs = cluster.servers.map { it.address },
+        serverKeys = listOf(FakeServerKey.shared.publicKey),
+        session = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100),
+    )
+
+    private fun test(
+        storage: UpdateStateStorage = InMemoryUpdateStateStorage(),
+        idleTimeoutMillis: Long = 15 * 60_000L,
+        block: suspend CoroutineScope.(Harness) -> Unit,
+    ) = runBlocking {
+        FakeCluster().use { cluster ->
+            withTimeout(90_000) {
+                val client = TelegramClient(config(cluster))
+                client.connect()
+                client.login()
+                val harness = start(cluster, client, storage, idleTimeoutMillis)
+                block(harness)
+                harness.stop()
+                client.close()
+            }
+        }
+    }
+
+    private suspend fun CoroutineScope.start(cluster: FakeCluster, client: TelegramClient, storage: UpdateStateStorage, idleTimeoutMillis: Long = 15 * 60_000L): Harness {
+        val manager = UpdatesManager(client, storage, gapTimeoutMillis = 300, idleTimeoutMillis = idleTimeoutMillis)
+        val received = Channel<UpdateEvent>(Channel.UNLIMITED)
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) { manager.events.collect { received.send(it) } }
+        manager.start()
+        withTimeout(10_000) { manager.state.first { it != null } }
+        return Harness(cluster, client, manager, received, collector)
+    }
+
+    private suspend fun TelegramClient.login() {
+        val phone = "9996621234"
+        val sent = invoke(SendCode(phone, config.apiId, config.apiHash, CodeSettings())) as SentCode
+        invoke(SignIn(phoneNumber = phone, phoneCodeHash = sent.phoneCodeHash, phoneCode = "22222"))
+    }
+
+    @Test
+    fun liveUpdatesArriveOnceAndInOrder() = test { h ->
+        h.updates.message(7, "short")
+        h.updates.message(7, "container", container = true)
+        assertEquals(listOf("short", "container"), h.texts(2))
+        // the same push again is a duplicate by pts and by seq
+        h.updates.push(h.updates.last!!)
+        h.updates.message(7, "next")
+        assertEquals(listOf("next"), h.texts(1))
+        h.quiet(800)
+        assertEquals(emptyList(), h.updates.differenceRequests)
+        val state = withTimeout(5_000) { h.manager.state.first { it?.pts == h.updates.pts } }
+        assertEquals(h.updates.seq, state!!.seq)
+    }
+
+    @Test
+    fun aPtsGapIsFilledByTheDifference() = test { h ->
+        val before = h.updates.pts
+        h.updates.message(7, "lost", push = false)
+        h.updates.deleteMessages(listOf(1), push = false)
+        h.updates.message(7, "after")
+        val events = mutableListOf<TypeUpdate>()
+        while (events.count { textOf(it) != null } < 2) events += (h.next() as UpdateEvent.Batch).updates
+        assertEquals(listOf("lost", "after"), events.mapNotNull(::textOf))
+        assertTrue(events.any { it is cn.ellerotta.ktproto.api.types.UpdateDeleteMessages })
+        assertEquals(listOf(before), h.updates.differenceRequests)
+        h.quiet(800)
+    }
+
+    @Test
+    fun aSeqGapAndUpdatesTooLongFetchTheDifference() = test { h ->
+        h.updates.message(7, "first", container = true, push = false)
+        h.updates.message(7, "second", container = true)
+        assertEquals(listOf("first", "second"), h.texts(2))
+        h.updates.message(7, "hidden", push = false)
+        h.updates.tooLong()
+        assertEquals(listOf("hidden"), h.texts(1))
+        assertEquals(2, h.updates.differenceRequests.size)
+        h.quiet(800)
+    }
+
+    @Test
+    fun rpcResultsMoveTheStateWithoutAGap() = test { h ->
+        val peer = InputPeerUser(7, 21)
+        h.client.invoke(SendMessage(peer = peer, message = "hi", randomId = Random.nextLong()))
+        h.client.invoke(ReadHistory(peer, maxId = 10))
+        h.updates.message(7, "reply")
+        assertEquals(listOf("reply"), h.texts(1))
+        h.quiet(800)
+        assertEquals(emptyList(), h.updates.differenceRequests)
+    }
+
+    @Test
+    fun channelsHaveTheirOwnPts() = test { h ->
+        h.updates.channelMessage(100, "p1")
+        assertEquals(listOf("p1"), h.texts(1))
+        h.updates.channelMessage(100, "p2", push = false)
+        h.updates.channelMessage(100, "p3")
+        assertEquals(listOf("p2", "p3"), h.texts(2))
+        h.updates.channelMessage(100, "p4", push = false)
+        h.updates.channelTooLong(100)
+        assertEquals(listOf("p4"), h.texts(1))
+        assertEquals(listOf(100L to 2, 100L to 4), h.updates.channelDifferenceRequests)
+        assertEquals(emptyList(), h.updates.differenceRequests)
+        val state = withTimeout(5_000) { h.manager.state.first { it?.channels?.get(100L)?.pts == h.updates.channelPts(100) } }
+        assertEquals(100L * 11, state!!.channels.getValue(100L).accessHash)
+    }
+
+    @Test
+    fun slicesAndDifferenceTooLong() = test { h ->
+        h.updates.sliceSize = 2
+        repeat(5) { h.updates.message(7, "m$it", push = false) }
+        h.updates.tooLong()
+        assertEquals(List(5) { "m$it" }, h.texts(5))
+        assertEquals(3, h.updates.differenceRequests.size)
+
+        h.updates.tooLongAfter = 1
+        repeat(3) { h.updates.message(7, "old$it", push = false) }
+        h.updates.tooLong()
+        assertEquals(UpdateEvent.Resync, h.next())
+        withTimeout(5_000) { h.manager.state.first { it?.pts == h.updates.pts } }
+    }
+
+    @Test
+    fun idleTimeoutCatchesUp() = test(idleTimeoutMillis = 1_000) { h ->
+        h.updates.message(7, "quiet", push = false)
+        assertEquals(listOf("quiet"), h.texts(1))
+    }
+
+    @Test
+    fun aRestartCatchesUpFromTheSavedState() = runBlocking {
+        val file = Files.createTempFile("ktproto", ".updates").toFile().also { it.delete() }
+        FakeCluster().use { cluster ->
+            withTimeout(90_000) {
+                val client = TelegramClient(config(cluster))
+                client.connect()
+                client.login()
+                val first = start(cluster, client, FileUpdateStateStorage(file))
+                first.updates.message(7, "seen")
+                assertEquals(listOf("seen"), first.texts(1))
+                first.stop()
+                val saved = assertNotNull(FileUpdateStateStorage(file).load())
+                assertEquals(cluster.updates.pts, saved.pts)
+
+                cluster.updates.message(7, "while away", push = false)
+                val second = start(cluster, client, FileUpdateStateStorage(file))
+                assertEquals(listOf("while away"), second.texts(1))
+                assertEquals(listOf(saved.pts), cluster.updates.differenceRequests)
+
+                client.invoke(LogOut)
+                withTimeout(5_000) { second.manager.state.first { it == null } }
+                delay(200)
+                assertNull(FileUpdateStateStorage(file).load())
+                second.stop()
+                client.close()
+            }
+        }
+        file.delete()
+        Unit
+    }
+
+    @Test
+    fun stateEncoding() = runBlocking {
+        val state = UpdateState(pts = 10, qts = 2, date = 1_700_000_000, seq = 5, channels = mapOf(1L to ChannelUpdateState(7, 99L), 2L to ChannelUpdateState(3, null)))
+        assertEquals(state, UpdateState.decode(state.encode()))
+        val file = File(Files.createTempDirectory("ktproto").toFile(), "state")
+        val storage = FileUpdateStateStorage(file)
+        storage.save(state)
+        assertEquals(state, storage.load())
+        file.writeBytes(byteArrayOf(1, 2, 3))
+        assertNull(storage.load())
+        storage.clear()
+        assertNull(storage.load())
+    }
+
+    /** every update in the schema that carries pts_count or qts is put into the right box */
+    @Test
+    fun everySequencedUpdateOfTheSchemaIsClassified() {
+        val schema = File("../schema/api.tl").readLines()
+        val line = Regex("""^(update\w+)#[0-9a-f]+ (.*) = Update;$""")
+        val unsafe = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+        val allocate = unsafe.javaClass.getMethod("allocateInstance", Class::class.java)
+        var checked = 0
+        for (match in schema.mapNotNull { line.find(it) }) {
+            val (name, fields) = match.destructured
+            val expected = when {
+                "pts_count:int" in fields -> if ("Channel" in name) 5L else UpdatesManager.COMMON
+                Regex("""(^| )qts:int""").containsMatchIn(fields) -> UpdatesManager.QTS
+                else -> continue
+            }
+            val type = Class.forName("cn.ellerotta.ktproto.api.types." + name.replaceFirstChar { it.uppercase() })
+            val update = allocate.invoke(unsafe, type)
+            type.declaredFields.firstOrNull { it.name == "channelId" }?.apply { isAccessible = true }?.set(update, 5L)
+            type.declaredFields.firstOrNull { it.name == "message" && it.type.simpleName == "TypeMessage" }
+                ?.apply { isAccessible = true }
+                ?.set(update, Message(id = 1, peerId = PeerChannel(5), date = 0, message = ""))
+            val info = assertNotNull(ptsInfo(update as TypeUpdate), "$name is not classified")
+            assertEquals(expected, info.box, name)
+            checked++
+        }
+        assertEquals(30, checked)
+    }
+}
+
+private fun textOf(update: TypeUpdate): String? {
+    val message = when (update) {
+        is UpdateNewMessage -> update.message
+        is UpdateNewChannelMessage -> update.message
+        else -> return null
+    }
+    return (message as? Message)?.message
+}

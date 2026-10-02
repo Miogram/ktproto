@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** connection state of a [TelegramClient] */
 public enum class ClientState { Disconnected, Connecting, Ready, Closed }
@@ -109,6 +110,9 @@ public class TelegramClient(public val config: ClientConfig) {
     /** dc addresses known to the client (from the config or `help.getConfig`) */
     public val dcs: List<DcAddress> get() = stored.dcs
 
+    /** called with every result of the home dc, used by [UpdatesManager] for results that move pts */
+    internal val resultListeners = CopyOnWriteArrayList<(Any?) -> Unit>()
+
     internal enum class Kind { Main, Download }
 
     private inner class DcSession(val dcId: Int, val kind: Kind, val session: MtProtoSession) {
@@ -170,6 +174,7 @@ public class TelegramClient(public val config: ClientConfig) {
                 if (target != homeDcId && stored.userId != null && target !in stored.authorizedDcs) importAuthorization(target, session)
                 val result = session.call(function)
                 afterCall(target, function, result)
+                if (kind == Kind.Main && target == homeDcId) resultListeners.forEach { it(result) }
                 return result
             } catch (e: MigrateException) {
                 if (++migrations > MAX_MIGRATIONS) throw e

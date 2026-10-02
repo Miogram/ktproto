@@ -124,3 +124,12 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 - [x] `checkPassword` after `SESSION_PASSWORD_NEEDED`, `passwordCheck` for other methods
 - [x] password support in `FakeCluster`, server side checked like the real server
 - [x] password screen and test/prod flavors in the proof-of-concept app
+
+## M14. update gap recovery
+
+- [x] server side update boxes in `FakeCluster` (`FakeUpdates`): getState, getDifference with slices and too long, getChannelDifference, rpcs that move pts
+- [x] `UpdatesManager`: pts, qts and seq checks, duplicates, 0.5 s gap buffer, `updates.getDifference`, `updates.getChannelDifference`
+- [x] rpc results that move pts (`Updates`, `messages.affected*`) through a client result hook
+- [x] catch up on start, on a new server session, on `updatesTooLong` and after 15 idle minutes
+- [x] saved update state (`FileUpdateStateStorage`, `androidUpdateStateStorage`)
+- [ ] the proof-of-concept app consumes `UpdatesManager` instead of raw updates

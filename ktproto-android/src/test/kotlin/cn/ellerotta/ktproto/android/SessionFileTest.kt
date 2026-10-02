@@ -1,6 +1,8 @@
 package cn.ellerotta.ktproto.android
 
 import cn.ellerotta.ktproto.client.FileSessionStorage
+import cn.ellerotta.ktproto.client.FileUpdateStateStorage
+import cn.ellerotta.ktproto.client.UpdateState
 import cn.ellerotta.ktproto.client.StoredSession
 import kotlinx.coroutines.test.runTest
 import java.io.File
@@ -18,6 +20,17 @@ class SessionFileTest {
         assertEquals(File(dir, "ktproto/work-2.session"), sessionFile(dir, "work-2"))
         assertFailsWith<IllegalArgumentException> { sessionFile(dir, "../x") }
         assertFailsWith<IllegalArgumentException> { sessionFile(dir, "") }
+    }
+
+    @Test
+    fun updateStateNextToTheSession() = runTest {
+        val dir = Files.createTempDirectory("ktproto").toFile()
+        val storage = FileUpdateStateStorage(File(sessionFile(dir).parentFile, "default.updates"))
+        val state = UpdateState(pts = 3, qts = 0, date = 1, seq = 2)
+        storage.save(state)
+        assertEquals(state, storage.load())
+        assertEquals(listOf("default.updates"), File(dir, "ktproto").list()!!.toList())
+        dir.deleteRecursively()
     }
 
     @Test

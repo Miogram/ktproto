@@ -8,7 +8,9 @@ import android.security.keystore.StrongBoxUnavailableException
 import cn.ellerotta.ktproto.client.ClientConfig
 import cn.ellerotta.ktproto.client.EncryptedSessionStorage
 import cn.ellerotta.ktproto.client.FileSessionStorage
+import cn.ellerotta.ktproto.client.FileUpdateStateStorage
 import cn.ellerotta.ktproto.client.SessionStorage
+import cn.ellerotta.ktproto.client.UpdateStateStorage
 import java.io.File
 import java.security.KeyStore
 import java.util.Locale
@@ -31,6 +33,15 @@ public fun androidSessionStorage(context: Context, name: String = "default", enc
     if (!encrypted) return FileSessionStorage(file)
     val key by lazy { androidKeystoreKey("ktproto-session-$name") }
     return EncryptedSessionStorage(file) { key }
+}
+
+/**
+ * update state file `ktproto/<name>.updates` next to the session, for
+ * [cn.ellerotta.ktproto.client.UpdatesManager]; it holds counters and channel ids, no keys
+ */
+public fun androidUpdateStateStorage(context: Context, name: String = "default"): UpdateStateStorage {
+    val session = sessionFile(context.noBackupFilesDir, name)
+    return FileUpdateStateStorage(File(session.parentFile, "$name.updates"))
 }
 
 /**

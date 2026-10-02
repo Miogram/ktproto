@@ -60,6 +60,22 @@ see [decisions/](decisions/) for ADRs
 - the salt of a restored key is not stored; the first message gets `bad_server_salt`, which the
   session handles
 
+## updates
+
+- updates rebuilt from a difference (`new_messages`, `new_encrypted_messages`) are emitted as
+  `updateNewMessage`, `updateNewChannelMessage` or `updateNewEncryptedMessage` with pts 0, so an
+  app handles one shape; short updates (`updateShortMessage`, `updateShortChatMessage`) become
+  `updateNewMessage` with a full `message`
+- a channel's pts starts with the first update seen for it, its access hash comes from the
+  `chats` of updates; apps can add channels from their dialogs with `rememberChannel`. a gap in a
+  channel without an access hash cannot be filled and is dropped
+- the `timeout` of `updates.channelDifference` (polling big channels that do not push) is not
+  used yet
+- the update state file holds only counters and channel ids and access hashes, so it is not
+  encrypted; it is saved at most once a second and on `close`
+- the list of updates with pts or qts is written by hand; `UpdatesManagerTest` compares it with
+  `schema/api.tl`, so a new layer that adds one fails the test
+
 ## security review
 
 done for every module before the first release

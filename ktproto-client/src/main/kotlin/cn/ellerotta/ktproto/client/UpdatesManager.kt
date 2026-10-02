@@ -1,0 +1,775 @@
+package cn.ellerotta.ktproto.client
+
+import cn.ellerotta.ktproto.api.functions.updates.GetChannelDifference
+import cn.ellerotta.ktproto.api.functions.updates.GetDifference
+import cn.ellerotta.ktproto.api.functions.updates.GetState
+import cn.ellerotta.ktproto.api.types.Channel
+import cn.ellerotta.ktproto.api.types.ChannelMessagesFilterEmpty
+import cn.ellerotta.ktproto.api.types.Dialog
+import cn.ellerotta.ktproto.api.types.InputChannel
+import cn.ellerotta.ktproto.api.types.Message
+import cn.ellerotta.ktproto.api.types.MessageEmpty
+import cn.ellerotta.ktproto.api.types.MessageService
+import cn.ellerotta.ktproto.api.types.PeerChannel
+import cn.ellerotta.ktproto.api.types.PeerChat
+import cn.ellerotta.ktproto.api.types.PeerUser
+import cn.ellerotta.ktproto.api.types.TypeChat
+import cn.ellerotta.ktproto.api.types.TypeMessage
+import cn.ellerotta.ktproto.api.types.TypeUpdate
+import cn.ellerotta.ktproto.api.types.TypeUpdates
+import cn.ellerotta.ktproto.api.types.TypeUser
+import cn.ellerotta.ktproto.api.types.UpdateBotBusinessConnect
+import cn.ellerotta.ktproto.api.types.UpdateBotChatBoost
+import cn.ellerotta.ktproto.api.types.UpdateBotChatInviteRequester
+import cn.ellerotta.ktproto.api.types.UpdateBotDeleteBusinessMessage
+import cn.ellerotta.ktproto.api.types.UpdateBotEditBusinessMessage
+import cn.ellerotta.ktproto.api.types.UpdateBotGuestChatQuery
+import cn.ellerotta.ktproto.api.types.UpdateBotMessageReaction
+import cn.ellerotta.ktproto.api.types.UpdateBotMessageReactions
+import cn.ellerotta.ktproto.api.types.UpdateBotNewBusinessMessage
+import cn.ellerotta.ktproto.api.types.UpdateBotPurchasedPaidMedia
+import cn.ellerotta.ktproto.api.types.UpdateBotStopped
+import cn.ellerotta.ktproto.api.types.UpdateChannelParticipant
+import cn.ellerotta.ktproto.api.types.UpdateChannelTooLong
+import cn.ellerotta.ktproto.api.types.UpdateChannelWebPage
+import cn.ellerotta.ktproto.api.types.UpdateChatParticipant
+import cn.ellerotta.ktproto.api.types.UpdateDeleteChannelMessages
+import cn.ellerotta.ktproto.api.types.UpdateDeleteMessages
+import cn.ellerotta.ktproto.api.types.UpdateEditChannelMessage
+import cn.ellerotta.ktproto.api.types.UpdateEditMessage
+import cn.ellerotta.ktproto.api.types.UpdateFolderPeers
+import cn.ellerotta.ktproto.api.types.UpdateManagedBot
+import cn.ellerotta.ktproto.api.types.UpdateMessagePollVote
+import cn.ellerotta.ktproto.api.types.UpdateNewChannelMessage
+import cn.ellerotta.ktproto.api.types.UpdateNewEncryptedMessage
+import cn.ellerotta.ktproto.api.types.UpdateNewMessage
+import cn.ellerotta.ktproto.api.types.UpdatePinnedChannelMessages
+import cn.ellerotta.ktproto.api.types.UpdatePinnedMessages
+import cn.ellerotta.ktproto.api.types.UpdateReadHistoryInbox
+import cn.ellerotta.ktproto.api.types.UpdateReadHistoryOutbox
+import cn.ellerotta.ktproto.api.types.UpdateReadMessagesContents
+import cn.ellerotta.ktproto.api.types.UpdateShort
+import cn.ellerotta.ktproto.api.types.UpdateShortChatMessage
+import cn.ellerotta.ktproto.api.types.UpdateShortMessage
+import cn.ellerotta.ktproto.api.types.UpdateShortSentMessage
+import cn.ellerotta.ktproto.api.types.UpdateWebPage
+import cn.ellerotta.ktproto.api.types.Updates
+import cn.ellerotta.ktproto.api.types.UpdatesCombined
+import cn.ellerotta.ktproto.api.types.UpdatesTooLong
+import cn.ellerotta.ktproto.api.types.messages.AffectedFoundMessages
+import cn.ellerotta.ktproto.api.types.messages.AffectedHistory
+import cn.ellerotta.ktproto.api.types.messages.AffectedMessages
+import cn.ellerotta.ktproto.api.types.updates.ChannelDifference
+import cn.ellerotta.ktproto.api.types.updates.ChannelDifferenceEmpty
+import cn.ellerotta.ktproto.api.types.updates.ChannelDifferenceTooLong
+import cn.ellerotta.ktproto.api.types.updates.Difference
+import cn.ellerotta.ktproto.api.types.updates.DifferenceEmpty
+import cn.ellerotta.ktproto.api.types.updates.DifferenceSlice
+import cn.ellerotta.ktproto.api.types.updates.DifferenceTooLong
+import cn.ellerotta.ktproto.api.types.updates.State
+import cn.ellerotta.ktproto.session.FloodWaitException
+import cn.ellerotta.ktproto.session.RpcException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel as Inbox
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
+
+/** what an [UpdatesManager] delivers */
+public sealed interface UpdateEvent {
+    /**
+     * updates in the order to apply them, each one exactly once, with the users and chats they
+     * mention. messages fetched by a difference arrive as `updateNewMessage`,
+     * `updateNewChannelMessage` or `updateNewEncryptedMessage` with pts 0
+     */
+    public class Batch(
+        public val updates: List<TypeUpdate>,
+        public val users: List<TypeUser>,
+        public val chats: List<TypeChat>,
+    ) : UpdateEvent {
+        override fun toString(): String = "Batch(${updates.joinToString { it::class.simpleName.orEmpty() }})"
+    }
+
+    /** telegram cannot say what changed (`updates.differenceTooLong` or a lost state): reload the dialogs */
+    public data object Resync : UpdateEvent
+
+    /** channel [channelId] is too far behind (`updates.channelDifferenceTooLong`): reload its history, [messages] are the newest */
+    public class ChannelResync(
+        public val channelId: Long,
+        public val messages: List<TypeMessage>,
+        public val users: List<TypeUser>,
+        public val chats: List<TypeChat>,
+    ) : UpdateEvent {
+        override fun toString(): String = "ChannelResync($channelId)"
+    }
+}
+
+/**
+ * keeps the account in the update sequence, see https://core.telegram.org/api/updates
+ *
+ * checks the pts, qts and seq of every update pushed by the home dc and of every rpc result that
+ * moves them (`Updates`, `messages.affectedMessages` and friends), drops duplicates, waits
+ * [gapTimeoutMillis] for missing updates and then fills the gap with `updates.getDifference` or
+ * `updates.getChannelDifference`. it also catches up on start, after the server started a new
+ * session and after [idleTimeoutMillis] without updates. the state goes to [storage]
+ *
+ * collect [events] before calling [start]. channels are learned from the `chats` of updates;
+ * channels the app knows from elsewhere (dialogs) can be added with [rememberChannel]
+ */
+public class UpdatesManager(
+    private val client: TelegramClient,
+    private val storage: UpdateStateStorage = InMemoryUpdateStateStorage(),
+    private val gapTimeoutMillis: Long = 500,
+    private val idleTimeoutMillis: Long = 15 * 60_000L,
+    private val channelDifferenceLimit: Int = 100,
+) {
+    private sealed interface Input {
+        class Push(val updates: TypeUpdates) : Input
+        class Result(val value: Any) : Input
+        data object Gap : Input
+        class Login(val userId: Long?) : Input
+        class Remember(val channelId: Long, val accessHash: Long?, val pts: Int?) : Input
+    }
+
+    private class Entry(val update: TypeUpdate?, val box: Long, val pts: Int, val count: Int, val users: List<TypeUser>, val chats: List<TypeChat>)
+
+    private class Container(val updates: List<TypeUpdate>, val users: List<TypeUser>, val chats: List<TypeChat>, val date: Int, val seqStart: Int, val seq: Int)
+
+    private val inbox = Inbox<Input>(Inbox.UNLIMITED)
+    private val eventFlow = MutableSharedFlow<UpdateEvent>(extraBufferCapacity = 1024)
+    private val stateFlow = MutableStateFlow<UpdateState?>(null)
+    private val listener: (Any?) -> Unit = { result ->
+        if (result is TypeUpdates || result is AffectedMessages || result is AffectedHistory || result is AffectedFoundMessages) {
+            inbox.trySend(Input.Result(result))
+        }
+    }
+    private var scope: CoroutineScope? = null
+
+    /** updates and resync requests, in order */
+    public val events: SharedFlow<UpdateEvent> = eventFlow.asSharedFlow()
+
+    /** the state as last saved, null before the first `updates.getState` or after a log out */
+    public val state: StateFlow<UpdateState?> = stateFlow.asStateFlow()
+
+    // owned by the actor coroutine
+    private var known = false
+    private var loggedIn = false
+    private var pts = 0
+    private var qts = 0
+    private var date = 0
+    private var seq = 0
+    private val channels = HashMap<Long, ChannelUpdateState>()
+    private val accessHashes = HashMap<Long, Long>()
+    private val pending = HashMap<Long, MutableList<Entry>>()
+    private val pendingSeq = mutableListOf<Container>()
+    private val deadlines = HashMap<Long, Long>()
+    private val early = mutableListOf<Input>()
+    private val channelsBehind = LinkedHashSet<Long>()
+    private var needState = false
+    private var needDifference = false
+    private var retryAt = 0L
+    private var backoff = MIN_BACKOFF
+    private var lastActivity = 0L
+    private var dirty = false
+    private var lastSave = 0L
+    private val outUpdates = mutableListOf<TypeUpdate>()
+    private val outUsers = LinkedHashMap<Long, TypeUser>()
+    private val outChats = LinkedHashMap<Long, TypeChat>()
+
+    /** starts following updates in the background */
+    public fun start() {
+        check(scope == null) { "already started" }
+        val started = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        scope = started
+        client.resultListeners += listener
+        started.launch(start = CoroutineStart.UNDISPATCHED) { client.updates().collect { inbox.send(Input.Push(it)) } }
+        started.launch(start = CoroutineStart.UNDISPATCHED) {
+            client.events.collect { event ->
+                when (event) {
+                    ClientEvent.UpdatesGap -> inbox.send(Input.Gap)
+                    is ClientEvent.AuthorizationChanged -> inbox.send(Input.Login(event.userId))
+                    else -> Unit
+                }
+            }
+        }
+        started.launch { run() }
+    }
+
+    /** adds a channel known from elsewhere, e.g. `dialog.pts` and the access hash from `messages.getDialogs` */
+    public fun rememberChannel(channelId: Long, accessHash: Long?, pts: Int?) {
+        inbox.trySend(Input.Remember(channelId, accessHash, pts))
+    }
+
+    /** stops following updates and saves the state */
+    public suspend fun close() {
+        client.resultListeners -= listener
+        val started = scope ?: return
+        started.coroutineContext.job.cancelAndJoin()
+        if (known && loggedIn && dirty) storage.save(snapshot())
+    }
+
+    private fun now() = System.nanoTime() / 1_000_000
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun run() {
+        loggedIn = client.userId != null
+        val saved = storage.load()
+        when {
+            !loggedIn -> if (saved != null) storage.clear()
+            saved != null -> {
+                restore(saved)
+                needDifference = true
+            }
+            else -> needState = true
+        }
+        lastActivity = now()
+        while (true) {
+            work()
+            flush()
+            if (dirty && now() - lastSave >= SAVE_INTERVAL) {
+                if (known && loggedIn) save() else dirty = false
+            }
+            val wait = nextWakeUp() - now()
+            val input = if (wait <= 0) {
+                inbox.tryReceive().getOrNull()
+            } else {
+                select {
+                    inbox.onReceive { it }
+                    onTimeout(wait) { null }
+                }
+            }
+            if (input != null) handle(input)
+            expire()
+            flush()
+        }
+    }
+
+    private fun nextWakeUp(): Long {
+        var at = lastActivity + idleTimeoutMillis
+        deadlines.values.minOrNull()?.let { at = minOf(at, it) }
+        if (loggedIn && (needState || needDifference || channelsBehind.isNotEmpty())) at = minOf(at, retryAt)
+        if (dirty) at = minOf(at, lastSave + SAVE_INTERVAL)
+        return at
+    }
+
+    private fun expire() {
+        val time = now()
+        if (time - lastActivity >= idleTimeoutMillis) {
+            if (loggedIn && known) needDifference = true
+            lastActivity = time
+        }
+        val due = deadlines.filterValues { it <= time }.keys
+        for (box in due) {
+            deadlines.remove(box)
+            if (box > 0) channelsBehind += box else needDifference = true
+        }
+    }
+
+    private suspend fun handle(input: Input) {
+        when (input) {
+            is Input.Push, is Input.Result -> {
+                lastActivity = now()
+                if (!loggedIn) return
+                if (!known) {
+                    if (early.size < MAX_EARLY) early += input
+                    return
+                }
+                if (input is Input.Push) process(input.updates) else processResult((input as Input.Result).value)
+            }
+            Input.Gap -> if (known) needDifference = true
+            is Input.Login -> {
+                reset()
+                retryAt = 0
+                loggedIn = input.userId != null
+                if (loggedIn) needState = true else storage.clear()
+                stateFlow.value = null
+            }
+            is Input.Remember -> {
+                input.accessHash?.let { accessHashes[input.channelId] = it }
+                val current = channels[input.channelId]
+                if (current == null && input.pts != null) {
+                    channels[input.channelId] = ChannelUpdateState(input.pts, input.accessHash)
+                    dirty = true
+                } else if (current != null && input.accessHash != null && current.accessHash != input.accessHash) {
+                    channels[input.channelId] = current.copy(accessHash = input.accessHash)
+                    dirty = true
+                }
+            }
+        }
+    }
+
+    private fun reset() {
+        known = false
+        pts = 0
+        qts = 0
+        date = 0
+        seq = 0
+        channels.clear()
+        pending.clear()
+        pendingSeq.clear()
+        deadlines.clear()
+        early.clear()
+        channelsBehind.clear()
+        needState = false
+        needDifference = false
+        dirty = false
+    }
+
+    private fun restore(saved: UpdateState) {
+        pts = saved.pts
+        qts = saved.qts
+        date = saved.date
+        seq = saved.seq
+        channels.putAll(saved.channels)
+        saved.channels.forEach { (id, channel) -> channel.accessHash?.let { accessHashes[id] = it } }
+        known = true
+        stateFlow.value = saved
+    }
+
+    private fun snapshot() = UpdateState(pts, qts, date, seq, channels.toMap())
+
+    private suspend fun save() {
+        val state = snapshot()
+        storage.save(state)
+        stateFlow.value = state
+        dirty = false
+        lastSave = now()
+    }
+
+    private suspend fun work() {
+        if (!loggedIn || now() < retryAt) return
+        attempt {
+            when {
+                needState -> {
+                    applyState(client.invoke(GetState))
+                    known = true
+                    needState = false
+                    needDifference = false
+                    save()
+                    val buffered = early.toList()
+                    early.clear()
+                    for (input in buffered) handle(input)
+                }
+                needDifference -> {
+                    difference()
+                    needDifference = false
+                    save()
+                }
+            }
+            while (needDifference.not() && needState.not() && channelsBehind.isNotEmpty()) {
+                val id = channelsBehind.first()
+                channelDifference(id)
+                channelsBehind.remove(id)
+            }
+        }
+    }
+
+    private suspend fun attempt(block: suspend () -> Unit) {
+        try {
+            block()
+            backoff = MIN_BACKOFF
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FloodWaitException) {
+            retryAt = now() + e.seconds * 1000L
+        } catch (e: RpcException) {
+            when {
+                e.code == 401 -> {
+                    reset()
+                    loggedIn = false
+                    storage.clear()
+                    stateFlow.value = null
+                }
+                e.errorMessage == "PERSISTENT_TIMESTAMP_INVALID" || e.errorMessage == "PERSISTENT_TIMESTAMP_EMPTY" -> {
+                    needState = true
+                    eventFlow.emit(UpdateEvent.Resync)
+                }
+                e.errorMessage in CHANNEL_GONE -> {
+                    channelsBehind.firstOrNull()?.let { id ->
+                        channelsBehind.remove(id)
+                        channels.remove(id)
+                        dirty = true
+                    }
+                }
+                else -> retryLater()
+            }
+        } catch (_: Exception) {
+            retryLater()
+        }
+    }
+
+    private fun retryLater() {
+        retryAt = now() + backoff
+        backoff = minOf(backoff * 2, MAX_BACKOFF)
+    }
+
+    private fun applyState(state: State) {
+        pts = state.pts
+        qts = state.qts
+        date = state.date
+        seq = state.seq
+        dirty = true
+    }
+
+    private suspend fun difference() {
+        pending.remove(COMMON)
+        pending.remove(QTS)
+        pendingSeq.clear()
+        deadlines.remove(COMMON)
+        deadlines.remove(QTS)
+        deadlines.remove(SEQ)
+        repeat(MAX_ROUNDS) {
+            when (val answer = client.invoke(GetDifference(pts = pts, date = date, qts = qts))) {
+                is DifferenceEmpty -> {
+                    date = answer.date
+                    seq = answer.seq
+                    dirty = true
+                    return
+                }
+                is Difference -> {
+                    deliver(answer.newMessages, answer.newEncryptedMessages, answer.otherUpdates, answer.users, answer.chats)
+                    applyState(answer.state)
+                    return
+                }
+                is DifferenceSlice -> {
+                    deliver(answer.newMessages, answer.newEncryptedMessages, answer.otherUpdates, answer.users, answer.chats)
+                    applyState(answer.intermediateState)
+                    flush()
+                }
+                is DifferenceTooLong -> {
+                    flush()
+                    pts = answer.pts
+                    dirty = true
+                    eventFlow.emit(UpdateEvent.Resync)
+                }
+            }
+        }
+    }
+
+    private fun deliver(
+        messages: List<TypeMessage>,
+        encrypted: List<cn.ellerotta.ktproto.api.types.TypeEncryptedMessage>,
+        others: List<TypeUpdate>,
+        users: List<TypeUser>,
+        chats: List<TypeChat>,
+    ) {
+        remember(chats)
+        messages.forEach { accept(UpdateNewMessage(it, 0, 0), users, chats) }
+        encrypted.forEach { accept(UpdateNewEncryptedMessage(it, 0), users, chats) }
+        for (update in others) {
+            val info = ptsInfo(update)
+            when {
+                update is UpdateChannelTooLong -> behind(update.channelId)
+                info != null && info.box > 0 -> check(Entry(update, info.box, info.pts, info.count, users, chats))
+                else -> accept(update, users, chats)
+            }
+        }
+    }
+
+    private suspend fun channelDifference(id: Long) {
+        pending.remove(id)
+        deadlines.remove(id)
+        val known = channels[id] ?: return
+        val hash = known.accessHash ?: accessHashes[id] ?: return
+        var channelPts = known.pts
+        repeat(MAX_ROUNDS) {
+            val answer = client.invoke(
+                GetChannelDifference(channel = InputChannel(id, hash), filter = ChannelMessagesFilterEmpty, pts = channelPts, limit = channelDifferenceLimit),
+            )
+            val final = when (answer) {
+                is ChannelDifferenceEmpty -> {
+                    channelPts = answer.pts
+                    answer.final
+                }
+                is ChannelDifference -> {
+                    remember(answer.chats)
+                    answer.newMessages.forEach { accept(UpdateNewChannelMessage(it, 0, 0), answer.users, answer.chats) }
+                    answer.otherUpdates.forEach { accept(it, answer.users, answer.chats) }
+                    channelPts = answer.pts
+                    answer.final
+                }
+                is ChannelDifferenceTooLong -> {
+                    remember(answer.chats)
+                    flush()
+                    (answer.dialog as? Dialog)?.pts?.let { channelPts = it }
+                    eventFlow.emit(UpdateEvent.ChannelResync(id, answer.messages, answer.users, answer.chats))
+                    answer.final
+                }
+            }
+            channels[id] = ChannelUpdateState(channelPts, hash)
+            dirty = true
+            flush()
+            if (final) return
+        }
+    }
+
+    private fun behind(channelId: Long) {
+        if (channelId in channels) channelsBehind += channelId
+    }
+
+    private fun process(updates: TypeUpdates) {
+        when (updates) {
+            UpdatesTooLong -> needDifference = true
+            is UpdateShort -> apply(listOf(updates.update), emptyList(), emptyList())
+            is UpdateShortMessage -> apply(listOf(UpdateNewMessage(messageOf(updates), updates.pts, updates.ptsCount)), emptyList(), emptyList())
+            is UpdateShortChatMessage -> apply(listOf(UpdateNewMessage(messageOf(updates), updates.pts, updates.ptsCount)), emptyList(), emptyList())
+            is UpdateShortSentMessage -> check(Entry(null, COMMON, updates.pts, updates.ptsCount, emptyList(), emptyList()))
+            is Updates -> container(Container(updates.updates, updates.users, updates.chats, updates.date, updates.seq, updates.seq))
+            is UpdatesCombined -> container(Container(updates.updates, updates.users, updates.chats, updates.date, updates.seqStart, updates.seq))
+        }
+    }
+
+    private fun processResult(result: Any) {
+        when (result) {
+            is TypeUpdates -> process(result)
+            is AffectedMessages -> check(Entry(null, COMMON, result.pts, result.ptsCount, emptyList(), emptyList()))
+            is AffectedHistory -> check(Entry(null, COMMON, result.pts, result.ptsCount, emptyList(), emptyList()))
+            is AffectedFoundMessages -> check(Entry(null, COMMON, result.pts, result.ptsCount, emptyList(), emptyList()))
+        }
+    }
+
+    private fun container(container: Container) {
+        remember(container.chats)
+        if (container.seq == 0) {
+            apply(container.updates, container.users, container.chats)
+            return
+        }
+        when {
+            seq + 1 == container.seqStart -> {
+                applyContainer(container)
+                drainSeq()
+            }
+            seq + 1 > container.seqStart -> Unit
+            else -> {
+                pendingSeq += container
+                deadlines.putIfAbsent(SEQ, now() + gapTimeoutMillis)
+            }
+        }
+    }
+
+    private fun applyContainer(container: Container) {
+        apply(container.updates, container.users, container.chats)
+        seq = container.seq
+        date = maxOf(date, container.date)
+        dirty = true
+    }
+
+    private fun drainSeq() {
+        while (true) {
+            pendingSeq.removeAll { seq + 1 > it.seqStart }
+            val next = pendingSeq.firstOrNull { seq + 1 == it.seqStart } ?: break
+            pendingSeq.remove(next)
+            applyContainer(next)
+        }
+        if (pendingSeq.isEmpty()) deadlines.remove(SEQ)
+    }
+
+    private fun apply(updates: List<TypeUpdate>, users: List<TypeUser>, chats: List<TypeChat>) {
+        for (update in updates) {
+            if (update is UpdateChannelTooLong) {
+                behind(update.channelId)
+                accept(update, users, chats)
+                continue
+            }
+            val info = ptsInfo(update)
+            if (info == null) accept(update, users, chats) else check(Entry(update, info.box, info.pts, info.count, users, chats))
+        }
+    }
+
+    private fun localPts(box: Long): Int? = when (box) {
+        COMMON -> pts
+        QTS -> qts
+        else -> channels[box]?.pts
+    }
+
+    private fun setPts(box: Long, value: Int) {
+        when (box) {
+            COMMON -> pts = value
+            QTS -> qts = value
+            else -> channels[box] = ChannelUpdateState(value, channels[box]?.accessHash ?: accessHashes[box])
+        }
+        dirty = true
+    }
+
+    private fun check(entry: Entry) {
+        val local = localPts(entry.box)
+        when {
+            local == null -> {
+                // a channel seen for the first time: its pts starts here
+                setPts(entry.box, entry.pts)
+                entry.update?.let { accept(it, entry.users, entry.chats) }
+            }
+            local + entry.count == entry.pts -> {
+                setPts(entry.box, entry.pts)
+                entry.update?.let { accept(it, entry.users, entry.chats) }
+                drain(entry.box)
+            }
+            local + entry.count > entry.pts -> Unit
+            else -> {
+                pending.getOrPut(entry.box) { mutableListOf() } += entry
+                deadlines.putIfAbsent(entry.box, now() + gapTimeoutMillis)
+            }
+        }
+    }
+
+    private fun drain(box: Long) {
+        val list = pending[box] ?: return
+        while (true) {
+            val local = localPts(box) ?: break
+            list.removeAll { local + it.count > it.pts }
+            val next = list.firstOrNull { local + it.count == it.pts } ?: break
+            list.remove(next)
+            setPts(box, next.pts)
+            next.update?.let { accept(it, next.users, next.chats) }
+        }
+        if (list.isEmpty()) {
+            pending.remove(box)
+            deadlines.remove(box)
+        }
+    }
+
+    private fun remember(chats: List<TypeChat>) {
+        for (chat in chats) {
+            if (chat !is Channel || chat.min) continue
+            val hash = chat.accessHash ?: continue
+            accessHashes[chat.id] = hash
+            channels[chat.id]?.let { if (it.accessHash != hash) channels[chat.id] = it.copy(accessHash = hash) }
+        }
+    }
+
+    private fun accept(update: TypeUpdate, users: List<TypeUser>, chats: List<TypeChat>) {
+        outUpdates += update
+        users.forEach { user -> userId(user)?.let { outUsers[it] = user } }
+        chats.forEach { chat -> outChats[chatId(chat)] = chat }
+    }
+
+    private suspend fun flush() {
+        if (outUpdates.isEmpty()) return
+        val batch = UpdateEvent.Batch(outUpdates.toList(), outUsers.values.toList(), outChats.values.toList())
+        outUpdates.clear()
+        outUsers.clear()
+        outChats.clear()
+        eventFlow.emit(batch)
+    }
+
+    private fun messageOf(short: UpdateShortMessage) = Message(
+        out = short.out,
+        mentioned = short.mentioned,
+        mediaUnread = short.mediaUnread,
+        silent = short.silent,
+        id = short.id,
+        fromId = if (short.out) client.userId?.let(::PeerUser) else PeerUser(short.userId),
+        peerId = PeerUser(short.userId),
+        fwdFrom = short.fwdFrom,
+        viaBotId = short.viaBotId,
+        replyTo = short.replyTo,
+        date = short.date,
+        message = short.message,
+        entities = short.entities,
+        ttlPeriod = short.ttlPeriod,
+    )
+
+    private fun messageOf(short: UpdateShortChatMessage) = Message(
+        out = short.out,
+        mentioned = short.mentioned,
+        mediaUnread = short.mediaUnread,
+        silent = short.silent,
+        id = short.id,
+        fromId = PeerUser(short.fromId),
+        peerId = PeerChat(short.chatId),
+        fwdFrom = short.fwdFrom,
+        viaBotId = short.viaBotId,
+        replyTo = short.replyTo,
+        date = short.date,
+        message = short.message,
+        entities = short.entities,
+        ttlPeriod = short.ttlPeriod,
+    )
+
+    internal companion object {
+        const val COMMON = 0L
+        const val QTS = -1L
+        const val SEQ = -2L
+        private const val MIN_BACKOFF = 1_000L
+        private const val MAX_BACKOFF = 60_000L
+        private const val SAVE_INTERVAL = 1_000L
+        private const val MAX_ROUNDS = 100
+        private const val MAX_EARLY = 1_000
+        private val CHANNEL_GONE = setOf("CHANNEL_PRIVATE", "CHANNEL_INVALID", "CHANNEL_PUBLIC_GROUP_NA", "USER_BANNED_IN_CHANNEL")
+    }
+}
+
+/** the box an update belongs to ([UpdatesManager.COMMON], [UpdatesManager.QTS] or a channel id) with its pts and pts_count */
+internal class PtsInfo(val box: Long, val pts: Int, val count: Int)
+
+/** pts, qts or channel pts of [update], or null for updates outside the sequence */
+internal fun ptsInfo(update: TypeUpdate): PtsInfo? {
+    val common = UpdatesManager.COMMON
+    val qts = UpdatesManager.QTS
+    return when (update) {
+        is UpdateNewMessage -> PtsInfo(common, update.pts, update.ptsCount)
+        is UpdateDeleteMessages -> PtsInfo(common, update.pts, update.ptsCount)
+        is UpdateReadHistoryInbox -> PtsInfo(common, update.pts, update.ptsCount)
+        is UpdateReadHistoryOutbox -> PtsInfo(common, update.pts, update.ptsCount)
+        is UpdateWebPage -> PtsInfo(common, update.pts, update.ptsCount)
+        is UpdateReadMessagesContents -> PtsInfo(common, update.pts, update.ptsCount)
+        is UpdateEditMessage -> PtsInfo(common, update.pts, update.ptsCount)
+        is UpdateFolderPeers -> PtsInfo(common, update.pts, update.ptsCount)
+        is UpdatePinnedMessages -> PtsInfo(common, update.pts, update.ptsCount)
+        is UpdateNewChannelMessage -> channelOf(update.message)?.let { PtsInfo(it, update.pts, update.ptsCount) }
+        is UpdateEditChannelMessage -> channelOf(update.message)?.let { PtsInfo(it, update.pts, update.ptsCount) }
+        is UpdateDeleteChannelMessages -> PtsInfo(update.channelId, update.pts, update.ptsCount)
+        is UpdateChannelWebPage -> PtsInfo(update.channelId, update.pts, update.ptsCount)
+        is UpdatePinnedChannelMessages -> PtsInfo(update.channelId, update.pts, update.ptsCount)
+        is UpdateNewEncryptedMessage -> PtsInfo(qts, update.qts, 1)
+        is UpdateMessagePollVote -> PtsInfo(qts, update.qts, 1)
+        is UpdateChatParticipant -> PtsInfo(qts, update.qts, 1)
+        is UpdateChannelParticipant -> PtsInfo(qts, update.qts, 1)
+        is UpdateBotStopped -> PtsInfo(qts, update.qts, 1)
+        is UpdateBotChatInviteRequester -> PtsInfo(qts, update.qts, 1)
+        is UpdateBotChatBoost -> PtsInfo(qts, update.qts, 1)
+        is UpdateBotMessageReaction -> PtsInfo(qts, update.qts, 1)
+        is UpdateBotMessageReactions -> PtsInfo(qts, update.qts, 1)
+        is UpdateBotBusinessConnect -> PtsInfo(qts, update.qts, 1)
+        is UpdateBotNewBusinessMessage -> PtsInfo(qts, update.qts, 1)
+        is UpdateBotEditBusinessMessage -> PtsInfo(qts, update.qts, 1)
+        is UpdateBotDeleteBusinessMessage -> PtsInfo(qts, update.qts, 1)
+        is UpdateBotPurchasedPaidMedia -> PtsInfo(qts, update.qts, 1)
+        is UpdateManagedBot -> PtsInfo(qts, update.qts, 1)
+        is UpdateBotGuestChatQuery -> PtsInfo(qts, update.qts, 1)
+        else -> null
+    }
+}
+
+private fun channelOf(message: TypeMessage?): Long? {
+    val peer = when (message) {
+        is Message -> message.peerId
+        is MessageService -> message.peerId
+        is MessageEmpty -> message.peerId
+        else -> null
+    }
+    return (peer as? PeerChannel)?.channelId
+}
+
+private fun userId(user: TypeUser): Long? = (user as? cn.ellerotta.ktproto.api.types.User)?.id ?: (user as? cn.ellerotta.ktproto.api.types.UserEmpty)?.id
+
+private fun chatId(chat: TypeChat): Long = when (chat) {
+    is Channel -> chat.id
+    is cn.ellerotta.ktproto.api.types.Chat -> chat.id
+    is cn.ellerotta.ktproto.api.types.ChatForbidden -> chat.id
+    is cn.ellerotta.ktproto.api.types.ChannelForbidden -> chat.id
+    is cn.ellerotta.ktproto.api.types.ChatEmpty -> chat.id
+}

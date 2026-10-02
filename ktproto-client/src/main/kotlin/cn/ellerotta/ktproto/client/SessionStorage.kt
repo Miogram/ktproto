@@ -185,7 +185,7 @@ public class EncryptedSessionStorage(
 }
 
 /** whole-file reads and atomic replacement through a temporary file, one write at a time */
-private class AtomicFile(private val file: File) {
+internal class AtomicFile(private val file: File) {
     private val lock = Mutex()
 
     fun read(): ByteArray? = if (file.exists()) file.readBytes() else null

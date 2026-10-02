@@ -141,6 +141,14 @@ exits with status 1 if anything failed
   wrong key and a renamed file load as no session, plaintext migration, concurrent saves
 - `PasswordTest`: 2fa login against `FakeCluster(password = ...)`, which verifies the srp proof
   like the server: `SESSION_PASSWORD_NEEDED`, hint, wrong password, login, account without password
+- `UpdatesManagerTest` against `FakeCluster.updates`: live updates once and in order (short,
+  container, a repeated push dropped by pts and seq), a pts gap filled by `updates.getDifference`,
+  a seq gap and `updatesTooLong`, rpc results (`updateShortSentMessage`,
+  `messages.affectedMessages`) moving pts without a difference, channel pts with
+  `updates.getChannelDifference` after a gap and `updateChannelTooLong`, slices and
+  `differenceTooLong` (`Resync`), the idle timeout, a restart that catches up from a state file,
+  log out clearing the state, state encoding, and a check that every update of `schema/api.tl`
+  with `pts_count` or `qts` is put into the right box
 
 ## integration tests (telegram test servers)
 

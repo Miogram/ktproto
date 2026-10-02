@@ -58,6 +58,21 @@ caller --invoke(fn)--> event channel --> session actor --encrypt--> transport --
 the actor is the only owner of msg_ids, seq_no, salts, pending requests and acks, so the
 session needs no locks; callers suspend on a `CompletableDeferred` per request
 
+## updates
+
+```
+home dc session --unhandled--> TelegramClient.updates() --+
+TelegramClient.invoke results (Updates, affected*) -------+--> UpdatesManager actor --> events (Batch, Resync, ChannelResync)
+ClientEvent.UpdatesGap, AuthorizationChanged -------------+        |  getState / getDifference / getChannelDifference
+                                                                   +--> UpdateStateStorage (pts, qts, date, seq, channel pts)
+```
+
+`UpdatesManager` lives in `ktproto-client` but outside `TelegramClient`: an app that never
+creates one does not keep the `Updates` type graph. the client only offers an internal result
+hook. one actor coroutine owns the state, so there are no locks; it checks every update against
+its box (common pts, qts, seq, or a channel pts), buffers out-of-order updates for 0.5 s and
+fills real gaps with a difference. what it emits is gap-free and duplicate-free
+
 ## tree-shaking result
 
 `samples/r8-probe` calls only `help.getNearestDc`. r8 keeps 76 of 2589 generated top-level api

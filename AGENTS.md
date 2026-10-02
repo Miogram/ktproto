@@ -32,7 +32,7 @@ change here breaks the app: build both
 5. **tree shaking is a feature.** generated code has no global registry, no reflection and no
    static initializers with side effects (ADR 0002). do not add a map of all constructors, a
    `when` over every type, or anything that references the whole schema from a common path.
-   `updates()` lives outside `TelegramClient` for this reason
+   `updates()` and `UpdatesManager` live outside `TelegramClient` for this reason
 6. **do not hand-edit generated code.** tl classes are generated at build time from
    `schema/*.tl` by `build-logic`; change the generator or the schema instead
 7. **public api**: explicit api mode is on, so every public declaration needs `public`, and by
@@ -169,15 +169,9 @@ commit) before starting the next
 
 ### p0
 
-1. **update gap recovery.** `TelegramClient` emits `ClientEvent.UpdatesGap` on a new session but
-   does nothing else, so an app misses updates after a reconnect. implement
-   https://core.telegram.org/api/updates: keep `pts`, `qts`, `seq` and `date` from `updates.getState`,
-   check every incoming update's `pts`/`pts_count` and `seq`, buffer short gaps, call
-   `updates.getDifference` (and `updates.getChannelDifference` per channel) on a real gap or on
-   `updatesTooLong`, persist the state next to the session. keep it outside `TelegramClient`
-   (an extension or a separate `UpdatesManager`) so apps that do not use updates shake it out
-   - done when: fake server tests cover a gap, a duplicate, `updatesTooLong` and a channel gap,
-     and the app consumes the gap-free flow
+1. **update gap recovery: done in the library** (`UpdatesManager`, journal 0030). left: the app
+   must consume it (see its AGENTS.md), and channels that do not push need polling with the
+   `timeout` of `updates.channelDifference`
 2. **file uploads.** there is no upload support. add `uploadFile(bytes or source, name)` with
    `upload.saveFilePart` (< 10 mb) and `upload.saveBigFilePart`, 512 kb parts, parallel parts on
    separate upload sessions like downloads, md5 for small files, progress as a `Flow`, and

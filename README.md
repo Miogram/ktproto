@@ -13,6 +13,8 @@ for android (minSdk 31), built to be tree-shakeable
 - abridged, intermediate and padded intermediate transports over tcp, optional obfuscation
 - `TelegramClient`: coroutine based calls, dc migration, flood waits, authorization transfer,
   session storage, updates as a `Flow`, file downloads
+- `UpdatesManager`: gap-free updates with pts, qts and seq checks, `updates.getDifference` and
+  `updates.getChannelDifference`, a saved update state that catches up after a restart
 - in-process fake telegram server for offline tests, integration tests against the telegram
   test servers
 
@@ -71,7 +73,9 @@ val auth = try {
 
 client.invoke(SendMessage(peer = InputPeerSelf, message = "hello", randomId = Random.nextLong()))
 
-client.updates().collect { update -> println(update) }
+val updates = UpdatesManager(client, FileUpdateStateStorage(File("account.updates")))
+scope.launch { updates.events.collect { event -> println(event) } }   // Batch, Resync, ChannelResync
+updates.start()
 ```
 
 errors are typed: `RpcException` (with `FloodWaitException`, `MigrateException`),

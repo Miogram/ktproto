@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `UpdatesManager` in `ktproto-client`: pts, qts and seq checks for pushed updates and rpc results, duplicates dropped, gaps filled with `updates.getDifference` and `updates.getChannelDifference`, catch up on start, new session, `updatesTooLong` and after 15 idle minutes; `UpdateState` with `FileUpdateStateStorage` and `androidUpdateStateStorage`
 - `FakeUpdates` in `ktproto-testing` (`FakeCluster.updates`): server side pts, qts and seq boxes with `updates.getState`, `updates.getDifference` (slices, too long), `updates.getChannelDifference`, `messages.sendMessage` and `messages.readHistory`; tests make gaps by not pushing
 - `AGENTS.md`: hard rules, commands, module map, recipes, known traps and prioritized next steps for contributors
 - two-factor login: `checkPassword` and `passwordCheck` in `ktproto-client`, `PasswordSrp` in `ktproto-crypto`, cloud password support in `FakeCluster`
