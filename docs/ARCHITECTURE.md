@@ -11,7 +11,7 @@ Planned layout (see [PLAN.md](PLAN.md)); modules are added milestone by mileston
 ktproto-core        TL runtime: TlWriter, TlReader, TlObject, TlFunction, TlDecoder
 ktproto-crypto      AES-IGE, AES-CTR, SHA, RSA_PAD, pq factorisation, DH checks, KDF
 ktproto-transport   abridged / intermediate / padded intermediate framing, TCP
-ktproto-mtproto     generated MTProto service schema (handshake + service messages)
+ktproto-mtproto     generated MTProto service schema (handshake + service messages)  [done]
 ktproto-api         generated Telegram API schema
 ktproto-session     auth key exchange and the encrypted MTProto session
 ktproto-client      TelegramClient: RPC, errors, migration, updates

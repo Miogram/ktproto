@@ -11,6 +11,13 @@ The [auth key page](https://core.telegram.org/mtproto/auth_key) declares binary 
 [MTProto schema](https://core.telegram.org/schema/mtproto) declares them as `bytes`. Both have the
 same wire format, so the generator follows the schema and maps them to `ByteArray`.
 
+### `Server_DH_Params` has a single constructor
+
+The auth key page still describes `server_DH_params_fail`, but the current MTProto schema only
+contains `server_DH_params_ok#d0e8075c`. The generated code therefore represents the type by the
+`ServerDHParamsOk` class directly. A failed `req_DH_params` is reported by the server as a
+transport error (-404), which the transport layer surfaces.
+
 ### Test DC addresses
 
 The docs say the test DC addresses are shown in the API development tools panel on

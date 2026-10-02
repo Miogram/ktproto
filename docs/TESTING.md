@@ -37,3 +37,12 @@ Runs the JUnit Platform tests of every module. Results are written to
 
 `scripts/test-summary.py` prints tests/skipped/failed per module from the JUnit XML files and
 exits with status 1 if anything failed.
+
+### ktproto-mtproto
+
+`./gradlew :ktproto-mtproto:test`
+
+- `GeneratedRoundTripTest`: round trip of a minimal and a full sample of every generated
+  constructor and function.
+- `AuthKeySampleGoldenTest`: byte-for-byte comparison with the handshake dumps on
+  https://core.telegram.org/mtproto/samples-auth_key.

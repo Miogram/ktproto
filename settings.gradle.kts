@@ -18,3 +18,4 @@ dependencyResolutionManagement {
 rootProject.name = "ktproto"
 
 include(":ktproto-core")
+include(":ktproto-mtproto")
