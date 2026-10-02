@@ -46,3 +46,11 @@ exits with status 1 if anything failed.
   constructor and function.
 - `AuthKeySampleGoldenTest`: byte-for-byte comparison with the handshake dumps on
   https://core.telegram.org/mtproto/samples-auth_key.
+
+### ktproto-api
+
+`./gradlew :ktproto-api:test`
+
+- `GeneratedRoundTripTest`: 4303 samples, every API constructor and non-generic function.
+- `ApiSchemaTest`: layer constant, generic wrappers, flags, shared flag bits, `Bool` and vector
+  results, decoder dispatch, `toString`.

@@ -17,3 +17,20 @@ BUILD SUCCESSFUL in 1m 37s
 BUILD SUCCESSFUL in 56s
 tests 17 skipped 0 failed 0
 ```
+
+## M2. Schema and code generation (done)
+
+```
+./gradlew -p build-logic test
+./gradlew :ktproto-mtproto:test :ktproto-api:test
+scripts/test-summary.py
+build-logic (test)       tests    14  skipped   0  failed   0
+ktproto-api (test)       tests     8  skipped   0  failed   0
+ktproto-core (test)      tests    17  skipped   0  failed   0
+ktproto-mtproto (test)   tests     8  skipped   0  failed   0
+TOTAL                    tests    47  skipped   0  failed   0
+```
+
+Generation report: mtproto.tl 33 constructors / 9 functions (4 skipped, all `Object` based),
+api.tl 1569 constructors / 783 functions (0 skipped). The API round-trip test alone checks 4303
+samples.

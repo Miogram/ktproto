@@ -24,8 +24,8 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 - [x] TL parser (constructors, functions, flags, conditional fields, generics, bare types)
 - [x] Kotlin generator: one class per constructor, sealed interface per multi-constructor type,
       one class per function, per-type decoders (no global registry)
-- [ ] `ktproto-mtproto` (service schema) and `ktproto-api` (API schema) modules
-- [ ] Tests: parser tests, generated round trips, golden bytes from the auth key sample
+- [x] `ktproto-mtproto` (service schema) and `ktproto-api` (API schema) modules
+- [x] Tests: parser tests, generated round trips, golden bytes from the auth key sample
 
 ## M3. Crypto (`ktproto-crypto`)
 
