@@ -39,11 +39,11 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 
 ## M4. Transports (`ktproto-transport`)
 
-- [ ] Abridged, intermediate, padded intermediate framing (codec layer, pure functions)
-- [ ] Transport errors and quick ack detection
-- [ ] TCP connection on coroutines
-- [ ] Optional obfuscation (AES-CTR) layer
-- [ ] Tests: framing round trips, boundary lengths (127*4), loopback socket test
+- [x] Abridged, intermediate, padded intermediate framing (codec layer, pure functions)
+- [x] Transport errors and quick ack detection
+- [x] TCP connection on coroutines
+- [x] Optional obfuscation (AES-CTR) layer
+- [x] Tests: framing round trips, boundary lengths (127*4), loopback socket test
 
 ## M5. Auth key exchange (`ktproto-session`)
 

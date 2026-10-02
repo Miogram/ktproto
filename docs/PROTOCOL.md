@@ -52,3 +52,17 @@ Sources: https://core.telegram.org/mtproto/TL, https://core.telegram.org/mtproto
 | server salt | new_nonce[0..8] xor server_nonce[0..8] | /mtproto/auth_key step 9 |
 | DH checks | `DhChecks.checkDhParams`, `checkPublicValue` | /mtproto/security_guidelines |
 | pq | `PqFactorization` (Pollard rho, Brent) | /mtproto/auth_key step 3 |
+
+## Transports
+
+Source: https://core.telegram.org/mtproto/mtproto-transports
+
+| Protocol | Header | Frame |
+|----------|--------|-------|
+| Abridged | `ef` | `len/4` (1 byte) or `7f` + 3 bytes LE; quick ack: top bit |
+| Intermediate | `eeeeeeee` | 4 bytes LE length; quick ack: bit 31 |
+| Padded intermediate | `dddddddd` | 4 bytes LE length of payload + 0..15 random bytes |
+
+Incoming quick acks and transport errors (negative 32-bit codes) are returned as separate
+`TransportPacket` variants. Obfuscation follows the pseudocode on the transports page (64-byte
+init payload, AES-256-CTR both ways, protocol tag at offset 56).

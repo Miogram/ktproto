@@ -43,3 +43,12 @@ BUILD SUCCESSFUL in 59s
 ktproto-crypto (test)   tests 18  skipped 0  failed 0
 TOTAL (all modules so far)   tests 65  skipped 0  failed 0
 ```
+
+## M4. Transports (done)
+
+```
+./gradlew :ktproto-transport:test
+BUILD SUCCESSFUL in 18s
+ktproto-transport (test)   tests 11  skipped 0  failed 0
+TOTAL (all modules so far)   tests 76  skipped 0  failed 0
+```

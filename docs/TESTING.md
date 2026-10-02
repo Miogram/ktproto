@@ -65,3 +65,14 @@ exits with status 1 if anything failed.
   pq factorization, overflow-safe mulmod, DH parameter and range checks, production key
   fingerprint, RSA_PAD round trip with a generated key and tamper detection, MTProto 2.0 key
   derivation vectors, `AuthKey` basics.
+
+### ktproto-transport
+
+`./gradlew :ktproto-transport:test`
+
+- `TransportCodecTest`: abridged length forms (126/127 words, 3-byte form), quick ack bits,
+  padded lengths, round trips for every protocol, transport error and quick ack recognition,
+  oversized frame rejection, obfuscation init constraints and an obfuscated in-memory pipe in
+  both directions with and without an MTProxy secret.
+- `TcpTransportTest`: real loopback TCP exchange for every protocol, plain and obfuscated,
+  connect failure and peer close.
