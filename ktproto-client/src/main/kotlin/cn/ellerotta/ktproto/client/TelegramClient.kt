@@ -146,6 +146,8 @@ public class TelegramClient(public val config: ClientConfig) {
         ensureLoaded()
         val result = invoke(GetConfig)
         updateDcs(result)
+        // the session state watcher may not have caught up yet, the call itself proves the dc is ready
+        stateFlow.compareAndSet(ClientState.Connecting, ClientState.Ready)
         return result
     }
 

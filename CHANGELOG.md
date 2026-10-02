@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `TelegramClient.state` could still be `Connecting` right after `connect()` returned
 - the tl generator sources in `build-logic` were ignored by the `build/` rule and missing from the repository
 
 ### Security
