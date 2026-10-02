@@ -78,3 +78,14 @@ TOTAL (all modules so far)   tests 110  skipped 0  failed 0
 ktproto-client (test)    tests 9  skipped 0  failed 0
 TOTAL (all modules so far)   tests 119  skipped 0  failed 0
 ```
+
+## M8. integration tests (done, login blocked)
+
+```
+./gradlew :integration-tests:integrationTest
+AuthKeyExchangeIT > keyExchangeOnEveryTestDc() PASSED
+AuthKeyExchangeIT > keyExchangeOverEveryTransport() PASSED
+AuthKeyExchangeIT > encryptedSessionRpcs() PASSED
+ClientIT > configGzipAndPhoneMigration() PASSED
+ClientIT > loginMessagesAndFiles() SKIPPED (PHONE_CODE_INVALID from the test server)
+```

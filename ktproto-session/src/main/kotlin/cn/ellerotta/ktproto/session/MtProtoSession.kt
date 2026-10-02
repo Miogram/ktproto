@@ -558,6 +558,7 @@ public class MtProtoSession(
             log("<- rpc_result for unknown request ${requestId.toULong().toString(16)}")
             return
         }
+        if (raw.remaining >= 4 && raw.peekInt() == TlConstants.GZIP_PACKED) logLazy { "<- gzip_packed result (${raw.remaining} bytes)" }
         val reader = try {
             raw.unwrapGzipPacked()
         } catch (e: TlDecodeException) {

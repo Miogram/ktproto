@@ -78,9 +78,10 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 
 ## M8. integration tests against Telegram test DCs
 
-- [ ] separate `integrationTest` task, credentials from env or `local.properties`
-- [ ] auth key exchange against a test DC
-- [ ] at least one real RPC call
+- [x] separate `integrationTest` task, credentials from env or `local.properties`
+- [x] auth key exchange against a test DC
+- [x] at least one real RPC call
+- [ ] test number login (blocked: `PHONE_CODE_INVALID` with the published sample api ids)
 
 ## M9. android packaging and tree shaking
 

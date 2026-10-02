@@ -109,3 +109,11 @@ exits with status 1 if anything failed
   initConnection per session, phone migration and login, cross-dc file download with exported
   authorization, flood waits, restore from a session file, log out, rejected key replacement,
   typed rpc errors, decoded updates, stored session encoding
+
+## integration tests (telegram test servers)
+
+`./gradlew :integration-tests:integrationTest`
+
+not part of `check`. credentials: `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` or `telegram.apiId` /
+`telegram.apiHash` in `local.properties` (never committed). tests that need them are skipped
+otherwise. see `integration-tests/README.md` for the list

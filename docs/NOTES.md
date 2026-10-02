@@ -62,4 +62,16 @@ see [decisions/](decisions/) for ADRs
 
 ## blockers
 
-none yet
+### test number login rejected with the published sample api ids
+
+`auth.signIn` on the test servers answers `PHONE_CODE_INVALID` for `99966XYYYY` numbers with
+the documented code (dc number repeated), for every dc, both code lengths and both published
+sample api ids (tdesktop test-only id, tdlib example id). everything else works on the real
+servers, including `auth.sendCode` and `PHONE_MIGRATE_X`. see journal 0017. the login test is
+skipped with the server message until it runs with a personal api id
+
+### test dcs 4 and 5
+
+`help.getConfig` on the test servers lists only dcs 1, 2 and 3 (2026-10-02). production has five
+dcs; `TelegramServers.productionDcs()` contains all five and the client uses whatever dcs the
+config announces
