@@ -91,9 +91,9 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 
 ## M10. tooling
 
-- [ ] one command that runs everything (`scripts/check-all.sh`)
-- [ ] coverage report (Kover)
-- [ ] GitHub Actions workflow
+- [x] one command that runs everything (`scripts/check-all.sh`)
+- [x] coverage report (Kover)
+- [x] GitHub Actions workflow
 
 ## M11. proof-of-concept app (separate repository `ktproto-poc`)
 

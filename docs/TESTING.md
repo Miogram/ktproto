@@ -5,6 +5,28 @@ how to run every test suite and what each one covers
 all commands are run from the repository root. on a memory constrained machine wrap them in
 `systemd-run --user --scope -q -p MemoryMax=6G -p MemorySwapMax=2G`
 
+## everything at once
+
+```
+scripts/check-all.sh                  # all checks, integration tests if credentials are set
+scripts/check-all.sh --no-integration
+```
+
+runs build-logic tests, `./gradlew build` (unit and fake server tests of every module, android
+unit tests, lint-free compilation with warnings as errors), the aggregated coverage report and
+its 80 % line bound, the r8 probe and tree-shaking report, the integration tests, and prints the
+coverage and test summaries. ci (`.github/workflows/ci.yml`) runs the same script
+
+## coverage
+
+```
+./gradlew :koverXmlReport :koverHtmlReport :koverVerify
+scripts/coverage-summary.py
+```
+
+the html report is in `build/reports/kover/html`. generated schema code and the test fixtures
+are excluded; the generated classes are covered by the round-trip tests of every constructor
+
 ## unit tests
 
 ```

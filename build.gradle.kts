@@ -1,0 +1,13 @@
+plugins {
+    id("ktproto.coverage")
+}
+
+dependencies {
+    kover(project(":ktproto-core"))
+    kover(project(":ktproto-crypto"))
+    kover(project(":ktproto-transport"))
+    kover(project(":ktproto-mtproto"))
+    kover(project(":ktproto-api"))
+    kover(project(":ktproto-session"))
+    kover(project(":ktproto-client"))
+}

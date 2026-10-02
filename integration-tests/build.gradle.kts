@@ -38,3 +38,11 @@ tasks.register<Test>("integrationTest") {
         showStandardStreams = true
     }
 }
+
+kover {
+    currentProject {
+        instrumentation {
+            disabledForTestTasks.add("integrationTest")
+        }
+    }
+}

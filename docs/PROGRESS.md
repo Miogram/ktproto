@@ -102,3 +102,11 @@ top-level api classes: 2589 generated, 76 kept
 dex size: release 282,392 bytes, debug (no r8) 11,480,080 bytes
 all checks ok
 ```
+
+## M10. tooling (done)
+
+```
+scripts/check-all.sh
+coverage TOTAL lines 93.0% (1367/1470)  branches 72.2% (592/820)
+tests TOTAL 126  skipped 1 (server-blocked login)  failed 0
+```
