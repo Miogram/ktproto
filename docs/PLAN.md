@@ -71,6 +71,9 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 - [ ] flood wait policy
 - [ ] updates as `Flow`
 - [ ] auth key storage interface
+- [ ] file downloads: chunked `upload.getFile`, `FILE_MIGRATE_X` via `auth.exportAuthorization` /
+      `auth.importAuthorization`, separate sessions for media DCs, progress as a `Flow`
+- [ ] profile photo helper (`inputPeerPhotoFileLocation`, small and big sizes)
 - [ ] tests: fake server end to end
 
 ## M8. integration tests against Telegram test DCs
@@ -93,9 +96,18 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 
 ## M11. proof-of-concept app (separate repository `ktproto-poc`)
 
-- [ ] compose + Material 3 Expressive app depending on the library through an included build
-- [ ] connect, key exchange, help.getConfig, log in with test phone, dialogs, send to Saved
-      Messages, live protocol log
+- [ ] Compose + Material 3 Expressive app depending on the library through an included build
+- [ ] theme from the provided files: `MioTheme` (dynamic color, expressive motion), `Shapes` and
+      `MioShapes`, `Typography` with Google Sans Flex (variable font resource plus the downloadable
+      font provider certificates in `font_certs.xml`)
+- [ ] connect, key exchange, help.getConfig, log in with a test phone number and code
+- [ ] dialogs list with user, group and channel profile photos (avatars downloaded through the
+      library, cached on disk)
+- [ ] chat history of a dialog, sending a message (Saved Messages and any dialog)
+- [ ] file downloads: photos and documents from messages with progress, saved to app storage,
+      including files that live on another DC
+- [ ] own profile screen (name, phone, profile photo), log out
+- [ ] live protocol log screen
 - [ ] UI test (Robolectric) and an instrumented test
 - [ ] `./gradlew assembleDebug` passes
 
