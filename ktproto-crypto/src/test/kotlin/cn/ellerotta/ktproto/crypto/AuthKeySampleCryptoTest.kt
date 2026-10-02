@@ -6,8 +6,8 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 
 /**
- * Crypto steps of the auth key exchange replayed with the values published on
- * https://core.telegram.org/mtproto/samples-auth_key.
+ * crypto steps of the auth key exchange replayed with the values published
+ * see https://core.telegram.org/mtproto/samples-auth_key
  */
 class AuthKeySampleCryptoTest {
     private fun hex(s: String) = s.replace(" ", "").hexToByteArray()
@@ -89,7 +89,7 @@ class AuthKeySampleCryptoTest {
         val (key, iv) = MtProtoKdf.handshakeKeyIv(newNonce, serverNonce)
         val decrypted = AesIge.decrypt(encryptedAnswer, key, iv)
         assertContentEquals(answerWithHash, decrypted)
-        // The first 20 bytes are SHA1 of the answer (564 bytes, then 8 bytes of padding).
+        // the first 20 bytes are SHA1 of the answer (564 bytes, then 8 bytes of padding)
         val answer = decrypted.copyOfRange(20, 20 + 564)
         assertContentEquals(decrypted.copyOfRange(0, 20), sha1(answer))
         assertContentEquals(encryptedAnswer, AesIge.encrypt(decrypted, key, iv))

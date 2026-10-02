@@ -16,7 +16,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
-/** The client handshake against the in-process server over real TCP. */
+/** the client handshake against the in-process server over real TCP */
 class FakeServerHandshakeTest {
     private val random = SecureRandomSource()
 

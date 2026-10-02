@@ -10,38 +10,32 @@ import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 
-/**
- * A bidirectional byte stream (a TCP socket, possibly wrapped by obfuscation).
- *
- * One coroutine may read while another writes; concurrent writes must be serialized by the
- * caller.
- */
+/** a bidirectional byte stream (a TCP socket, possibly wrapped by obfuscation) */
 @InternalKtprotoApi
 public interface Connection {
-    /** Writes all of [bytes]. */
+    /** writes all of [bytes] */
     public suspend fun write(bytes: ByteArray)
 
-    /** Reads exactly [count] bytes or throws [TransportClosedException]. */
+    /** reads exactly [count] bytes or throws [TransportClosedException] */
     public suspend fun readExactly(count: Int): ByteArray
 
-    /** Closes the stream; pending reads fail with [TransportClosedException]. */
+    /** closes the stream; pending reads fail with [TransportClosedException] */
     public fun close()
 }
 
-/** Opens [Connection]s. Replaced in tests to connect to an in-process server. */
+/** opens [Connection]s */
 @InternalKtprotoApi
 public fun interface ConnectionFactory {
-    /** Connects to [host]:[port]. */
+    /** connects to [host]:[port] */
     public suspend fun connect(host: String, port: Int): Connection
 }
 
-/** Thrown when the connection is closed or fails while reading or writing. */
+/** thrown when the connection is closed or fails while reading or writing */
 public class TransportClosedException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 /**
- * Plain TCP connection over a blocking [Socket], used on [Dispatchers.IO].
- *
- * See https://core.telegram.org/mtproto/transports#tcp.
+ * plain TCP connection over a blocking [Socket], used on [Dispatchers.IO]
+ * see https://core.telegram.org/mtproto/transports#tcp
  */
 @InternalKtprotoApi
 public class TcpConnection private constructor(private val socket: Socket) : Connection {
@@ -75,12 +69,11 @@ public class TcpConnection private constructor(private val socket: Socket) : Con
         try {
             socket.close()
         } catch (_: IOException) {
-            // already closed
         }
     }
 
     public companion object {
-        /** [ConnectionFactory] that opens TCP connections with the given timeout. */
+        /** [ConnectionFactory] that opens TCP connections with the given timeout */
         public fun factory(connectTimeoutMillis: Int = 10_000): ConnectionFactory = ConnectionFactory { host, port ->
             withContext(Dispatchers.IO) {
                 val socket = Socket()
@@ -96,7 +89,7 @@ public class TcpConnection private constructor(private val socket: Socket) : Con
             }
         }
 
-        /** Wraps an already connected [socket] (used by the in-process test server). */
+        /** wraps an already connected [socket] (used by the in-process test server) */
         public fun wrap(socket: Socket): Connection = TcpConnection(socket)
     }
 }

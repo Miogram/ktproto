@@ -104,7 +104,7 @@ class TlCodecTest {
 
     @Test
     fun resPqGoldenSample() {
-        // Body of the resPQ answer from https://core.telegram.org/mtproto/samples-auth_key
+        // body of the resPQ answer from https://core.telegram.org/mtproto/samples-auth_key
         val body = hex(
             "63241605 51A1143FC7A3666BE4BE54D6890A02DC 63248F6748214EAB8A2F4CC876E11974" +
                 "082E9CDB98C80CDA4B000000 15C4B51C 03000000 85FD64DE851D9DD0" +
@@ -121,7 +121,7 @@ class TlCodecTest {
         assertEquals(0xD09D1D85DE64FD85uL.toLong(), fingerprints[0])
         assertEquals(0, r.remaining)
 
-        // Re-encoding gives the same bytes.
+        // re-encoding gives the same bytes
         val w = TlWriter()
         w.writeInt(0x05162463)
         w.writeInt128(hex("51A1143FC7A3666BE4BE54D6890A02DC"))

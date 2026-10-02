@@ -3,23 +3,15 @@ package cn.ellerotta.ktproto.crypto
 import cn.ellerotta.ktproto.InternalKtprotoApi
 
 /**
- * Factorizes the proof-of-work number `pq` from `resPQ` into `p < q`
- * (https://core.telegram.org/mtproto/auth_key, step 3).
- *
- * Uses Pollard's rho with Brent's cycle detection. `pq` is the product of two distinct odd
- * primes and fits in 63 bits; all modular arithmetic is done with overflow-safe additions, so
- * no `BigInteger` and no JDK 9+ math helpers are needed.
+ * factorizes the proof-of-work number `pq` from `resPQ` into `p < q`
+ * see https://core.telegram.org/mtproto/auth_key
  */
 @InternalKtprotoApi
 public object PqFactorization {
-    /** Result of a factorization, `p < q` and `p * q == pq`. */
+    /** result of a factorization, `p < q` and `p * q == pq` */
     public data class Factors(val p: Long, val q: Long)
 
-    /**
-     * Factorizes [pqBytes] (big-endian, as received in `resPQ.pq`).
-     *
-     * @throws SecurityCheckException if the value is out of range or cannot be split.
-     */
+    /** factorizes [pqBytes] (big-endian, as received in `resPQ.pq`) */
     public fun factorize(pqBytes: ByteArray): Factors {
         if (pqBytes.isEmpty() || pqBytes.size > 8) throw SecurityCheckException("pq has ${pqBytes.size} bytes")
         var pq = 0L
@@ -28,7 +20,7 @@ public object PqFactorization {
         return factorize(pq)
     }
 
-    /** Factorizes a positive [pq] into two factors `p < q`. */
+    /** factorizes a positive [pq] into two factors `p < q` */
     public fun factorize(pq: Long): Factors {
         if (pq <= 3) throw SecurityCheckException("pq out of range")
         val divisor = if (pq % 2 == 0L) 2L else rho(pq)
@@ -83,10 +75,10 @@ public object PqFactorization {
 
     private fun f(x: Long, c: Long, n: Long): Long = addMod(mulMod(x, x, n), c % n, n)
 
-    /** `(a + b) mod n` for `0 <= a, b < n < 2^63`, without overflow. */
+    /** `(a + b) mod n` for `0 <= a, b < n < 2^63`, without overflow */
     private fun addMod(a: Long, b: Long, n: Long): Long = if (a >= n - b) a - (n - b) else a + b
 
-    /** `(a * b) mod n` for `0 <= a, b < n < 2^63` by double-and-add. */
+    /** `(a * b) mod n` for `0 <= a, b < n < 2^63` by double-and-add */
     internal fun mulMod(a: Long, b: Long, n: Long): Long {
         var result = 0L
         var x = a % n

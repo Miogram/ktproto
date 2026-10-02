@@ -1,13 +1,7 @@
 #!/usr/bin/env python3
-"""Download the current TL schemas from core.telegram.org into schema/.
+"""downloads the current tl schemas from core.telegram.org into schema/
 
-The API schema page (https://core.telegram.org/schema) and the MTProto schema page
-(https://core.telegram.org/schema/mtproto) show the schema as HTML inside a <pre> block.
-This script extracts that block, strips the links, unescapes HTML entities and writes plain
-TL files. The API layer number shown on the page is recorded in a `// LAYER N` header line,
-which the code generator turns into the LAYER constant.
-
-Usage: scripts/update-schema.py [output-dir]
+usage: scripts/update-schema.py [output-dir]
 """
 import html
 import pathlib

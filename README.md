@@ -2,8 +2,8 @@
 
 # ktproto
 
-A pure Kotlin implementation of Telegram's [MTProto 2.0](https://core.telegram.org/mtproto)
-protocol for Android (minSdk 31), designed to be tree-shakeable.
+a pure Kotlin implementation of Telegram's [MTProto 2.0](https://core.telegram.org/mtproto)
+protocol for Android (minSdk 31), designed to be tree-shakeable
 
-Status: under construction. See [docs/PLAN.md](docs/PLAN.md) and
-[docs/PROGRESS.md](docs/PROGRESS.md).
+status: under construction. see [docs/PLAN.md](docs/PLAN.md) and
+[docs/PROGRESS.md](docs/PROGRESS.md)

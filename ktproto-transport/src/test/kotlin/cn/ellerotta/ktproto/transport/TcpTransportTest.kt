@@ -15,7 +15,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 
-/** Exchanges frames over a real loopback TCP socket for every protocol, plain and obfuscated. */
+/** exchanges frames over a real loopback TCP socket for every protocol, plain and obfuscated */
 class TcpTransportTest {
     private val random = SecureRandomSource()
 

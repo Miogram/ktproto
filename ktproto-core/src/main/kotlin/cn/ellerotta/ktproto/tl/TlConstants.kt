@@ -1,11 +1,6 @@
 package cn.ellerotta.ktproto.tl
 
-/**
- * Constructor numbers that the TL runtime handles itself.
- *
- * Values are taken from the [API schema](https://core.telegram.org/schema) and the
- * [MTProto schema](https://core.telegram.org/schema/mtproto).
- */
+/** constructor numbers that the TL runtime handles itself, see https://core.telegram.org/schema */
 public object TlConstants {
     /** `vector#1cb5c415 {t:Type} # [ t ] = Vector t;` */
     public const val VECTOR: Int = 0x1cb5c415
@@ -19,6 +14,6 @@ public object TlConstants {
     /** `gzip_packed#3072cfa1 packed_data:bytes = Object;` */
     public const val GZIP_PACKED: Int = 0x3072cfa1
 
-    /** Largest length a TL `string`/`bytes` can encode (three length bytes). */
+    /** largest length a TL `string`/`bytes` can encode (three length bytes) */
     public const val MAX_BYTES_LENGTH: Int = 0xFFFFFF
 }

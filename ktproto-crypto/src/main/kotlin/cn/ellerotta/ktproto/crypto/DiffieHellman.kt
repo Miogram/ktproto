@@ -4,9 +4,8 @@ import cn.ellerotta.ktproto.InternalKtprotoApi
 import java.math.BigInteger
 
 /**
- * Checks of Diffie-Hellman parameters required by
- * https://core.telegram.org/mtproto/security_guidelines#diffie-hellman-key-exchange and
- * https://core.telegram.org/mtproto/auth_key (step 6 and the IMPORTANT note after step 9).
+ * checks of Diffie-Hellman parameters
+ * see https://core.telegram.org/mtproto/security_guidelines#diffie-hellman-key-exchange
  */
 @InternalKtprotoApi
 public object DhChecks {
@@ -15,10 +14,7 @@ public object DhChecks {
     private val UPPER = TWO.pow(2048)
     private val GAP = TWO.pow(2048 - 64)
 
-    /**
-     * The current `dh_prime` published on https://core.telegram.org/mtproto/auth_key. It is known
-     * to be a safe prime, so the expensive primality tests can be skipped for it.
-     */
+    /** the current `dh_prime` published, see https://core.telegram.org/mtproto/auth_key */
     public val KNOWN_SAFE_PRIME: BigInteger = BigInteger(
         "C71CAEB9C6B1C9048E6C522F70F13F73980D40238E3E21C14934D037563D930F48198A0AA7C14058229493D22530F4DB" +
             "FA336F6E0AC925139543AED44CCE7C3720FD51F69458705AC68CD4FE6B6B13ABDC9746512969328454F18FAF8C595F64" +
@@ -34,12 +30,8 @@ public object DhChecks {
     }
 
     /**
-     * Checks that [dhPrime] is a safe 2048-bit prime and that [g] generates the subgroup of prime
-     * order `(p-1)/2`, using the quadratic reciprocity conditions from the docs.
-     *
-     * @param certainty Miller-Rabin certainty passed to [BigInteger.isProbablePrime]; the docs
-     *   suggest 30 in Java (15 rounds).
-     * @throws SecurityCheckException if any condition fails.
+     * checks that [dhPrime] is a safe 2048-bit prime and that [g] generates the subgroup of prime order
+     * `(p-1)/2`, using the quadratic reciprocity conditions from the docs
      */
     public fun checkDhParams(g: Int, dhPrime: BigInteger, certainty: Int = 64) {
         if (dhPrime <= LOWER || dhPrime >= UPPER) throw SecurityCheckException("dh_prime is not 2048 bits")
@@ -62,10 +54,8 @@ public object DhChecks {
     }
 
     /**
-     * Checks that a DH public value ([value] is `g`, `g_a` or `g_b`) satisfies
-     * `1 < value < dh_prime - 1` and `2^(2048-64) <= value <= dh_prime - 2^(2048-64)`.
-     *
-     * @throws SecurityCheckException if it does not.
+     * checks that a DH public value ([value] is `g`, `g_a` or `g_b`) satisfies `1 < value < dh_prime - 1` and
+     * `2^(2048-64) <= value <= dh_prime - 2^(2048-64)`
      */
     public fun checkPublicValue(value: BigInteger, dhPrime: BigInteger, name: String) {
         if (value <= BigInteger.ONE || value >= dhPrime.subtract(BigInteger.ONE)) {

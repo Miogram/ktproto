@@ -3,8 +3,8 @@ package cn.ellerotta.ktproto.tl
 private const val PREVIEW_BYTES = 16
 
 /**
- * Short human readable form of a byte array for `toString()` of generated classes and logs:
- * the size and the first bytes in hex, for example `[4 bytes 0a0b0c0d]`.
+ * short human readable form of a byte array for `toString()` of generated classes and logs: the size and the
+ * first bytes in hex, for example `[4 bytes 0a0b0c0d]`
  */
 public fun tlBytesToString(bytes: ByteArray?): String {
     if (bytes == null) return "null"
@@ -20,7 +20,7 @@ public fun tlBytesToString(bytes: ByteArray?): String {
 
 private const val HEX = "0123456789abcdef"
 
-/** Content equality of two lists of byte arrays, used by generated `equals` for `Vector<bytes>`. */
+/** content equality of two lists of byte arrays, used by generated `equals` for `Vector<bytes>` */
 public fun tlBytesListEquals(a: List<ByteArray>?, b: List<ByteArray>?): Boolean {
     if (a === b) return true
     if (a == null || b == null || a.size != b.size) return false
@@ -28,7 +28,7 @@ public fun tlBytesListEquals(a: List<ByteArray>?, b: List<ByteArray>?): Boolean 
     return true
 }
 
-/** Content hash of a list of byte arrays, used by generated `hashCode` for `Vector<bytes>`. */
+/** content hash of a list of byte arrays, used by generated `hashCode` for `Vector<bytes>` */
 public fun tlBytesListHashCode(list: List<ByteArray>?): Int {
     if (list == null) return 0
     var h = 1
@@ -36,6 +36,6 @@ public fun tlBytesListHashCode(list: List<ByteArray>?): Int {
     return h
 }
 
-/** String form of a list of byte arrays, used by generated `toString` for `Vector<bytes>`. */
+/** string form of a list of byte arrays, used by generated `toString` for `Vector<bytes>` */
 public fun tlBytesListToString(list: List<ByteArray>?): String =
     list?.joinToString(prefix = "[", postfix = "]") { tlBytesToString(it) } ?: "null"

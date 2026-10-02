@@ -1,4 +1,3 @@
-// Generates Kotlin sources from a TL schema at build time and adds them to the main source set.
 import cn.ellerotta.ktproto.build.tl.GenerateTlSourcesTask
 import cn.ellerotta.ktproto.build.tl.TlSchemaExtension
 

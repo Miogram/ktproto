@@ -25,7 +25,7 @@ class TransportCodecTest {
     fun abridgedLengthEncoding() = runTest {
         val codec = TransportCodec.Abridged()
         assertContentEquals(byteArrayOf(0xef.toByte()), codec.header)
-        // 126 words still fit in one byte, 127 words need the 0x7f form.
+        // 126 words still fit in one byte, 127 words need the 0x7f form
         val small = codec.encode(ByteArray(126 * 4))
         assertEquals(126, small[0].toInt())
         assertEquals(1 + 126 * 4, small.size)
@@ -60,7 +60,7 @@ class TransportCodecTest {
     fun roundTripsForAllProtocols() = runTest {
         for (protocol in TransportProtocol.entries) {
             val codec = TransportCodec.of(protocol, random)
-            // MTProto payloads are at least 24 bytes long.
+            // MTProto payloads are at least 24 bytes long
             for (size in listOf(24, 40, 504, 508, 4096, 100_000)) {
                 val payload = Random(size).nextBytes(size)
                 val packet = roundTrip(codec, payload)
@@ -82,7 +82,7 @@ class TransportCodecTest {
             val packet = roundTrip(TransportCodec.of(protocol, random), error)
             assertEquals(TransportPacket.Error(-404), packet, protocol.name)
         }
-        // A positive 4-byte payload is not an error.
+        // a positive 4-byte payload is not an error
         assertIs<TransportPacket.Payload>(roundTrip(TransportCodec.Intermediate(), intLe(5)))
     }
 
@@ -90,13 +90,13 @@ class TransportCodecTest {
     fun quickAcksAreRecognised() = runTest {
         val token = 0x8123_4567.toInt()
         val (a, b) = PipeConnection.pair()
-        // Abridged: the token is byte-swapped and sent without a length.
+        // abridged: the token is byte-swapped and sent without a length
         a.write(byteArrayOf(0x81.toByte(), 0x23, 0x45, 0x67))
         assertEquals(TransportPacket.QuickAck(token), TransportCodec.Abridged().read(b))
-        // Intermediate: the token is a little-endian int with the top bit set.
+        // intermediate: the token is a little-endian int with the top bit set
         a.write(intLe(token))
         assertEquals(TransportPacket.QuickAck(token), TransportCodec.Intermediate().read(b))
-        // Padded intermediate: length, 0xffffffff, token, padding.
+        // padded intermediate: length, 0xffffffff, token, padding
         a.write(intLe(12) + intLe(-1) + intLe(token) + ByteArray(4))
         assertEquals(TransportPacket.QuickAck(token), TransportCodec.PaddedIntermediate(random).read(b))
     }
@@ -132,7 +132,7 @@ class TransportCodecTest {
             val client = ObfuscatedConnection.open(clientRaw, ByteArray(4) { 0xdd.toByte() }, random, secret = secret)
             val (server, tag) = ObfuscatedConnection.accept(serverRaw, secret)
             assertContentEquals(ByteArray(4) { 0xdd.toByte() }, tag)
-            // The tag is not visible on the wire.
+            // the tag is not visible on the wire
             val wire = clientRaw.written.first()
             assertEquals(64, wire.size)
             for (i in 1..3) {

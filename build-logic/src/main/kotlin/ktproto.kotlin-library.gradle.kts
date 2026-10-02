@@ -1,9 +1,3 @@
-// Convention plugin for every pure Kotlin/JVM library module of ktproto.
-//
-// - explicit API mode, so every public declaration is a deliberate choice
-// - Java 17 bytecode, which D8/R8 accept for Android minSdk 31
-// - JUnit Platform tests with kotlin-test assertions
-// - Kover coverage
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -23,7 +17,6 @@ kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
         allWarningsAsErrors.set(true)
-        // Modules of this repository may use each other's internal APIs.
         optIn.add("cn.ellerotta.ktproto.InternalKtprotoApi")
     }
 }

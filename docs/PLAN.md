@@ -1,106 +1,106 @@
-# Plan
+# plan
 
 ktproto is a pure Kotlin implementation of Telegram's MTProto 2.0 protocol, packaged for
-Android (minSdk 31). This file lists the milestones and their checklists. A box is ticked only
-after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRESS.md).
+Android (minSdk 31). this file lists the milestones and their checklists. a box is ticked only
+after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRESS.md)
 
-## M0. Bootstrap
+## M0. bootstrap
 
-- [x] Repository identity, README, living documents, journal
-- [x] Gradle wrapper (latest stable), version catalog, convention plugins in `build-logic`
-- [x] Module layout decided and documented (ADR)
+- [x] repository identity, README, living documents, journal
+- [x] gradle wrapper (latest stable), version catalog, convention plugins in `build-logic`
+- [x] module layout decided and documented (ADR)
 
 ## M1. TL runtime (`ktproto-core`)
 
 - [x] `TlWriter` / `TlReader` for int, long, double, int128, int256, string, bytes, Bool, vectors
-- [x] Boxed/bare handling, `TlObject`, `TlFunction<R>`, `TlDecoder<T>` contracts
+- [x] boxed/bare handling, `TlObject`, `TlFunction<R>`, `TlDecoder<T>` contracts
 - [x] gzip_packed unpacking
-- [x] Unit tests: primitive round trips, string/bytes padding boundaries (253/254), golden bytes
+- [x] unit tests: primitive round trips, string/bytes padding boundaries (253/254), golden bytes
       from the docs
 
-## M2. Schema and code generation
+## M2. schema and code generation
 
-- [x] Script that downloads the current TL schemas from core.telegram.org (`schema/*.tl`)
+- [x] script that downloads the current TL schemas from core.telegram.org (`schema/*.tl`)
 - [x] TL parser (constructors, functions, flags, conditional fields, generics, bare types)
-- [x] Kotlin generator: one class per constructor, sealed interface per multi-constructor type,
+- [x] kotlin generator: one class per constructor, sealed interface per multi-constructor type,
       one class per function, per-type decoders (no global registry)
 - [x] `ktproto-mtproto` (service schema) and `ktproto-api` (API schema) modules
-- [x] Tests: parser tests, generated round trips, golden bytes from the auth key sample
+- [x] tests: parser tests, generated round trips, golden bytes from the auth key sample
 
-## M3. Crypto (`ktproto-crypto`)
+## M3. crypto (`ktproto-crypto`)
 
 - [x] AES-256-IGE, AES-256-CTR, SHA-1, SHA-256 wrappers
 - [x] RSA with RSA_PAD, public key fingerprints
 - [x] pq factorisation (Pollard rho, Brent)
 - [x] DH parameter validation (safe prime, generator, g_a/g_b ranges)
 - [x] MTProto 2.0 msg_key and AES key/iv derivation
-- [x] Constant time comparisons, secure random
-- [x] Tests: known vectors, the auth key sample, IGE vectors
+- [x] constant time comparisons, secure random
+- [x] tests: known vectors, the auth key sample, IGE vectors
 
-## M4. Transports (`ktproto-transport`)
+## M4. transports (`ktproto-transport`)
 
-- [x] Abridged, intermediate, padded intermediate framing (codec layer, pure functions)
-- [x] Transport errors and quick ack detection
+- [x] abridged, intermediate, padded intermediate framing (codec layer, pure functions)
+- [x] transport errors and quick ack detection
 - [x] TCP connection on coroutines
-- [x] Optional obfuscation (AES-CTR) layer
-- [x] Tests: framing round trips, boundary lengths (127*4), loopback socket test
+- [x] optional obfuscation (AES-CTR) layer
+- [x] tests: framing round trips, boundary lengths (127*4), loopback socket test
 
-## M5. Auth key exchange (`ktproto-session`)
+## M5. auth key exchange (`ktproto-session`)
 
-- [x] Plain (unencrypted) message envelope
+- [x] plain (unencrypted) message envelope
 - [x] req_pq_multi, req_DH_params, set_client_DH_params, retry handling
-- [x] All nonce, hash, fingerprint and DH checks
-- [x] Fake server (`ktproto-testing`) that performs the server side of the handshake
-- [x] Tests: golden sample replay, fake server handshake
+- [x] all nonce, hash, fingerprint and DH checks
+- [x] fake server (`ktproto-testing`) that performs the server side of the handshake
+- [x] tests: golden sample replay, fake server handshake
 
-## M6. Encrypted session (`ktproto-session`)
+## M6. encrypted session (`ktproto-session`)
 
-- [ ] Encrypt / decrypt with all security checks
+- [ ] encrypt / decrypt with all security checks
 - [ ] msg_id generation and time offset, seq_no rules
-- [ ] Salts (initial, bad_server_salt, future salts)
-- [ ] Acks, containers, gzip_packed, resend, msgs_state_req handling
+- [ ] salts (initial, bad_server_salt, future salts)
+- [ ] acks, containers, gzip_packed, resend, msgs_state_req handling
 - [ ] bad_msg_notification handling (16/17/32/33/48 ...)
-- [ ] Pings (ping_delay_disconnect keep-alive)
-- [ ] Tests: unit tests for every rule, fake server scenarios
+- [ ] pings (ping_delay_disconnect keep-alive)
+- [ ] tests: unit tests for every rule, fake server scenarios
 
-## M7. Client (`ktproto-client`)
+## M7. client (`ktproto-client`)
 
 - [ ] `TelegramClient` with `invoke`, `invokeWithLayer` + `initConnection`
-- [ ] Error types (`RpcException`, flood wait, migrate errors)
+- [ ] error types (`RpcException`, flood wait, migrate errors)
 - [ ] DC migration with authorization export/import
-- [ ] Flood wait policy
-- [ ] Updates as `Flow`
-- [ ] Auth key storage interface
-- [ ] Tests: fake server end to end
+- [ ] flood wait policy
+- [ ] updates as `Flow`
+- [ ] auth key storage interface
+- [ ] tests: fake server end to end
 
-## M8. Integration tests against Telegram test DCs
+## M8. integration tests against Telegram test DCs
 
-- [ ] Separate `integrationTest` task, credentials from env or `local.properties`
-- [ ] Auth key exchange against a test DC
-- [ ] At least one real RPC call
+- [ ] separate `integrationTest` task, credentials from env or `local.properties`
+- [ ] auth key exchange against a test DC
+- [ ] at least one real RPC call
 
-## M9. Android packaging and tree shaking
+## M9. android packaging and tree shaking
 
 - [ ] `ktproto-android` Android library (minSdk 31)
 - [ ] R8 probe app that uses one method
-- [ ] Script that builds the probe and reports which schema classes survived
+- [ ] script that builds the probe and reports which schema classes survived
 
-## M10. Tooling
+## M10. tooling
 
-- [ ] One command that runs everything (`scripts/check-all.sh`)
-- [ ] Coverage report (Kover)
+- [ ] one command that runs everything (`scripts/check-all.sh`)
+- [ ] coverage report (Kover)
 - [ ] GitHub Actions workflow
 
-## M11. Proof-of-concept app (separate repository `ktproto-poc`)
+## M11. proof-of-concept app (separate repository `ktproto-poc`)
 
-- [ ] Compose + Material 3 Expressive app depending on the library through an included build
-- [ ] Connect, key exchange, help.getConfig, log in with test phone, dialogs, send to Saved
+- [ ] compose + Material 3 Expressive app depending on the library through an included build
+- [ ] connect, key exchange, help.getConfig, log in with test phone, dialogs, send to Saved
       Messages, live protocol log
 - [ ] UI test (Robolectric) and an instrumented test
 - [ ] `./gradlew assembleDebug` passes
 
-## M12. Final review
+## M12. final review
 
-- [ ] Security self review of every module
-- [ ] Living documents up to date
-- [ ] Git history check (identity, subject-only messages)
+- [ ] security self review of every module
+- [ ] living documents up to date
+- [ ] git history check (identity, subject-only messages)

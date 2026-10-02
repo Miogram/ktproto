@@ -1,7 +1,7 @@
 # ktproto-crypto
 
-Cryptographic building blocks of MTProto 2.0, built only on `javax.crypto`, `java.security`
-and `java.math.BigInteger` (all available on Android API 31).
+cryptographic building blocks of MTProto 2.0, built only on `javax.crypto`, `java.security`
+and `java.math.BigInteger` (all available on Android API 31)
 
 | API | Purpose | Spec |
 |-----|---------|------|
@@ -14,7 +14,7 @@ and `java.math.BigInteger` (all available on Android API 31).
 | `AuthKey`, `MtProtoKdf` | auth_key_id, aux hash, msg_key, AES key/iv, handshake keys | description, auth key |
 | `RandomSource`, `SecureRandomSource` | injectable randomness (SecureRandom by default) | |
 
-Everything except `AuthKey`, `RsaPublicKey` and `SecurityCheckException` is marked
-`@InternalKtprotoApi`.
+everything except `AuthKey`, `RsaPublicKey` and `SecurityCheckException` is marked
+`@InternalKtprotoApi`
 
-Tests: `./gradlew :ktproto-crypto:test`.
+tests: `./gradlew :ktproto-crypto:test`

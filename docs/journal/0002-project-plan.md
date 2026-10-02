@@ -1,25 +1,25 @@
-# 0002. Write the project plan
+# 0002. write the project plan
 
-## What
+## what
 
-Wrote [PLAN.md](../PLAN.md) with milestones M0 to M12 and a checklist per milestone, plus the
+wrote [PLAN.md](../PLAN.md) with milestones M0 to M12 and a checklist per milestone, plus the
 skeleton of the living documents (`ARCHITECTURE.md`, `PROTOCOL.md`, `TESTING.md`, `NOTES.md`,
-`PROGRESS.md`, `CHANGELOG.md`).
+`PROGRESS.md`, `CHANGELOG.md`)
 
-## Why
+## why
 
-The work is large; a written plan keeps the order of work explicit: TL runtime first, then code
+the work is large; a written plan keeps the order of work explicit: TL runtime first, then code
 generation, crypto, transports, handshake, encrypted session, client, integration tests,
-Android packaging and tree shaking, tooling, and finally the proof-of-concept app.
+Android packaging and tree shaking, tooling, and finally the proof-of-concept app
 
-## Based on
+## based on
 
 - https://core.telegram.org/mtproto (overall layering of MTProto)
 
-## Verification
+## verification
 
-Documentation only; no code yet.
+documentation only; no code yet
 
-## Left
+## left
 
-Everything in the plan.
+everything in the plan

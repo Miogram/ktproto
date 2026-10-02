@@ -5,13 +5,7 @@ import cn.ellerotta.ktproto.tl.TlWriter
 import java.math.BigInteger
 import java.util.Base64
 
-/**
- * A server RSA public key.
- *
- * [fingerprint] is the 64 lower-order bits of SHA-1 of the bare TL serialization
- * `rsa_public_key n:string e:string`, as defined on
- * https://core.telegram.org/mtproto/auth_key (step 2).
- */
+/** a server RSA public key, see https://core.telegram.org/mtproto/auth_key */
 public class RsaPublicKey(
     public val modulus: BigInteger,
     public val exponent: BigInteger,
@@ -20,7 +14,7 @@ public class RsaPublicKey(
         require(modulus.bitLength() == 2048) { "RSA modulus must be 2048 bits" }
     }
 
-    /** Key fingerprint as sent in `resPQ.server_public_key_fingerprints`. */
+    /** key fingerprint as sent in `resPQ.server_public_key_fingerprints` */
     public val fingerprint: Long by lazy {
         val writer = TlWriter()
         writer.writeBytes(modulus.toUnsignedBytes())
@@ -29,9 +23,7 @@ public class RsaPublicKey(
     }
 
     public companion object {
-        /**
-         * Parses a PKCS#1 `-----BEGIN RSA PUBLIC KEY-----` PEM block (DER `SEQUENCE { n, e }`).
-         */
+        /** parses a PKCS#1 `-----BEGIN RSA PUBLIC KEY-----` PEM block (DER `SEQUENCE { n, e }`) */
         public fun fromPem(pem: String): RsaPublicKey {
             val base64 = pem.lineSequence()
                 .map { it.trim() }
@@ -47,7 +39,7 @@ public class RsaPublicKey(
     }
 }
 
-/** Minimal DER reader for the two integers of a PKCS#1 public key. */
+/** minimal DER reader for the two integers of a PKCS#1 public key */
 private class DerReader(private val data: ByteArray) {
     private var pos = 0
 
@@ -66,16 +58,7 @@ private class DerReader(private val data: ByteArray) {
     }
 }
 
-/**
- * `RSA_PAD(data, server_public_key)` from step 4.1 of
- * https://core.telegram.org/mtproto/auth_key: random padding to 192 bytes, byte reversal,
- * SHA-256 with a random temporary key, AES-256-IGE with zero IV, key masking, and textbook RSA
- * on the 256-byte result. The temporary key is regenerated while the result is not smaller than
- * the modulus.
- *
- * @param data TL serialized `p_q_inner_data_*`, at most 144 bytes.
- * @return exactly 256 bytes.
- */
+/** `RSA_PAD(data, server_public_key)` from step 4.1, see https://core.telegram.org/mtproto/auth_key: */
 @InternalKtprotoApi
 public fun rsaPad(data: ByteArray, key: RsaPublicKey, random: RandomSource): ByteArray {
     require(data.size <= 144) { "data for RSA_PAD must be at most 144 bytes, got ${data.size}" }
@@ -93,12 +76,7 @@ public fun rsaPad(data: ByteArray, key: RsaPublicKey, random: RandomSource): Byt
     }
 }
 
-/**
- * Server side inverse of [rsaPad]. Used by the in-process test server.
- *
- * @return the 192-byte `data_with_padding`.
- * @throws SecurityCheckException if the embedded hash does not match.
- */
+/** server side inverse of [rsaPad] */
 @InternalKtprotoApi
 public fun rsaUnpad(encrypted: ByteArray, modulus: BigInteger, privateExponent: BigInteger): ByteArray {
     require(encrypted.size == 256) { "RSA_PAD output must be 256 bytes" }

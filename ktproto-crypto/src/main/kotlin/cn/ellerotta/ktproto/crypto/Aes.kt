@@ -8,21 +8,16 @@ import javax.crypto.spec.SecretKeySpec
 private const val BLOCK = 16
 
 /**
- * AES in Infinite Garble Extension (IGE) mode, as used by MTProto.
- *
- * The 32-byte [iv] holds the previous ciphertext block (bytes 0..15) and the previous plaintext
- * block (bytes 16..31). For each block: `c_i = E(p_i xor c_{i-1}) xor p_{i-1}`.
- * Built on the platform `AES/ECB/NoPadding` cipher, available on the JVM and on Android.
- *
- * See https://core.telegram.org/mtproto/description#defining-aes-key-and-initialization-vector.
+ * AES in Infinite Garble Extension (IGE) mode, as used by MTProto
+ * see https://core.telegram.org/mtproto/description#defining-aes-key-and-initialization-vector
  */
 @InternalKtprotoApi
 public object AesIge {
-    /** Encrypts [data] (length must be a multiple of 16) with a 16/24/32 byte [key]. */
+    /** encrypts [data] (length must be a multiple of 16) with a 16/24/32 byte [key] */
     public fun encrypt(data: ByteArray, key: ByteArray, iv: ByteArray): ByteArray =
         process(data, key, iv, encrypt = true)
 
-    /** Decrypts [data] (length must be a multiple of 16) with a 16/24/32 byte [key]. */
+    /** decrypts [data] (length must be a multiple of 16) with a 16/24/32 byte [key] */
     public fun decrypt(data: ByteArray, key: ByteArray, iv: ByteArray): ByteArray =
         process(data, key, iv, encrypt = false)
 
@@ -31,8 +26,6 @@ public object AesIge {
         require(iv.size == 2 * BLOCK) { "IGE iv must be 32 bytes" }
         val cipher = Cipher.getInstance("AES/ECB/NoPadding")
         cipher.init(if (encrypt) Cipher.ENCRYPT_MODE else Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"))
-        // For encryption: prevOut = c_{i-1}, prevIn = p_{i-1}.
-        // For decryption the roles swap: prevIn = c_{i-1}, prevOut = p_{i-1}.
         val prevCipher = iv.copyOfRange(0, BLOCK)
         val prevPlain = iv.copyOfRange(BLOCK, 2 * BLOCK)
         val out = ByteArray(data.size)
@@ -66,8 +59,8 @@ public object AesIge {
 }
 
 /**
- * Stateful AES-256-CTR stream, used by transport obfuscation. The counter continues across
- * calls, as required by https://core.telegram.org/mtproto/mtproto-transports#transport-obfuscation.
+ * stateful AES-256-CTR stream, used by transport obfuscation
+ * see https://core.telegram.org/mtproto/mtproto-transports#transport-obfuscation
  */
 @InternalKtprotoApi
 public class AesCtr(key: ByteArray, iv: ByteArray) {
@@ -77,6 +70,6 @@ public class AesCtr(key: ByteArray, iv: ByteArray) {
         init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
     }
 
-    /** Encrypts or decrypts [data] (the operation is symmetric) and advances the counter. */
+    /** encrypts or decrypts [data] (the operation is symmetric) and advances the counter */
     public fun process(data: ByteArray): ByteArray = cipher.update(data) ?: ByteArray(0)
 }

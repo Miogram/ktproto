@@ -7,7 +7,7 @@ import cn.ellerotta.ktproto.tl.TlWriter
 import cn.ellerotta.ktproto.tl.toByteArray
 import cn.ellerotta.ktproto.transport.MtProtoTransport
 
-/** One client connection of the [FakeTelegramServer]. */
+/** one client connection of the [FakeTelegramServer] */
 internal class ServerConnection(
     private val server: FakeTelegramServer,
     val transport: MtProtoTransport,
@@ -20,7 +20,7 @@ internal class ServerConnection(
 
     private var lastMessageId = 0L
 
-    /** Server message ids: unixtime * 2^32 + fraction, `% 4 == 1` for answers, `3` otherwise. */
+    /** server message ids: unixtime * 2^32 + fraction, `% 4 == 1` for answers, `3` otherwise */
     @Synchronized
     fun nextMessageId(response: Boolean): Long {
         val now = System.currentTimeMillis()

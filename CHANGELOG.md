@@ -1,23 +1,27 @@
-# Changelog
+# changelog
 
-All notable changes to this project are documented in this file.
+all notable changes to this project are documented in this file
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+the format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Changed
+
+- compact lowercase comment and documentation style, no comments in Gradle files
+
 ### Added
 
-- Project plan and documentation skeleton.
-- Gradle 9.8.0 build with a version catalog and the `ktproto.kotlin-library` convention plugin.
-- `scripts/update-schema.py` and the Layer 225 schemas in `schema/`.
-- TL parser and Kotlin code generator (`ktproto.tl-schema` plugin) with generated round-trip samples.
-- `ktproto-mtproto`: generated MTProto service schema.
-- `ktproto-api`: generated Telegram API schema, Layer 225 (1569 constructors, 783 functions).
-- `ktproto-session`: auth key exchange with all security checks, msg_id/seq_no generators, error types.
-- `ktproto-testing`: in-process fake Telegram server (handshake), test fixtures.
-- `ktproto-transport`: abridged, intermediate and padded intermediate framing over TCP, quick acks, transport errors, obfuscation.
-- `ktproto-crypto`: AES-IGE, AES-CTR, RSA_PAD, pq factorization, DH checks, MTProto 2.0 key derivation.
-- `InternalKtprotoApi` opt-in marker for cross-module internals.
-- `ktproto-core`: TL runtime (`TlWriter`, `TlReader`, `TlObject`, `TlFunction`, gzip helpers).
+- project plan and documentation skeleton
+- gradle 9.8.0 build with a version catalog and the `ktproto.kotlin-library` convention plugin
+- `scripts/update-schema.py` and the Layer 225 schemas in `schema/`
+- TL parser and Kotlin code generator (`ktproto.tl-schema` plugin) with generated round-trip samples
+- `ktproto-mtproto`: generated MTProto service schema
+- `ktproto-api`: generated Telegram API schema, Layer 225 (1569 constructors, 783 functions)
+- `ktproto-session`: auth key exchange with all security checks, msg_id/seq_no generators, error types
+- `ktproto-testing`: in-process fake Telegram server (handshake), test fixtures
+- `ktproto-transport`: abridged, intermediate and padded intermediate framing over TCP, quick acks, transport errors, obfuscation
+- `ktproto-crypto`: AES-IGE, AES-CTR, RSA_PAD, pq factorization, DH checks, MTProto 2.0 key derivation
+- `InternalKtprotoApi` opt-in marker for cross-module internals
+- `ktproto-core`: TL runtime (`TlWriter`, `TlReader`, `TlObject`, `TlFunction`, gzip helpers)

@@ -1,11 +1,11 @@
-# Protocol
+# protocol
 
-How each MTProto piece is implemented, mapped to the official documentation on
-core.telegram.org. Sections are added as the pieces are implemented.
+how each MTProto piece is implemented, mapped to the official documentation on
+core.telegram.org. sections are added as the pieces are implemented
 
 ## TL serialization
 
-Source: https://core.telegram.org/mtproto/serialize
+source: https://core.telegram.org/mtproto/serialize
 
 | Piece | Implementation |
 |-------|----------------|
@@ -16,13 +16,13 @@ Source: https://core.telegram.org/mtproto/serialize
 | `Vector t` | `vector#1cb5c415`, count, elements; bare `vector t` omits the constructor number |
 | `gzip_packed#3072cfa1` | `unwrapGzipPacked` replaces the packed object with its unpacked bytes |
 
-All reads are bounds-checked (`TlDecodeException`), as required by the
+all reads are bounds-checked (`TlDecodeException`), as required by the
 [security guidelines](https://core.telegram.org/mtproto/security_guidelines) ("on no account
-access data past the end of the buffer").
+access data past the end of the buffer")
 
 ## TL schema to Kotlin
 
-Sources: https://core.telegram.org/mtproto/TL, https://core.telegram.org/mtproto/TL-combinators
+sources: https://core.telegram.org/mtproto/TL, https://core.telegram.org/mtproto/TL-combinators
 
 | TL | Kotlin |
 |----|--------|
@@ -38,7 +38,7 @@ Sources: https://core.telegram.org/mtproto/TL, https://core.telegram.org/mtproto
 | type with several constructors | `sealed interface Type<Name>` |
 | `{X:Type} query:!X = X` | `class F<X>(query: TlFunction<X>) : TlFunction<X>` |
 
-## Cryptography
+## cryptography
 
 | Piece | Implementation | Source |
 |-------|----------------|--------|
@@ -53,9 +53,9 @@ Sources: https://core.telegram.org/mtproto/TL, https://core.telegram.org/mtproto
 | DH checks | `DhChecks.checkDhParams`, `checkPublicValue` | /mtproto/security_guidelines |
 | pq | `PqFactorization` (Pollard rho, Brent) | /mtproto/auth_key step 3 |
 
-## Transports
+## transports
 
-Source: https://core.telegram.org/mtproto/mtproto-transports
+source: https://core.telegram.org/mtproto/mtproto-transports
 
 | Protocol | Header | Frame |
 |----------|--------|-------|
@@ -63,13 +63,13 @@ Source: https://core.telegram.org/mtproto/mtproto-transports
 | Intermediate | `eeeeeeee` | 4 bytes LE length; quick ack: bit 31 |
 | Padded intermediate | `dddddddd` | 4 bytes LE length of payload + 0..15 random bytes |
 
-Incoming quick acks and transport errors (negative 32-bit codes) are returned as separate
-`TransportPacket` variants. Obfuscation follows the pseudocode on the transports page (64-byte
-init payload, AES-256-CTR both ways, protocol tag at offset 56).
+incoming quick acks and transport errors (negative 32-bit codes) are returned as separate
+`TransportPacket` variants. obfuscation follows the pseudocode on the transports page (64-byte
+init payload, AES-256-CTR both ways, protocol tag at offset 56)
 
-## Auth key exchange
+## auth key exchange
 
-Source: https://core.telegram.org/mtproto/auth_key. Implementation: `AuthKeyExchange`.
+source: https://core.telegram.org/mtproto/auth_key. implementation: `AuthKeyExchange`
 
 | Step | Message | Checks |
 |------|---------|--------|
@@ -80,14 +80,14 @@ Source: https://core.telegram.org/mtproto/auth_key. Implementation: `AuthKeyExch
 | 7 | `set_client_DH_params` | `g_b` range, `retry_id` = previous aux hash on retry |
 | 9 | `dh_gen_ok` / `dh_gen_retry` / `dh_gen_fail` | nonces, `new_nonce_hash1/2/3` in constant time |
 
-The first salt is `new_nonce[0..8] xor server_nonce[0..8]`; `server_time` sets the time offset of
-the msg_id generator. The DC id sent in `p_q_inner_data_dc` is +10000 for test DCs and negative
-for media DCs.
+the first salt is `new_nonce[0..8] xor server_nonce[0..8]`; `server_time` sets the time offset of
+the msg_id generator. the DC id sent in `p_q_inner_data_dc` is +10000 for test DCs and negative
+for media DCs
 
-## Message identifiers and sequence numbers
+## message identifiers and sequence numbers
 
-Source: https://core.telegram.org/mtproto/description
+source: https://core.telegram.org/mtproto/description
 
 - msg_id: `(unixtime << 32) | (fraction * 2^32)`, lowest two bits cleared, strictly increasing,
-  corrected by the server time offset (`MessageIdGenerator`).
-- seq_no: content-related messages `2n + 1` (then `n++`), others `2n` (`SeqNoGenerator`).
+  corrected by the server time offset (`MessageIdGenerator`)
+- seq_no: content-related messages `2n + 1` (then `n++`), others `2n` (`SeqNoGenerator`)

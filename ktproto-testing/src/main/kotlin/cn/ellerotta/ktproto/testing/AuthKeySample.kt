@@ -1,20 +1,16 @@
 package cn.ellerotta.ktproto.testing
 
-/**
- * Values of the auth key exchange published on
- * https://core.telegram.org/mtproto/samples-auth_key. Payloads include the plain message
- * header (auth_key_id, message_id, message_data_length) but not the transport framing.
- */
+/** values of the auth key exchange published, see https://core.telegram.org/mtproto/samples-auth_key */
 public object AuthKeySample {
     private fun hex(s: String): ByteArray = s.hexToByteArray()
 
-    /** Step 2: resPQ as received from the server. */
+    /** step 2: resPQ as received from the server */
     public val resPqPayload: ByteArray = hex(
             "000000000000000001F4CCC26170466A500000006324160551A1143FC7A3666BE4BE54D6890A02DC63248F6748214EAB" +
             "8A2F4CC876E11974082E9CDB98C80CDA4B00000015C4B51C0300000085FD64DE851D9DD0A5B7F709355FC30B216BE86C" +
             "022BB4C3",
     )
-    /** Step 6: server_DH_params_ok as received from the server. */
+    /** step 6: server_DH_params_ok as received from the server */
     public val serverDhParamsOkPayload: ByteArray = hex(
             "000000000000000001C863F46170466A780200005C07E8D051A1143FC7A3666BE4BE54D6890A02DC63248F6748214EAB" +
             "8A2F4CC876E11974FE500200C334D313064174F443CE90E13C835FAEA6AE9677089A0781CC8C17ADC8FF5B5072934C1D" +
@@ -31,7 +27,7 @@ public object AuthKeySample {
             "C6E6D43474BFB5CFC927C15B5D1FD531F50B7EDFFCD50F6F04A0884566CC858D05A2B846D69A8799D36022112ACCCA56" +
             "7D6B5EFE799AC93DE439A7D16CE61C16B02F89AD9ACBD045111BC5F1",
     )
-    /** Step 7.2: set_client_DH_params as sent by the client. */
+    /** step 7.2: set_client_DH_params as sent by the client */
     public val setClientDhParamsPayload: ByteArray = hex(
             "0000000000000000E0730E006170466A780100001F5F04F551A1143FC7A3666BE4BE54D6890A02DC63248F6748214EAB" +
             "8A2F4CC876E11974FE500100136CA7E1F58C243372404792D3519F815AA6EC5E0324B2B11D89197CE5FFCDC2E53C5444" +
@@ -43,25 +39,25 @@ public object AuthKeySample {
             "D18BDC673077178C5C20506FD226399C1F87D022C5C395428D92B8E4E39218EA68D3D6E010BBFFE839F8D124C5C458BC" +
             "DF8FE5F25190F97C0C46C206",
     )
-    /** Step 9: dh_gen_ok as received from the server. */
+    /** step 9: dh_gen_ok as received from the server */
     public val dhGenOkPayload: ByteArray = hex(
             "000000000000000001A44AEF6270466A3400000034F7CB3B51A1143FC7A3666BE4BE54D6890A02DC63248F6748214EAB" +
             "8A2F4CC876E11974AA404B58DF404D8F363772B14CE5A56F",
     )
-    /** Client nonce (step 1). */
+    /** client nonce (step 1) */
     public val nonce: ByteArray = hex(
             "51A1143FC7A3666BE4BE54D6890A02DC",
     )
-    /** Client new_nonce (step 4). */
+    /** client new_nonce (step 4) */
     public val newNonce: ByteArray = hex(
             "BF8CB5BD9C5B4FE7CF24D64D281F89311576D53C0DA65A83267E57315414C9A6",
     )
-    /** random_padding_bytes of RSA_PAD (step 4.1). */
+    /** random_padding_bytes of RSA_PAD (step 4.1) */
     public val rsaPadding: ByteArray = hex(
             "CAA2EE40A79783204C32BE8CB0EB37F550E2B037C8D587641F0AA0CC5A00ED9A482D035C8535ECC4E1D7FD961765525A" +
             "D4E09497F9152C013CC14E9D50357A280F33E60E86AEF0B92775947BDF76D95966CCD0FF47E06FA6F2C8ACDF",
     )
-    /** Client secret exponent b (step 7). */
+    /** client secret exponent b (step 7) */
     public val b: ByteArray = hex(
             "96E8D3D298D05AA574B92495F566D0C71C2CA5E1A1FCB18CEFF2408CC57F9E5D5EBD18F3DAFB5FA3DA41F6A73ADB14CF" +
             "36642882D403A39FD640B9A3B4DEAD433DB0FFA55262EBC89A44324E6F3BEDEA1EB9CA19E465E1135B73497B8567ED84" +
@@ -70,11 +66,11 @@ public object AuthKeySample {
             "03328C585E39750506D7C795E5737AFC3FF6CA79C7C205269A8BCB3F03D74DF36CE727E8E3D52663F208AE31B786EC85" +
             "2F1BA4C36EFEE2F8528AD1945E2C7ECF",
     )
-    /** Padding of client_DH_inner_data (step 7.1). */
+    /** padding of client_DH_inner_data (step 7.1) */
     public val clientDhPadding: ByteArray = hex(
             "A813B31F76CD0D537283454A",
     )
-    /** The resulting auth_key (step 8). */
+    /** the resulting auth_key (step 8) */
     public val authKey: ByteArray = hex(
             "8E1081A1B5CA1B399A9A9D7E08BB9A9182AB634F8C03F2A49F944E2F944A9C71EDBA61A32A70D3DADEB33752AE515B16" +
             "B2D8E75039C40EBE18136775C3727372A8DF486606D671FD63842DF0A44ACC31E68B7B1EC6A731A1DC5C748F0CB46AC0" +

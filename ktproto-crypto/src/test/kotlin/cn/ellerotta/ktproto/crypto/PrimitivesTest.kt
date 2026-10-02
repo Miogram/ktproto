@@ -18,7 +18,7 @@ class PrimitivesTest {
 
     @Test
     fun aesIgeOpenSslVectors() {
-        // Test vectors from OpenSSL's IGE tests (AES-128-IGE), recomputed independently.
+        // test vectors from OpenSSL's IGE tests (AES-128-IGE), recomputed independently
         val key1 = hex("000102030405060708090A0B0C0D0E0F")
         val iv1 = ByteArray(32) { it.toByte() }
         val c1 = hex("1A8519A6557BE652E9DA8E43DA4EF4453CF456B4CA488AA383C79C98B34797CB")
@@ -52,13 +52,13 @@ class PrimitivesTest {
 
     @Test
     fun aesCtrNistVectorAndStreaming() {
-        // NIST SP 800-38A F.5.5 CTR-AES256.Encrypt, first two blocks.
+        // NIST SP 800-38A F.5.5 CTR-AES256.Encrypt, first two blocks
         val key = hex("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4")
         val iv = hex("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")
         val plain = hex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51")
         val expected = hex("601ec313775789a5b7a7f504bbf3d228f443e3ca4d62b59aca84e990cacaf5c5")
         assertContentEquals(expected, AesCtr(key, iv).process(plain))
-        // The counter continues across calls with odd chunk sizes.
+        // the counter continues across calls with odd chunk sizes
         val ctr = AesCtr(key, iv)
         val streamed = ctr.process(plain.copyOfRange(0, 5)) + ctr.process(plain.copyOfRange(5, 21)) +
             ctr.process(plain.copyOfRange(21, 32))
@@ -112,7 +112,7 @@ class PrimitivesTest {
         assertFailsWith<SecurityCheckException> { DhChecks.checkDhParams(2, p) } // p mod 8 != 7
         assertFailsWith<SecurityCheckException> { DhChecks.checkDhParams(8, p) }
         assertFailsWith<SecurityCheckException> { DhChecks.checkDhParams(3, BigInteger.TWO.pow(2040).add(BigInteger.ONE)) }
-        // A 2048-bit number with p mod 3 == 2 that is not prime.
+        // a 2048-bit number with p mod 3 == 2 that is not prime
         var notPrime = BigInteger.TWO.pow(2047).add(BigInteger.valueOf(5))
         while (notPrime.mod(BigInteger.valueOf(3)).toInt() != 2 || notPrime.isProbablePrime(20)) {
             notPrime = notPrime.add(BigInteger.TWO)
@@ -130,7 +130,7 @@ class PrimitivesTest {
 
     @Test
     fun telegramKeyFingerprints() {
-        // Production key; its fingerprint 85FD64DE851D9DD0 appears in the official sample.
+        // production key; its fingerprint 85FD64DE851D9DD0 appears in the official sample
         val production = RsaPublicKey.fromPem(
             """
             -----BEGIN RSA PUBLIC KEY-----
@@ -170,8 +170,8 @@ class PrimitivesTest {
 
     @Test
     fun mtproto2KeyDerivation() {
-        // Reference values computed independently from the formulas on
-        // https://core.telegram.org/mtproto/description with the auth key of the official sample.
+        // reference values computed independently from the formulas on
+        // https://core.telegram.org/mtproto/description with the auth key of the official sample
         val authKey = AuthKey(
             hex(
                 "8E1081A1B5CA1B399A9A9D7E08BB9A9182AB634F8C03F2A49F944E2F944A9C71EDBA61A32A70D3DADEB33752AE515B16" +

@@ -1,18 +1,18 @@
-# Testing
+# testing
 
-How to run every test suite and what each one covers.
+how to run every test suite and what each one covers
 
-All commands are run from the repository root. On a memory constrained machine wrap them in
-`systemd-run --user --scope -q -p MemoryMax=6G -p MemorySwapMax=2G`.
+all commands are run from the repository root. on a memory constrained machine wrap them in
+`systemd-run --user --scope -q -p MemoryMax=6G -p MemorySwapMax=2G`
 
-## Unit tests
+## unit tests
 
 ```
 ./gradlew test
 ```
 
-Runs the JUnit Platform tests of every module. Results are written to
-`<module>/build/test-results/test/` and `<module>/build/reports/tests/test/index.html`.
+runs the JUnit Platform tests of every module. results are written to
+`<module>/build/test-results/test/` and `<module>/build/reports/tests/test/index.html`
 
 ### ktproto-core
 
@@ -21,50 +21,50 @@ Runs the JUnit Platform tests of every module. Results are written to
 - `TlCodecTest`: primitive round trips, little-endian layout, string/bytes length boundaries
   (0, 253, 254, 65536, ...), zero padding, vectors, `Bool`, truncated input rejection, and a
   golden test that decodes and re-encodes the `resPQ` sample from
-  https://core.telegram.org/mtproto/samples-auth_key.
-- `GzipTest`: gzip round trip, `gzip_packed` unwrapping, size limit, trailing byte detection.
+  https://core.telegram.org/mtproto/samples-auth_key
+- `GzipTest`: gzip round trip, `gzip_packed` unwrapping, size limit, trailing byte detection
 
 ### build-logic (TL parser and generator)
 
 `./gradlew -p build-logic test`
 
 - `TlParserTest`: flags, conditional fields, namespaces, high constructor numbers, generics,
-  bare types, built-in skipping, sections and the layer header.
+  bare types, built-in skipping, sections and the layer header
 - `KotlinGeneratorTest`: generated layout, namespaces, generic functions, transitive skipping of
-  `Object`, keyword escaping, clash detection, sample coverage.
+  `Object`, keyword escaping, clash detection, sample coverage
 
-### Test summary
+### test summary
 
 `scripts/test-summary.py` prints tests/skipped/failed per module from the JUnit XML files and
-exits with status 1 if anything failed.
+exits with status 1 if anything failed
 
 ### ktproto-mtproto
 
 `./gradlew :ktproto-mtproto:test`
 
 - `GeneratedRoundTripTest`: round trip of a minimal and a full sample of every generated
-  constructor and function.
+  constructor and function
 - `AuthKeySampleGoldenTest`: byte-for-byte comparison with the handshake dumps on
-  https://core.telegram.org/mtproto/samples-auth_key.
+  https://core.telegram.org/mtproto/samples-auth_key
 
 ### ktproto-api
 
 `./gradlew :ktproto-api:test`
 
-- `GeneratedRoundTripTest`: 4303 samples, every API constructor and non-generic function.
+- `GeneratedRoundTripTest`: 4303 samples, every API constructor and non-generic function
 - `ApiSchemaTest`: layer constant, generic wrappers, flags, shared flag bits, `Bool` and vector
-  results, decoder dispatch, `toString`.
+  results, decoder dispatch, `toString`
 
 ### ktproto-crypto
 
 `./gradlew :ktproto-crypto:test`
 
 - `AuthKeySampleCryptoTest`: replays every crypto step of the official auth key sample
-  (tmp key/iv, answer decryption, client data encryption, g_b, auth_key, new_nonce_hash1, pq).
+  (tmp key/iv, answer decryption, client data encryption, g_b, auth_key, new_nonce_hash1, pq)
 - `PrimitivesTest`: AES-IGE OpenSSL vectors, AES-CTR NIST vector and streaming, SHA vectors,
   pq factorization, overflow-safe mulmod, DH parameter and range checks, production key
   fingerprint, RSA_PAD round trip with a generated key and tamper detection, MTProto 2.0 key
-  derivation vectors, `AuthKey` basics.
+  derivation vectors, `AuthKey` basics
 
 ### ktproto-transport
 
@@ -73,9 +73,9 @@ exits with status 1 if anything failed.
 - `TransportCodecTest`: abridged length forms (126/127 words, 3-byte form), quick ack bits,
   padded lengths, round trips for every protocol, transport error and quick ack recognition,
   oversized frame rejection, obfuscation init constraints and an obfuscated in-memory pipe in
-  both directions with and without an MTProxy secret.
+  both directions with and without an MTProxy secret
 - `TcpTransportTest`: real loopback TCP exchange for every protocol, plain and obfuscated,
-  connect failure and peer close.
+  connect failure and peer close
 
 ### ktproto-session
 
@@ -83,14 +83,14 @@ exits with status 1 if anything failed.
 
 - `AuthKeyExchangeGoldenTest`: the client against the server messages of the official sample
   (exact `set_client_DH_params` bytes, auth key and salt); unknown key, wrong nonce and transport
-  error cases.
+  error cases
 - `MessageIdsTest`: msg_id rules, clock going backwards, fraction encoding, time sync, seq_no
   rules, plain message codec (golden bytes of step 1), RPC error classification, handshake DC
-  ids, built-in key fingerprints.
+  ids, built-in key fingerprints
 
 ### ktproto-testing (fake server)
 
 `./gradlew :ktproto-testing:test`
 
 - `FakeServerHandshakeTest`: full handshake over loopback TCP for every transport, plain and
-  obfuscated; `dh_gen_retry`; `-444` on a wrong DC id.
+  obfuscated; `dh_gen_retry`; `-444` on a wrong DC id

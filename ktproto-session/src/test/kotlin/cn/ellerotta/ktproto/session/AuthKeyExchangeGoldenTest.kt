@@ -15,10 +15,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 
 /**
- * Runs the client side of the auth key exchange against the server messages published on
- * https://core.telegram.org/mtproto/samples-auth_key, with the random values of the sample.
- * The client must accept every server message, send the documented set_client_DH_params bytes
- * and derive the documented auth_key.
+ * runs the client side of the auth key exchange against the server messages published
+ * see https://core.telegram.org/mtproto/samples-auth_key
  */
 class AuthKeyExchangeGoldenTest {
     @Test
@@ -52,7 +50,7 @@ class AuthKeyExchangeGoldenTest {
                 serverTransport.send(AuthKeySample.serverDhParamsOkPayload)
 
                 val setParams = (serverTransport.receive() as TransportPacket.Payload).bytes
-                // Everything except the client message_id must match the sample.
+                // everything except the client message_id must match the sample
                 assertContentEquals(
                     AuthKeySample.setClientDhParamsPayload.copyOfRange(16, AuthKeySample.setClientDhParamsPayload.size),
                     setParams.copyOfRange(16, setParams.size),

@@ -55,7 +55,7 @@ class ApiSchemaTest {
         assertEquals(0x1fb33026, r.readInt()) // help.getNearestDc
         assertEquals(0, r.remaining)
 
-        // The wrapper decodes the result with the decoder of the innermost query.
+        // the wrapper decodes the result with the decoder of the innermost query
         val result = NearestDc(country = "NL", thisDc = 2, nearestDc = 4)
         val decoded = request.decodeResult(TlReader(result.toByteArray()))
         assertEquals(result, decoded)

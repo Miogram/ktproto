@@ -4,13 +4,10 @@ import cn.ellerotta.ktproto.InternalKtprotoApi
 import cn.ellerotta.ktproto.tl.TlReader
 import cn.ellerotta.ktproto.tl.TlWriter
 
-/**
- * An unencrypted message (https://core.telegram.org/mtproto/description#unencrypted-message):
- * `auth_key_id = 0` (8 bytes), `message_id` (8 bytes), `message_data_length` (4 bytes), data.
- */
+/** an unencrypted message, see https://core.telegram.org/mtproto/description#unencrypted-message */
 @InternalKtprotoApi
 public class PlainMessage(public val messageId: Long, public val body: ByteArray) {
-    /** Serializes the message for the transport. */
+    /** serializes the message for the transport */
     public fun encode(): ByteArray {
         val w = TlWriter(20 + body.size)
         w.writeLong(0L)
@@ -21,12 +18,7 @@ public class PlainMessage(public val messageId: Long, public val body: ByteArray
     }
 
     public companion object {
-        /**
-         * Parses a plain message. Trailing bytes after `message_data_length` (padding of the
-         * padded intermediate transport) are ignored.
-         *
-         * @throws MtProtoException if the message is malformed or encrypted.
-         */
+        /** parses a plain message */
         public fun decode(payload: ByteArray): PlainMessage {
             if (payload.size < 20) throw MtProtoException("plain message too short: ${payload.size} bytes")
             val r = TlReader(payload)

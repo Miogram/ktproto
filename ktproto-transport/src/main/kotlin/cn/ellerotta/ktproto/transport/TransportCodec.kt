@@ -3,55 +3,50 @@ package cn.ellerotta.ktproto.transport
 import cn.ellerotta.ktproto.InternalKtprotoApi
 import cn.ellerotta.ktproto.crypto.RandomSource
 
-/**
- * MTProto transport protocols over TCP, see https://core.telegram.org/mtproto/mtproto-transports.
- */
+/** MTProto transport protocols over TCP, see https://core.telegram.org/mtproto/mtproto-transports */
 public enum class TransportProtocol {
-    /** One byte length (payload / 4), or `0x7f` + 3 bytes. Header `0xef`. */
+    /** one byte length (payload / 4), or `0x7f` + 3 bytes */
     Abridged,
 
-    /** Four byte little-endian length. Header `0xeeeeeeee`. */
+    /** four byte little-endian length */
     Intermediate,
 
-    /** Four byte length of payload plus 0..15 random padding bytes. Header `0xdddddddd`. */
+    /** four byte length of payload plus 0..15 random padding bytes */
     PaddedIntermediate,
 }
 
-/** A frame received from the transport. */
+/** a frame received from the transport */
 @InternalKtprotoApi
 public sealed interface TransportPacket {
-    /** An MTProto payload. For the padded transport it may end with up to 15 padding bytes. */
+    /** an MTProto payload */
     public class Payload(public val bytes: ByteArray) : TransportPacket
 
-    /** A quick ack token (https://core.telegram.org/mtproto/mtproto-transports#quick-ack). */
+    /** a quick ack token, see https://core.telegram.org/mtproto/mtproto-transports#quick-ack */
     public data class QuickAck(val token: Int) : TransportPacket
 
     /**
-     * A transport error: a packet holding a negative 32-bit code, for example -404 (auth key not
-     * found) or -429 (transport flood).
+     * a transport error: a packet holding a negative 32-bit code, for example -404 (auth key not found) or
+     * -429 (transport flood)
      */
     public data class Error(val code: Int) : TransportPacket
 }
 
-/** Maximum accepted frame size; larger frames are treated as a protocol violation. */
+/** maximum accepted frame size; larger frames are treated as a protocol violation */
 internal const val MAX_PACKET_SIZE: Int = 16 * 1024 * 1024
 
-/**
- * Framing of one transport protocol. Encoding and decoding are symmetric, so the same codec is
- * used by the client and by the in-process test server.
- */
+/** framing of one transport protocol */
 @InternalKtprotoApi
 public sealed class TransportCodec {
-    /** Bytes the client sends once before the first frame. */
+    /** bytes the client sends once before the first frame */
     public abstract val header: ByteArray
 
-    /** The protocol this codec implements. */
+    /** the protocol this codec implements */
     public abstract val protocol: TransportProtocol
 
-    /** Frames [payload] (length must be a multiple of 4). */
+    /** frames [payload] (length must be a multiple of 4) */
     public abstract fun encode(payload: ByteArray, quickAck: Boolean = false): ByteArray
 
-    /** Reads one frame from [connection]. */
+    /** reads one frame from [connection] */
     public abstract suspend fun read(connection: Connection): TransportPacket
 
     protected fun checkLength(length: Int) {
@@ -67,7 +62,7 @@ public sealed class TransportCodec {
         return TransportPacket.Payload(payload)
     }
 
-    /** Abridged transport. */
+    /** abridged transport */
     public class Abridged : TransportCodec() {
         override val header: ByteArray get() = byteArrayOf(0xef.toByte())
         override val protocol: TransportProtocol get() = TransportProtocol.Abridged
@@ -91,7 +86,7 @@ public sealed class TransportCodec {
         override suspend fun read(connection: Connection): TransportPacket {
             val first = connection.readExactly(1)[0].toInt() and 0xFF
             if (first and 0x80 != 0) {
-                // Quick ack: 4 bytes sent byte-swapped, most significant byte first.
+                // quick ack: 4 bytes sent byte-swapped, most significant byte first
                 val rest = connection.readExactly(3)
                 val token = (first shl 24) or ((rest[0].toInt() and 0xFF) shl 16) or
                     ((rest[1].toInt() and 0xFF) shl 8) or (rest[2].toInt() and 0xFF)
@@ -108,7 +103,7 @@ public sealed class TransportCodec {
         }
     }
 
-    /** Intermediate transport. */
+    /** intermediate transport */
     public class Intermediate : TransportCodec() {
         override val header: ByteArray get() = byteArrayOf(0xee.toByte(), 0xee.toByte(), 0xee.toByte(), 0xee.toByte())
         override val protocol: TransportProtocol get() = TransportProtocol.Intermediate
@@ -124,7 +119,7 @@ public sealed class TransportCodec {
         }
     }
 
-    /** Padded intermediate transport, adds 0..15 random bytes after every payload. */
+    /** padded intermediate transport, adds 0..15 random bytes after every payload */
     public class PaddedIntermediate(private val random: RandomSource) : TransportCodec() {
         override val header: ByteArray get() = byteArrayOf(0xdd.toByte(), 0xdd.toByte(), 0xdd.toByte(), 0xdd.toByte())
         override val protocol: TransportProtocol get() = TransportProtocol.PaddedIntermediate
@@ -142,13 +137,13 @@ public sealed class TransportCodec {
             if (length in 8..16 && readIntLe(data) == -1) {
                 return TransportPacket.QuickAck(readIntLe(data, 4))
             }
-            // A transport error is 4 bytes followed by at most 15 bytes of padding.
+            // a transport error is 4 bytes followed by at most 15 bytes of padding
             return classify(data, maxErrorSize = 19)
         }
     }
 
     public companion object {
-        /** Creates the codec for [protocol]. */
+        /** creates the codec for [protocol] */
         public fun of(protocol: TransportProtocol, random: RandomSource): TransportCodec = when (protocol) {
             TransportProtocol.Abridged -> Abridged()
             TransportProtocol.Intermediate -> Intermediate()

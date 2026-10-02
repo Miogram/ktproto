@@ -47,17 +47,17 @@ import java.security.interfaces.RSAPublicKey
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
-/** RSA key pair of the fake server. Generating a 2048-bit key is slow, so tests share one. */
+/** RSA key pair of the fake server */
 public class FakeServerKey private constructor(
     public val publicKey: RsaPublicKey,
     internal val modulus: BigInteger,
     internal val privateExponent: BigInteger,
 ) {
     public companion object {
-        /** A key generated once per test JVM. */
+        /** a key generated once per test JVM */
         public val shared: FakeServerKey by lazy { generate() }
 
-        /** Generates a new 2048-bit key pair. */
+        /** generates a new 2048-bit key pair */
         public fun generate(): FakeServerKey {
             val generator = KeyPairGenerator.getInstance("RSA")
             generator.initialize(2048)
@@ -70,14 +70,8 @@ public class FakeServerKey private constructor(
 }
 
 /**
- * An in-process MTProto server on a loopback TCP port, used to run the full client flow offline.
- *
- * It implements the server side of the auth key exchange (https://core.telegram.org/mtproto/auth_key)
- * with its own RSA key and the published DH prime. Behaviour switches let tests trigger rare
- * server answers.
- *
- * @param dcId DC number this server pretends to be.
- * @param test whether it is a test DC (the handshake DC id must then be `dcId + 10000`).
+ * an in-process MTProto server on a loopback TCP port, used to run the full client flow offline
+ * see https://core.telegram.org/mtproto/auth_key
  */
 public class FakeTelegramServer(
     public val dcId: Int = 2,
@@ -88,23 +82,23 @@ public class FakeTelegramServer(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val listener = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
 
-    /** Auth keys created by this server, by key id. Tests may also insert keys. */
+    /** auth keys created by this server, by key id */
     public val authKeys: MutableMap<Long, AuthKey> = ConcurrentHashMap()
 
-    /** Human readable log of what the server received and did, for assertions and debugging. */
+    /** human readable log of what the server received and did, for assertions and debugging */
     public val events: MutableList<String> = CopyOnWriteArrayList()
 
-    /** Answer the first `set_client_DH_params` with `dh_gen_retry`. */
+    /** answer the first `set_client_DH_params` with `dh_gen_retry` */
     @Volatile
     public var retryDhOnce: Boolean = false
 
-    /** The server public key, to be passed to the client as its server key. */
+    /** the server public key, to be passed to the client as its server key */
     public val publicKey: RsaPublicKey get() = key.publicKey
 
-    /** TCP port of the server. */
+    /** TCP port of the server */
     public val port: Int get() = listener.localPort
 
-    /** Address for the client configuration. */
+    /** address for the client configuration */
     public val address: DcAddress get() = DcAddress(dcId, "127.0.0.1", port, test = test)
 
     private val connections = CopyOnWriteArrayList<ServerConnection>()
@@ -122,7 +116,7 @@ public class FakeTelegramServer(
         }
     }
 
-    /** Closes every open client connection (the server keeps listening). */
+    /** closes every open client connection (the server keeps listening) */
     public fun dropConnections() {
         connections.forEach { it.transport.close() }
     }
@@ -164,7 +158,7 @@ public class FakeTelegramServer(
 
     private val handshake = HandshakeHandler()
 
-    /** Server side of the auth key exchange. */
+    /** server side of the auth key exchange */
     private inner class HandshakeHandler {
         suspend fun handle(connection: ServerConnection, message: PlainMessage) {
             val reader = TlReader(message.body)
@@ -251,7 +245,7 @@ public class FakeTelegramServer(
     }
 }
 
-/** Per-connection handshake state of the fake server. */
+/** per-connection handshake state of the fake server */
 internal class HandshakeState {
     var nonce = ByteArray(16)
     var serverNonce = ByteArray(16)

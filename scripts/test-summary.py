@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarise JUnit XML results of all modules (tests, skipped, failures) per module."""
+"""summarises junit xml results per module"""
 import glob
 import re
 import sys

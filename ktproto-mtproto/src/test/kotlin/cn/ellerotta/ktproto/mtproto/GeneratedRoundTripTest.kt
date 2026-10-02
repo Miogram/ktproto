@@ -9,8 +9,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * Serializes a minimal and a full sample of every generated constructor and function, decodes
- * it with the decoder of its boxed type and checks that nothing is lost.
+ * serializes a minimal and a full sample of every generated constructor and function, decodes it with the
+ * decoder of its boxed type and checks that nothing is lost
  */
 class GeneratedRoundTripTest {
     @Test

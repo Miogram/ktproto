@@ -39,37 +39,20 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import java.math.BigInteger
 
-/**
- * Result of a successful auth key exchange.
- *
- * @property authKey the negotiated 2048-bit key.
- * @property serverSalt the first server salt (`new_nonce[0..8] xor server_nonce[0..8]`).
- * @property timeOffsetMillis server time minus local time, from `server_time`.
- */
+/** result of a successful auth key exchange */
 public class AuthKeyResult(
     public val authKey: AuthKey,
     public val serverSalt: Long,
     public val timeOffsetMillis: Long,
 )
 
-/** Progress events of the auth key exchange, for logging. */
+/** progress events of the auth key exchange, for logging */
 public fun interface HandshakeListener {
-    /** Called with a short description of each step. */
+    /** called with a short description of each step */
     public fun onStep(step: String)
 }
 
-/**
- * Client side of the auth key exchange (https://core.telegram.org/mtproto/auth_key) over plain
- * MTProto messages.
- *
- * All checks of https://core.telegram.org/mtproto/security_guidelines are done: nonce and
- * server_nonce are compared in every answer, the server key fingerprint must be known, the
- * SHA-1 of the decrypted answer is verified, `dh_prime` and `g` are validated, `g_a` and `g_b`
- * must be in range, and the new_nonce hash of the final answer is compared in constant time.
- *
- * @param expiresIn when set, a temporary key (`p_q_inner_data_temp_dc`) valid for that many
- *   seconds is created, for Perfect Forward Secrecy.
- */
+/** client side of the auth key exchange, see https://core.telegram.org/mtproto/auth_key */
 @InternalKtprotoApi
 public class AuthKeyExchange(
     private val transport: MtProtoTransport,
@@ -81,7 +64,7 @@ public class AuthKeyExchange(
     private val expiresIn: Int? = null,
     private val listener: HandshakeListener = HandshakeListener { },
 ) {
-    /** Runs the exchange. */
+    /** runs the exchange */
     public suspend fun run(): AuthKeyResult {
         try {
             return exchange()
@@ -137,7 +120,7 @@ public class AuthKeyExchange(
         checkSame(serverNonce, dhInner.serverNonce, "server_nonce")
         val dhPrime = unsignedBigInteger(dhInner.dhPrime)
         val g = BigInteger.valueOf(dhInner.g.toLong())
-        // checkDhParams only accepts g in 2..7, so 1 < g < dh_prime - 1 holds as well.
+        // checkDhParams only accepts g in 2..7, so 1 < g < dh_prime - 1 holds as well
         DhChecks.checkDhParams(dhInner.g, dhPrime)
         val gA = unsignedBigInteger(dhInner.gA)
         DhChecks.checkPublicValue(gA, dhPrime, "g_a")

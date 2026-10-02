@@ -2,15 +2,7 @@ package cn.ellerotta.ktproto.session
 
 import cn.ellerotta.ktproto.crypto.RsaPublicKey
 
-/**
- * Address of a Telegram data center.
- *
- * @property id DC number (1..5 in production, 1..3 on the test servers).
- * @property host IP address or host name.
- * @property port TCP port.
- * @property test true for the test servers; adds 10000 to the DC id sent in the handshake.
- * @property media true for media-only DCs; makes the handshake DC id negative.
- */
+/** address of a Telegram data center */
 public data class DcAddress(
     val id: Int,
     val host: String,
@@ -18,11 +10,7 @@ public data class DcAddress(
     val test: Boolean = false,
     val media: Boolean = false,
 ) {
-    /**
-     * The `dc` value of `p_q_inner_data_dc`: "10000 has to be added to the DC ID when connecting
-     * to the test servers; it has to be made negative if the DC we're connecting to is a media
-     * (not CDN) DC" (https://core.telegram.org/mtproto/auth_key, step 4).
-     */
+    /** dc id for `p_q_inner_data_dc`: +10000 on test servers, negative for media dcs */
     public val handshakeDcId: Int
         get() {
             val base = if (test) id + 10_000 else id
@@ -31,12 +19,8 @@ public data class DcAddress(
 }
 
 /**
- * Built-in Telegram server data: the RSA keys and the initial DC addresses.
- *
- * The production key is the one whose fingerprint `0xd09d1d85de64fd85` appears in
- * https://core.telegram.org/mtproto/samples-auth_key. The test key and the addresses are not
- * published on core.telegram.org (they are shown on my.telegram.org); they are taken from tdlib
- * (`PublicRsaKeySharedMain.cpp`, `ConfigManager.cpp`) and listed in docs/NOTES.md.
+ * built-in Telegram server data: the RSA keys and the initial DC addresses
+ * see https://core.telegram.org/mtproto/samples-auth_key
  */
 public object TelegramServers {
     private const val PRODUCTION_KEY_PEM: String =
@@ -59,13 +43,13 @@ public object TelegramServers {
             "j4WcDuXc2CTHgH8gFTNhp/Y8/SpDOhvn9QIDAQAB\n" +
             "-----END RSA PUBLIC KEY-----"
 
-    /** RSA keys of the production servers. */
+    /** RSA keys of the production servers */
     public fun productionKeys(): List<RsaPublicKey> = listOf(RsaPublicKey.fromPem(PRODUCTION_KEY_PEM))
 
-    /** RSA keys of the test servers. */
+    /** RSA keys of the test servers */
     public fun testKeys(): List<RsaPublicKey> = listOf(RsaPublicKey.fromPem(TEST_KEY_PEM))
 
-    /** Production DC addresses used for the first connection (later replaced by help.getConfig). */
+    /** production DC addresses used for the first connection (later replaced by help.getConfig) */
     public fun productionDcs(): List<DcAddress> = listOf(
         DcAddress(1, "149.154.175.50"),
         DcAddress(2, "149.154.167.51"),
@@ -74,7 +58,7 @@ public object TelegramServers {
         DcAddress(5, "149.154.171.5"),
     )
 
-    /** Test DC addresses. */
+    /** test DC addresses */
     public fun testDcs(): List<DcAddress> = listOf(
         DcAddress(1, "149.154.175.10", test = true),
         DcAddress(2, "149.154.167.40", test = true),

@@ -17,11 +17,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 
-/**
- * Golden tests built from the byte dumps on https://core.telegram.org/mtproto/samples-auth_key.
- * Each message body (the part after auth_key_id, message_id and message_length) is compared
- * byte for byte with the serialization of the generated classes.
- */
+/** golden tests built from the byte dumps, see https://core.telegram.org/mtproto/samples-auth_key */
 class AuthKeySampleGoldenTest {
     private fun hex(s: String) = s.replace(" ", "").hexToByteArray()
 
@@ -31,7 +27,7 @@ class AuthKeySampleGoldenTest {
 
     @Test
     fun reqPqMulti() {
-        // Step 1, bytes 20..40 of the sent payload.
+        // step 1, bytes 20..40 of the sent payload
         assertContentEquals(hex("F18E7EBE 51A1143FC7A3666BE4BE54D6890A02DC"), ReqPqMulti(nonce).toByteArray())
     }
 
