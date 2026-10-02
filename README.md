@@ -83,6 +83,7 @@ a complete compose app using the library lives in the separate `ktproto-poc` rep
 
 ## documentation
 
+- [AGENTS.md](AGENTS.md): rules and next steps for contributors
 - [docs/PLAN.md](docs/PLAN.md), [docs/PROGRESS.md](docs/PROGRESS.md)
 - [docs/TESTING.md](docs/TESTING.md), [docs/NOTES.md](docs/NOTES.md)
 - [docs/decisions](docs/decisions), [docs/journal](docs/journal)

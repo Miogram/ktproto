@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `AGENTS.md`: hard rules, commands, module map, recipes, known traps and prioritized next steps for contributors
 - two-factor login: `checkPassword` and `passwordCheck` in `ktproto-client`, `PasswordSrp` in `ktproto-crypto`, cloud password support in `FakeCluster`
 - proof-of-concept app in the separate `ktproto-poc` repository, using the library as an included build
 - project plan and documentation skeleton
