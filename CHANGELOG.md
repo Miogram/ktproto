@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- the protocol log shows request names only; whole requests with codes and tokens need `SessionConfig.logRequestBodies`
+
 ### Changed
 
 - compact lowercase comment and documentation style, no comments in Gradle files

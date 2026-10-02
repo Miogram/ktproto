@@ -114,6 +114,6 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 
 ## M12. final review
 
-- [ ] security self review of every module
+- [x] security self review of every module
 - [ ] living documents up to date
 - [ ] git history check (identity, subject-only messages)

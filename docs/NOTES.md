@@ -60,6 +60,26 @@ see [decisions/](decisions/) for ADRs
 - the salt of a restored key is not stored; the first message gets `bad_server_salt`, which the
   session handles
 
+## security review
+
+done for every module before the first release
+
+- key exchange: nonce, server_nonce and new_nonce hashes compared in constant time, answer
+  hash and padding of `encrypted_answer` checked, dh_prime, g, g_a and g_b checked as in the
+  security guidelines
+- encrypted messages: auth_key_id, msg_key (constant time), length and 12 to 1024 bytes of
+  padding, msg_id parity, session_id, replays dropped by a window of recent msg_ids. a failed
+  check discards the message and reconnects
+- trailing bytes that do not fill a 16 byte block are dropped on purpose, the padded
+  intermediate transport appends 0 to 15 random bytes
+- no 300 s / 30 s window on incoming msg_ids: the guidelines mainly ask the server for it, and
+  replays are already blocked by session_id and the recent ids
+- the protocol log printed whole requests, so `auth.sendCode` showed the api hash,
+  `auth.signIn` the code and `auth.importAuthorization` the start of the token. it now logs
+  only request names (`InvokeWithLayer > InitConnection > SignIn`); full requests need
+  `SessionConfig(logRequestBodies = true)`
+- the session file lives in `noBackupFilesDir` and is written through a temp file
+
 ## blockers
 
 ### test number login rejected with the published sample api ids

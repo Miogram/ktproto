@@ -58,6 +58,8 @@ public data class SessionConfig(
     val maxReconnectDelayMillis: Long = 30_000,
     val fetchFutureSalts: Boolean = true,
     val maxContainerMessages: Int = 100,
+    /** log whole requests with their fields; off by default because they hold codes, hashes and tokens */
+    val logRequestBodies: Boolean = false,
 )
 
 /** receives one line per protocol event; used for the live log of the sample app */
@@ -78,7 +80,7 @@ public sealed interface SessionEvent {
     public data object AuthKeyInvalid : SessionEvent
 }
 
-/** an encrypted MTProto 2.0 sessi, see https://core.telegram.org/mtproto/description */
+/** an encrypted MTProto 2.0 session, see https://core.telegram.org/mtproto/description */
 @InternalKtprotoApi
 public class MtProtoSession(
     private val authKey: AuthKey,
@@ -174,7 +176,11 @@ public class MtProtoSession(
     /** sends [function] and suspends until its result arrives */
     public suspend fun <R> invoke(function: TlFunction<R>): R {
         val deferred = CompletableDeferred<Any?>()
-        val description = if (logger != null) function.toString().take(MAX_LOG) else ""
+        val description = when {
+            logger == null -> ""
+            config.logRequestBodies -> function.toString().take(MAX_LOG)
+            else -> requestName(function.toString())
+        }
         val pending = Pending(function.toByteArray(), description, { function.decodeResult(it) }, deferred)
         if (!events.trySend(Event.Send(pending)).isSuccess) throw SessionClosedException()
         try {
@@ -660,6 +666,24 @@ public class MtProtoSession(
         const val SALT_MARGIN_SECONDS = 60L
         const val MAX_LOG = 300
     }
+}
+
+/**
+ * the name of a request without its field values, wrappers unwrapped:
+ * `InvokeWithLayer > InitConnection > GetConfig`
+ */
+internal fun requestName(text: String): String {
+    val names = mutableListOf<String>()
+    var rest = text
+    while (true) {
+        val name = rest.takeWhile { it.isLetterOrDigit() || it == '_' }
+        names += name
+        val wrapper = name.startsWith("Invoke") || name == "InitConnection"
+        val query = rest.indexOf("query=")
+        if (!wrapper || query < 0) break
+        rest = rest.substring(query + "query=".length)
+    }
+    return names.joinToString(" > ")
 }
 
 /** remembers the last [capacity] message ids to drop replays */
