@@ -1,5 +1,7 @@
 package cn.ellerotta.ktproto.testing
 
+import cn.ellerotta.ktproto.api.functions.account.GetPassword
+import cn.ellerotta.ktproto.api.functions.auth.CheckPassword
 import cn.ellerotta.ktproto.api.functions.auth.ExportAuthorization
 import cn.ellerotta.ktproto.api.functions.auth.ImportAuthorization
 import cn.ellerotta.ktproto.api.functions.auth.LogOut
@@ -7,8 +9,12 @@ import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
 import cn.ellerotta.ktproto.api.functions.upload.GetFile
 import cn.ellerotta.ktproto.api.functions.users.GetUsers
+import cn.ellerotta.ktproto.api.types.InputCheckPasswordSRP
 import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
+import cn.ellerotta.ktproto.api.types.PasswordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow
+import cn.ellerotta.ktproto.api.types.SecurePasswordKdfAlgoUnknown
 import cn.ellerotta.ktproto.api.types.User
+import cn.ellerotta.ktproto.api.types.account.Password
 import cn.ellerotta.ktproto.api.types.auth.Authorization
 import cn.ellerotta.ktproto.api.types.auth.ExportedAuthorization
 import cn.ellerotta.ktproto.api.types.auth.LoggedOut
@@ -16,7 +22,13 @@ import cn.ellerotta.ktproto.api.types.auth.SentCode
 import cn.ellerotta.ktproto.api.types.auth.SentCodeTypeApp
 import cn.ellerotta.ktproto.api.types.storage.FilePartial
 import cn.ellerotta.ktproto.api.types.upload.File
+import cn.ellerotta.ktproto.crypto.DhChecks
+import cn.ellerotta.ktproto.crypto.PasswordSrp
+import cn.ellerotta.ktproto.crypto.constantTimeEquals
+import cn.ellerotta.ktproto.crypto.toFixedBytes
+import cn.ellerotta.ktproto.crypto.unsignedBigInteger
 import cn.ellerotta.ktproto.tl.TlWriter
+import java.math.BigInteger
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 
@@ -24,9 +36,15 @@ import kotlin.random.Random
  * several fake dcs that behave like the telegram test servers for the flows the client needs:
  * test phone numbers `99966XYYYY` live on dc X and log in with code XXXXX, other dcs answer
  * `PHONE_MIGRATE_X`; authorizations can be exported and imported; [fileBytes] is stored on
- * [fileDcId] and other dcs answer `FILE_MIGRATE_X`
+ * [fileDcId] and other dcs answer `FILE_MIGRATE_X`. with a [password] set, `auth.signIn` answers
+ * `SESSION_PASSWORD_NEEDED` and `auth.checkPassword` verifies the srp proof like the real server
  */
-public class FakeCluster(dcCount: Int = 2, public val fileDcId: Int = dcCount) : AutoCloseable {
+public class FakeCluster(
+    dcCount: Int = 2,
+    public val fileDcId: Int = dcCount,
+    public val password: String? = null,
+    public val passwordHint: String? = null,
+) : AutoCloseable {
     /** the fake dcs, index 0 is dc 1 */
     public val servers: List<FakeTelegramServer> = List(dcCount) { FakeTelegramServer(dcId = it + 1) }
 
@@ -35,6 +53,15 @@ public class FakeCluster(dcCount: Int = 2, public val fileDcId: Int = dcCount) :
 
     private val authorizedKeys = ConcurrentHashMap<Long, Long>() // auth key id -> user id
     private val exportTokens = ConcurrentHashMap<String, Long>()
+    private val waitingForPassword = ConcurrentHashMap<Long, Long>() // auth key id -> user id
+    private val srpSessions = ConcurrentHashMap<Long, BigInteger>() // srp_id -> b
+    private val prime = DhChecks.KNOWN_SAFE_PRIME.toFixedBytes(256)
+    private val salt1 = Random(1).nextBytes(40)
+    private val salt2 = Random(2).nextBytes(16)
+    private val verifier by lazy {
+        unsignedBigInteger(PasswordSrp.verifier(PasswordSrp.passwordHash(password!!.encodeToByteArray(), salt1, salt2), G, prime))
+    }
+    private val algo get() = PasswordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow(salt1, salt2, G, prime)
 
     init {
         servers.forEach { server ->
@@ -67,8 +94,52 @@ public class FakeCluster(dcCount: Int = 2, public val fileDcId: Int = dcCount) :
             if (call.phoneCodeHash != "hash-${call.phoneNumber}") return@on FakeAnswer.Error(400, "PHONE_CODE_EXPIRED")
             if (call.phoneCode != dc.toString().repeat(5)) return@on FakeAnswer.Error(400, "PHONE_CODE_INVALID")
             val userId = call.phoneNumber.takeLast(4).toLong() + 1000
+            if (password != null) {
+                waitingForPassword[authKeyId] = userId
+                return@on FakeAnswer.Error(401, "SESSION_PASSWORD_NEEDED")
+            }
             authorizedKeys[authKeyId] = userId
             FakeAnswer.Result(Authorization(user = fakeUser(userId, call.phoneNumber)))
+        }
+        rpc.on(GetPassword.CONSTRUCTOR_ID) {
+            val newAlgo = algo
+            if (password == null) {
+                return@on FakeAnswer.Result(Password(newAlgo = newAlgo, newSecureAlgo = SecurePasswordKdfAlgoUnknown, secureRandom = Random.nextBytes(32)))
+            }
+            val b = unsignedBigInteger(Random.nextBytes(256))
+            val pBig = unsignedBigInteger(prime)
+            val gB = PasswordSrp.multiplier(G, prime).multiply(verifier).add(BigInteger.valueOf(G.toLong()).modPow(b, pBig)).mod(pBig)
+            val srpId = Random.nextLong()
+            srpSessions[srpId] = b
+            FakeAnswer.Result(
+                Password(
+                    hasPassword = true,
+                    currentAlgo = newAlgo,
+                    srpB = gB.toFixedBytes(256),
+                    srpId = srpId,
+                    hint = passwordHint,
+                    newAlgo = newAlgo,
+                    newSecureAlgo = SecurePasswordKdfAlgoUnknown,
+                    secureRandom = Random.nextBytes(32),
+                ),
+            )
+        }
+        rpc.on(CheckPassword.CONSTRUCTOR_ID) { request ->
+            val check = CheckPassword.decode(request).password as? InputCheckPasswordSRP
+                ?: return@on FakeAnswer.Error(400, "PASSWORD_HASH_INVALID")
+            val b = srpSessions.remove(check.srpId) ?: return@on FakeAnswer.Error(400, "SRP_ID_INVALID")
+            val userId = waitingForPassword[authKeyId] ?: return@on FakeAnswer.Error(400, "PASSWORD_HASH_INVALID")
+            val pBig = unsignedBigInteger(prime)
+            val gB = PasswordSrp.multiplier(G, prime).multiply(verifier).add(BigInteger.valueOf(G.toLong()).modPow(b, pBig)).mod(pBig)
+            val gBBytes = gB.toFixedBytes(256)
+            val gA = unsignedBigInteger(check.A)
+            val u = PasswordSrp.scrambler(check.A, gBBytes)
+            val s = gA.multiply(verifier.modPow(u, pBig)).mod(pBig).modPow(b, pBig)
+            val expected = PasswordSrp.proof(G, prime, salt1, salt2, check.A, gBBytes, s)
+            if (!constantTimeEquals(expected, check.M1)) return@on FakeAnswer.Error(400, "PASSWORD_HASH_INVALID")
+            waitingForPassword.remove(authKeyId)
+            authorizedKeys[authKeyId] = userId
+            FakeAnswer.Result(Authorization(user = fakeUser(userId, "99966")))
         }
         rpc.on(GetUsers.CONSTRUCTOR_ID) {
             val userId = authorizedKeys[authKeyId] ?: return@on FakeAnswer.Error(401, "AUTH_KEY_UNREGISTERED")
@@ -121,5 +192,7 @@ public class FakeCluster(dcCount: Int = 2, public val fileDcId: Int = dcCount) :
     public companion object {
         /** id of the fake document */
         public const val FILE_ID: Long = 777L
+
+        private const val G = 3
     }
 }

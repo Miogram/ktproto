@@ -62,7 +62,12 @@ val client = TelegramClient(androidClientConfig(context, apiId, apiHash, testMod
 val config = client.connect()
 
 val sent = client.invoke(SendCode(phone, apiId, apiHash, CodeSettings())) as SentCode
-val auth = client.invoke(SignIn(phone, sent.phoneCodeHash, phoneCode = code))
+val auth = try {
+    client.invoke(SignIn(phone, sent.phoneCodeHash, phoneCode = code))
+} catch (e: RpcException) {
+    if (e.errorMessage != "SESSION_PASSWORD_NEEDED") throw e
+    client.checkPassword(password)                 // 2fa: srp proof, auth.checkPassword
+}
 
 client.invoke(SendMessage(peer = InputPeerSelf, message = "hello", randomId = Random.nextLong()))
 

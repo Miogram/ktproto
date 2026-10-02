@@ -16,6 +16,8 @@ client.downloadFile(location, dcId).collect { part -> sink.write(part.bytes) }
 - `SessionStorage`: `InMemorySessionStorage`, `FileSessionStorage`, `StoredSession`
 - `updates()`: `Flow<TypeUpdates>`, in its own file so the `Updates` graph is only kept when used
 - `downloadFile`, `downloadProfilePhoto`: chunked `upload.getFile` on a separate download session
+- `checkPassword`: 2fa login after `SESSION_PASSWORD_NEEDED` (`account.getPassword`, srp, `auth.checkPassword`);
+  `passwordCheck` builds the `InputCheckPasswordSRP` for other methods that need the password
 
 behaviour of `invoke`:
 

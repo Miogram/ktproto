@@ -87,6 +87,9 @@ exits with status 1 if anything failed
   pq factorization, overflow-safe mulmod, DH parameter and range checks, production key
   fingerprint, RSA_PAD round trip with a generated key and tamper detection, MTProto 2.0 key
   derivation vectors, `AuthKey` basics
+- `PasswordSrpTest`: 2fa srp against a sample computed with telethon 1.45.0 and checked with
+  the server side of the protocol (`src/test/resources/srp-sample.txt`), pbkdf2 against the
+  jdk, rejection of a bad g, prime and `srp_B`
 
 ### ktproto-transport
 
@@ -131,6 +134,8 @@ exits with status 1 if anything failed
   initConnection per session, phone migration and login, cross-dc file download with exported
   authorization, flood waits, restore from a session file, log out, rejected key replacement,
   typed rpc errors, decoded updates, stored session encoding
+- `PasswordTest`: 2fa login against `FakeCluster(password = ...)`, which verifies the srp proof
+  like the server: `SESSION_PASSWORD_NEEDED`, hint, wrong password, login, account without password
 
 ## integration tests (telegram test servers)
 

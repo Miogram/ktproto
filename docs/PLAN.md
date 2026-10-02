@@ -117,3 +117,10 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 - [x] security self review of every module
 - [x] living documents up to date
 - [x] git history check (identity, subject-only messages)
+
+## M13. two-factor login
+
+- [x] srp 6a password check (`PasswordSrp`) with a golden sample from an independent implementation
+- [x] `checkPassword` after `SESSION_PASSWORD_NEEDED`, `passwordCheck` for other methods
+- [x] password support in `FakeCluster`, server side checked like the real server
+- [x] password screen and test/prod flavors in the proof-of-concept app

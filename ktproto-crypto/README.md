@@ -12,6 +12,7 @@ and `java.math.BigInteger` (all available on Android API 31)
 | `PqFactorization` | Pollard-Brent factorization of `pq` | auth key step 3 |
 | `DhChecks` | safe prime, generator and `g_a`/`g_b` range checks | security guidelines |
 | `AuthKey`, `MtProtoKdf` | auth_key_id, aux hash, msg_key, AES key/iv, handshake keys | description, auth key |
+| `PasswordSrp` | 2fa password hash (pbkdf2-hmac-sha512), srp 6a proof, p/g/`srp_B` checks | [srp](https://core.telegram.org/api/srp) |
 | `RandomSource`, `SecureRandomSource` | injectable randomness (SecureRandom by default) | |
 
 everything except `AuthKey`, `RsaPublicKey` and `SecurityCheckException` is marked

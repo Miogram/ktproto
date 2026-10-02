@@ -132,3 +132,4 @@ source: https://core.telegram.org/api/invoking, /api/datacenter, /api/errors, /a
 | flood wait | wait and retry up to the threshold (default 10 s), otherwise `FloodWaitException` |
 | files | `upload.getFile` with 512 kb parts (offset and limit divisible by 4 kb, 1 mb divisible by limit) |
 | key loss | transport error -404 drops the key, a new key is created and the call repeated once |
+| 2fa | `SESSION_PASSWORD_NEEDED` -> `account.getPassword`, srp 6a with pbkdf2-hmac-sha512 (100000 rounds), `auth.checkPassword`; p and g checked like dh params, `srp_B` in (0, p), `A` and `srp_B - k*v` in the 2^1984 range; `SRP_ID_INVALID` retried once (/api/srp) |
