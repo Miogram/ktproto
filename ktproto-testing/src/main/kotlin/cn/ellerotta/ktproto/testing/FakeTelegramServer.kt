@@ -152,10 +152,13 @@ public class FakeTelegramServer(
     public val receivedAcks: MutableList<Long> = CopyOnWriteArrayList()
 
     internal val answerCache = ConcurrentHashMap<String, ByteArray>()
-    internal val initialSalts = ConcurrentHashMap<Long, Long>()
+    internal val salts = ConcurrentHashMap<Long, Long>()
     private val sessions = ConcurrentHashMap<Long, FakeSessionState>()
 
     internal fun sessionState(sessionId: Long): FakeSessionState = sessions.getOrPut(sessionId) { FakeSessionState() }
+
+    /** the current salt of the auth key [authKeyId], starting with the one of the key exchange */
+    internal fun saltOf(authKeyId: Long): Long = salts.getOrPut(authKeyId) { random.nextLong() }
 
     /** pushes [update] to every connection that has an encrypted session */
     public suspend fun push(update: TlObject) {
@@ -299,7 +302,7 @@ public class FakeTelegramServer(
                     }
                     if (state.retried) require(inner.retryId != 0L) { "retry_id must be set after dh_gen_retry" }
                     authKeys[authKey.id] = authKey
-                    initialSalts[authKey.id] = MtProtoKdf.initialServerSalt(state.newNonce, state.serverNonce)
+                    salts[authKey.id] = MtProtoKdf.initialServerSalt(state.newNonce, state.serverNonce)
                     events += "dh_gen_ok ${authKey.id}"
                     connection.sendPlain(DhGenOk(state.nonce, state.serverNonce, MtProtoKdf.newNonceHash(state.newNonce, 1, authKey)))
                 }

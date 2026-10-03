@@ -154,7 +154,9 @@ every change updates, in the same commit:
 - login with `99966XYYYY` test numbers answers `PHONE_CODE_INVALID` with the published sample
   api ids (journal 0017); `ClientIT.loginMessagesAndFiles` is skipped for that reason. do not
   "fix" it by changing the code logic, it is a server side limit
-- the salt of a restored key is not stored; the first `bad_server_salt` is expected
+- the salts of each key are stored with it (`StoredSession` version 2, journal 0040); a restored
+  key starts with them. a `bad_server_salt` on start means the stored salts expired, not a bug.
+  `StoredSession.decode` must keep reading every older version
 - `SESSION_PASSWORD_NEEDED` and `AUTH_KEY_PERM_EMPTY` are 401 but not logouts; only the errors in
   `TelegramClient.LOGOUT_ERRORS` from the home dc end the login (journal 0038)
 - the protocol log prints request names only; full bodies need
@@ -197,7 +199,7 @@ commit) before starting the next
 
 ### p2
 
-8. **store the server salt** with the session to skip the first `bad_server_salt` round trip
+8. **store the server salt: done** (`StoredSession.salts`, journal 0040)
 9. **schema cadence: done** (`.github/workflows/schema.yml`, journal 0035)
 10. **kotlin multiplatform** (only if asked): the protocol modules are jvm only because crypto
     uses `javax.crypto` and transport uses `java.net`. it would need expect/actual for aes, sha,

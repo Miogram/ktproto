@@ -1,6 +1,8 @@
 package cn.ellerotta.ktproto.client
 
+import cn.ellerotta.ktproto.mtproto.types.FutureSalt
 import cn.ellerotta.ktproto.session.DcAddress
+import cn.ellerotta.ktproto.session.ServerSalts
 import cn.ellerotta.ktproto.tl.TlDecodeException
 import cn.ellerotta.ktproto.tl.TlReader
 import cn.ellerotta.ktproto.tl.TlWriter
@@ -19,6 +21,7 @@ import javax.crypto.spec.GCMParameterSpec
  *
  * @property authKeys auth key bytes per dc id
  * @property authorizedDcs dcs on which the user is logged in
+ * @property salts server salts of the auth key per dc id, so a restored key skips `bad_server_salt`
  */
 public data class StoredSession(
     val homeDcId: Int,
@@ -27,6 +30,7 @@ public data class StoredSession(
     val authorizedDcs: Set<Int> = emptySet(),
     val userId: Long? = null,
     val dcs: List<DcAddress> = emptyList(),
+    val salts: Map<Int, ServerSalts> = emptyMap(),
 ) {
     /** binary form for storage */
     public fun encode(): ByteArray {
@@ -44,6 +48,15 @@ public data class StoredSession(
             writeBool(it.test)
             writeBool(it.media)
         }
+        w.writeBareVector(salts.entries.toList()) { entry ->
+            writeInt(entry.key)
+            writeLong(entry.value.current)
+            writeBareVector(entry.value.future) {
+                writeInt(it.validSince)
+                writeInt(it.validUntil)
+                writeLong(it.salt)
+            }
+        }
         return w.toByteArray()
     }
 
@@ -52,12 +65,13 @@ public data class StoredSession(
     override fun hashCode(): Int = encode().contentHashCode()
 
     public companion object {
-        private const val VERSION = 1
+        private const val VERSION = 2
 
-        /** parses [bytes] written by [encode] */
+        /** parses [bytes] written by [encode]; version 1 files load without salts */
         public fun decode(bytes: ByteArray): StoredSession {
             val r = TlReader(bytes)
-            if (r.readInt() != VERSION) throw TlDecodeException("unsupported session version")
+            val version = r.readInt()
+            if (version != 1 && version != VERSION) throw TlDecodeException("unsupported session version")
             return StoredSession(
                 homeDcId = r.readInt(),
                 testMode = r.readBool(),
@@ -65,6 +79,9 @@ public data class StoredSession(
                 authorizedDcs = r.readBareVector { readInt() }.toSet(),
                 userId = r.readLong().takeIf { it != 0L },
                 dcs = r.readBareVector { DcAddress(readInt(), readString(), readInt(), readBool(), readBool()) },
+                salts = if (version == 1) emptyMap() else r.readBareVector {
+                    readInt() to ServerSalts(readLong(), readBareVector { FutureSalt(readInt(), readInt(), readLong()) })
+                }.toMap(),
             )
         }
     }

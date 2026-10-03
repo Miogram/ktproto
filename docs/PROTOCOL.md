@@ -115,7 +115,7 @@ https://core.telegram.org/mtproto/service_messages_about_messages
 | `bad_server_salt` | salt replaced, request re-sent with a new msg_id |
 | `bad_msg_notification` | 16/17 time sync + re-send, 20 re-send, 32/33 new session, others fail |
 | `new_session_created` | salt replaced, requests older than `first_msg_id` re-sent except those inside a container from `first_msg_id` on (their ids are lower than the container's), `SessionEvent.NewSession` |
-| `future_salts` | stored, salt chosen by validity window |
+| `future_salts` | stored, salt chosen by validity window; the current and future salts are saved with the auth key (`SessionEvent.SaltsChanged`, `StoredSession.salts`) and used by a restored key |
 | `ping_delay_disconnect` / `pong` | keep-alive every 60 s with a 75 s disconnect delay |
 | `msg_detailed_info` | ack if the answer was received, `msg_resend_req` otherwise |
 | `msgs_state_req` | answered with `msgs_state_info` |

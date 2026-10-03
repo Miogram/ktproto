@@ -67,8 +67,10 @@ see [decisions/](decisions/) for ADRs
   hostile cdn costs speed, not the file. cdn keys and sessions live in memory only (a cdn may
   drop keys at any time); its `initConnection` carries the api id and app version but
   `unknown` instead of the device model and system version
-- the salt of a restored key is not stored; the first message gets `bad_server_salt`, which the
-  session handles
+- the salts of each auth key are stored with it: the current salt and the future salts with
+  their validity. a restored key starts with a future salt valid now, otherwise the stored
+  current one; a stale salt costs one `bad_server_salt`, after which the new one is stored. the
+  salts are saved when they change, never per message
 
 ## publishing
 

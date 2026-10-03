@@ -158,6 +158,9 @@ exits with status 1 if anything failed
   session, login again), an imported authorization revoked on its dc only (imported again) and
   then everywhere (logged out), rejected key replacement,
   typed rpc errors, decoded updates, stored session encoding
+- `StoredSaltTest` against `FakeCluster`, whose servers keep one salt per auth key like telegram:
+  a restored session sends its first rpc without `bad_server_salt`, a salt rotated while the app
+  was closed costs one `bad_server_salt` and is saved, version 1 session bytes still load
 - `EncryptedSessionStorageTest`: no plaintext auth key on disk, fresh iv per save, tampering,
   wrong key and a renamed file load as no session, plaintext migration, concurrent saves
 - `PasswordTest`: 2fa login against `FakeCluster(password = ...)`, which verifies the srp proof

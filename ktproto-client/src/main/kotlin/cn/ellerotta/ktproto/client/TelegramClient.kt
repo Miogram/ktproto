@@ -22,6 +22,7 @@ import cn.ellerotta.ktproto.session.MtProtoSession
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.SessionClosedException
 import cn.ellerotta.ktproto.session.SessionEvent
+import cn.ellerotta.ktproto.session.ServerSalts
 import cn.ellerotta.ktproto.session.SessionState
 import cn.ellerotta.ktproto.session.TransportErrorException
 import cn.ellerotta.ktproto.tl.TlFunction
@@ -122,7 +123,7 @@ public class TelegramClient(public val config: ClientConfig) {
 
     internal enum class Kind { Main, Download, Upload }
 
-    private inner class DcSession(val dcId: Int, val kind: Kind, val session: MtProtoSession) {
+    private inner class DcSession(val dcId: Int, val kind: Kind, val session: MtProtoSession, val authKeyId: Long) {
         @Volatile var initialized = false
         val initLock = Mutex()
 
@@ -316,10 +317,11 @@ public class TelegramClient(public val config: ClientConfig) {
             val connect: suspend () -> MtProtoTransport = dialer::dial
             val known = lock.withLock { stored.authKeys[dcId] }
             val key: AuthKey
-            val salt: Long
+            val salts: ServerSalts
             if (known != null) {
                 key = AuthKey(known)
-                salt = 0L // the server answers with bad_server_salt and the right salt
+                // without a stored salt the server answers bad_server_salt with the right one
+                salts = lock.withLock { stored.salts[dcId] } ?: ServerSalts(0L)
             } else {
                 // the permanent key is created over a regular address, like the main connection
                 val regular = dialer(dcId, media = false)
@@ -335,13 +337,17 @@ public class TelegramClient(public val config: ClientConfig) {
                     transport.close()
                 }
                 key = result.authKey
-                salt = result.serverSalt
-                lock.withLock { stored = stored.copy(authKeys = stored.authKeys + (dcId to key.toByteArray())) }
+                salts = ServerSalts(result.serverSalt)
+                lock.withLock {
+                    stored = stored.copy(authKeys = stored.authKeys + (dcId to key.toByteArray()), salts = stored.salts + (dcId to salts))
+                }
                 persist()
             }
-            val session = MtProtoSession(key, salt, messageIds, random, connect, config.session, config.logger)
+            val session = MtProtoSession(
+                key, salts.current, messageIds, random, connect, config.session, config.logger, initialFutureSalts = salts.future,
+            )
             session.start()
-            val dcSession = DcSession(dcId, kind, session)
+            val dcSession = DcSession(dcId, kind, session, key.id)
             lock.withLock { sessions[dcId to kind] = dcSession }
             watch(dcSession)
             dcSession
@@ -355,6 +361,7 @@ public class TelegramClient(public val config: ClientConfig) {
                 when (event) {
                     is SessionEvent.NewSession -> if (dcSession.dcId == homeDcId) eventFlow.tryEmit(ClientEvent.UpdatesGap)
                     SessionEvent.AuthKeyInvalid -> resetKey(dcSession.dcId)
+                    is SessionEvent.SaltsChanged -> storeSalts(dcSession, event.salts)
                 }
             }
         }
@@ -375,6 +382,17 @@ public class TelegramClient(public val config: ClientConfig) {
         }
     }
 
+    /** keeps the salts of the stored key; called when they change, not on every message */
+    private suspend fun storeSalts(dcSession: DcSession, salts: ServerSalts) {
+        val changed = lock.withLock {
+            val current = stored.authKeys[dcSession.dcId]?.let { AuthKey(it).id }
+            if (current != dcSession.authKeyId || stored.salts[dcSession.dcId] == salts) return@withLock false
+            stored = stored.copy(salts = stored.salts + (dcSession.dcId to salts))
+            true
+        }
+        if (changed) persist()
+    }
+
     private suspend fun resetKey(dcId: Int) {
         dropSessions(dcId)
         if (lock.withLock { dcId !in stored.authKeys }) return
@@ -382,6 +400,7 @@ public class TelegramClient(public val config: ClientConfig) {
         lock.withLock {
             stored = stored.copy(
                 authKeys = stored.authKeys - dcId,
+                salts = stored.salts - dcId,
                 authorizedDcs = stored.authorizedDcs - dcId,
                 userId = if (dcId == stored.homeDcId) null else stored.userId,
             )

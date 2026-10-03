@@ -33,7 +33,7 @@ import kotlinx.coroutines.sync.withLock
 
 /** switches that make the fake server produce rare protocol situations */
 public class SessionBehaviour {
-    /** change the salt right after the handshake, so the first message gets `bad_server_salt` */
+    /** change the salt of the key when the next session starts, so its first message gets `bad_server_salt` */
     @Volatile public var rotateSaltOnce: Boolean = false
 
     /** answer the first rpc with `bad_msg_notification` 16 (msg_id too low) */
@@ -67,8 +67,8 @@ internal class ServerConnection(
 ) {
     val handshake = HandshakeState()
 
-    @Volatile
-    var serverSalt: Long = 0L
+    /** the salts belong to the auth key, as on telegram, so they survive new sessions */
+    private val serverSalt: Long get() = authKey?.let { server.saltOf(it.id) } ?: 0L
 
     private var lastMessageId = 0L
     private var authKey: AuthKey? = null
@@ -149,12 +149,9 @@ internal class ServerConnection(
             sessionId = message.sessionId
             seq = 0
             val state = server.sessionState(message.sessionId)
-            if (state.salt == null) state.salt = server.initialSalts[key.id] ?: random.nextLong()
-            serverSalt = state.salt!!
-            if (server.behaviour.rotateSaltOnce && !state.rotated) {
-                state.rotated = true
-                serverSalt = random.nextLong()
-                state.salt = serverSalt
+            if (server.behaviour.rotateSaltOnce) {
+                server.behaviour.rotateSaltOnce = false
+                server.salts[key.id] = random.nextLong()
             }
             if (!state.announced) {
                 state.announced = true
@@ -313,7 +310,5 @@ internal class ServerConnection(
 
 /** per-session state that survives reconnects */
 internal class FakeSessionState {
-    var salt: Long? = null
-    var rotated = false
     var announced = false
 }

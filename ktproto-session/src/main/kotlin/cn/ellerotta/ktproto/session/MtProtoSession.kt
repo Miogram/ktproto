@@ -79,7 +79,16 @@ public sealed interface SessionEvent {
 
     /** the server does not know the auth key any more (transport error -404) */
     public data object AuthKeyInvalid : SessionEvent
+
+    /** the salts of the auth key changed; stored with the key so a restored session skips `bad_server_salt` */
+    public data class SaltsChanged(val salts: ServerSalts) : SessionEvent
 }
+
+/**
+ * the salt in use and the future salts with their validity (unix seconds) from `get_future_salts`
+ * see https://core.telegram.org/mtproto/service_messages#request-for-several-future-salts
+ */
+public data class ServerSalts(val current: Long, val future: List<FutureSalt> = emptyList())
 
 /** an encrypted MTProto 2.0 session, see https://core.telegram.org/mtproto/description */
 @InternalKtprotoApi
@@ -92,6 +101,7 @@ public class MtProtoSession(
     private val config: SessionConfig = SessionConfig(),
     private val logger: ProtocolLogger? = null,
     private val clock: Clock = Clock.System,
+    initialFutureSalts: List<FutureSalt> = emptyList(),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val events = Channel<Event>(Channel.UNLIMITED)
@@ -117,7 +127,7 @@ public class MtProtoSession(
 
     @Volatile
     private var serverSalt: Long = initialSalt
-    private var futureSalts: List<FutureSalt> = emptyList()
+    private var futureSalts: List<FutureSalt> = initialFutureSalts.sortedBy { it.validSince.toLong() and 0xFFFFFFFFL }
     private var transport: MtProtoTransport? = null
     private var connectionId = 0
     private val outbox = ArrayDeque<Pending>()
@@ -471,6 +481,11 @@ public class MtProtoSession(
     private fun storeSalts(salts: FutureSalts) {
         futureSalts = salts.salts.sortedBy { it.validSince.toLong() and 0xFFFFFFFFL }
         log("stored ${futureSalts.size} future salts")
+        saltsChanged()
+    }
+
+    private fun saltsChanged() {
+        eventFlow.tryEmit(SessionEvent.SaltsChanged(ServerSalts(serverSalt, futureSalts)))
     }
 
 
@@ -549,7 +564,10 @@ public class MtProtoSession(
             NewSessionCreated.CONSTRUCTOR_ID -> {
                 val info = NewSessionCreated.decode(reader)
                 log("<- new_session_created (first msg ${info.firstMsgId.toULong().toString(16)})")
-                serverSalt = info.serverSalt
+                if (info.serverSalt != serverSalt) {
+                    serverSalt = info.serverSalt
+                    saltsChanged()
+                }
                 // requests sent before the new session started were not processed: send them again.
                 // a container's messages have lower ids than the container, so when first_msg_id
                 // names a container its own requests were part of the new session already
@@ -634,6 +652,7 @@ public class MtProtoSession(
         log("<- bad_server_salt for ${notification.badMsgId.toULong().toString(16)}, new salt")
         serverSalt = notification.newServerSalt
         futureSalts = emptyList()
+        saltsChanged()
         takeTargets(notification.badMsgId).forEach { requeue(it, sameId = false) }
     }
 
