@@ -230,3 +230,25 @@ AuthKeyExchangeIT > keyExchangeOverEveryTransport() PASSED
 AuthKeyExchangeIT > encryptedSessionRpcs() PASSED
 ClientIT (both) SKIPPED: no api id configured on this machine
 ```
+
+## audit fixes: session, files, updates (2026-10-04)
+
+journals 0048 to 0060
+
+```
+./gradlew build
+BUILD SUCCESSFUL; tests TOTAL 233  skipped 2 (integration, from the last run)  failed 0
+
+scripts/check-all.sh --no-integration
+tree shaking: ok
+coverage TOTAL lines 92.7% (2825/3046)  branches 69.2% (1489/2151)
+tests TOTAL 233  failed 0
+
+./gradlew :integration-tests:integrationTest --rerun
+AuthKeyExchangeIT > temporaryKeyIsBound() PASSED
+AuthKeyExchangeIT > keyExchangeOnEveryTestDc() dc1, dc2, dc3 dh_gen_ok
+integration-tests: tests 7  skipped 2 (ClientIT, no api id)  failed 0
+
+cd ../ktproto-poc && ./gradlew :app:testSandboxDebugUnitTest :app:assembleSandboxDebug
+BUILD SUCCESSFUL in 50s
+```
