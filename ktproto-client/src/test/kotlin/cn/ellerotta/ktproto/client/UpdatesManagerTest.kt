@@ -16,6 +16,7 @@ import cn.ellerotta.ktproto.api.types.UpdateNewChannelMessage
 import cn.ellerotta.ktproto.api.types.UpdateNewMessage
 import cn.ellerotta.ktproto.api.types.auth.SentCode
 import cn.ellerotta.ktproto.session.SessionConfig
+import cn.ellerotta.ktproto.testing.FakeAnswer
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CoroutineScope
@@ -207,6 +208,28 @@ class UpdatesManagerTest {
         assertEquals(listOf(100L to 50), h.updates.channelDifferenceRequests)
         assertEquals(1, h.updates.stateRequests.get(), "no getState for a channel")
         withTimeout(5_000) { h.manager.state.first { it != null && 100L !in it.channels } }
+    }
+
+    @Test
+    fun aFailingChannelDoesNotHoldBackTheOthers() = test { h ->
+        for (id in listOf(100L, 200L, 300L)) h.updates.channelMessage(id, "seen $id")
+        assertEquals(listOf("seen 100", "seen 200", "seen 300"), h.texts(3))
+        // replication trouble in one channel, and a channel the account can no longer read
+        h.updates.channelErrors[100] = FakeAnswer.Error(500, "PERSISTENT_TIMESTAMP_OUTDATED")
+        h.updates.channelErrors[300] = FakeAnswer.Error(400, "FROZEN_PARTICIPANT_MISSING")
+        for (id in listOf(100L, 300L, 200L)) {
+            h.updates.channelMessage(id, "missed $id", push = false)
+            h.updates.channelTooLong(id)
+        }
+        assertEquals(listOf("missed 200"), h.texts(1))
+        // the common box does not wait for the failing channel either
+        h.updates.message(7, "common", push = false)
+        h.updates.tooLong()
+        assertEquals(listOf("common"), withTimeout(3_000) { h.texts(1) })
+        h.updates.channelErrors.remove(100)
+        assertEquals(listOf("missed 100"), withTimeout(10_000) { h.texts(1) })
+        assertEquals(1, h.updates.channelDifferenceRequests.count { it.first == 300L }, "a channel refused with 400 is no longer fetched")
+        withTimeout(5_000) { h.manager.state.first { it != null && 300L !in it.channels } }
     }
 
     @Test

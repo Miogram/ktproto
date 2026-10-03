@@ -104,6 +104,9 @@ see [decisions/](decisions/) for ADRs
   until it gave one), `closeChannel` stops
 - the update state file holds only counters and channel ids and access hashes, so it is not
   encrypted; it is saved at most once a second and on `close`
+- channel differences fail one channel at a time: each channel has its own retry time and
+  backoff and goes to the end of the queue, a client error (400, 403, 406) drops the channel
+  until its next update, and the common difference never waits for a channel
 - the result hook of `TelegramClient` passes the call with its result. the box of a
   `messages.affected*` result is picked by a `when` over the seven methods that return one for a
   channel, not over the schema, so the manager keeps referencing only what it uses

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- one channel whose difference kept failing (`PERSISTENT_TIMESTAMP_OUTDATED`, a 400 such as `FROZEN_PARTICIPANT_MISSING`, a network error) stopped every other channel and delayed the common difference with its backoff; channels now retry on their own, behind the others, and client errors stop following that channel
 - `PERSISTENT_TIMESTAMP_INVALID` from `updates.getChannelDifference` made `UpdatesManager` call `updates.getState` and the same channel difference again without a pause, with a `Resync` each time; it now forgets that channel's pts and emits `ChannelResync` for it
 - `UpdatesManager` applied the pts of `messages.affected*` results of calls on a channel (`channels.deleteMessages`, `messages.readMentions` on a channel, ...) to the common box: a fake gap there and a missed one in the channel; they now move the channel's box
 - parallel calls to a dc without the authorization each exported and imported it (8 pairs for a download with 8 parts); one transfer per dc runs at a time now

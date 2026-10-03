@@ -50,6 +50,7 @@ import cn.ellerotta.ktproto.api.types.updates.DifferenceEmpty
 import cn.ellerotta.ktproto.api.types.updates.DifferenceSlice
 import cn.ellerotta.ktproto.api.types.updates.DifferenceTooLong
 import cn.ellerotta.ktproto.api.types.updates.State
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -97,6 +98,9 @@ public class FakeUpdates internal constructor(
 
     /** every `updates.getDifference` request as `pts`, in order */
     public val differenceRequests: MutableList<Int> = CopyOnWriteArrayList()
+
+    /** errors `updates.getChannelDifference` of a channel gets while they are set, such as `500 PERSISTENT_TIMESTAMP_OUTDATED` */
+    public val channelErrors: MutableMap<Long, FakeAnswer.Error> = ConcurrentHashMap()
 
     /** how many `updates.getState` requests were answered */
     public val stateRequests: AtomicInteger = AtomicInteger()
@@ -352,6 +356,7 @@ public class FakeUpdates internal constructor(
         val channel = channels[input.channelId]?.takeIf { it.accessHash == input.accessHash }
             ?: return FakeAnswer.Error(400, "CHANNEL_INVALID")
         channelDifferenceRequests += channel.id to request.pts
+        channelErrors[channel.id]?.let { return it }
         // a pts the channel never reached
         if (request.pts > channel.pts) return FakeAnswer.Error(400, "PERSISTENT_TIMESTAMP_INVALID")
         val missing = channel.events.filter { it.pts > request.pts }

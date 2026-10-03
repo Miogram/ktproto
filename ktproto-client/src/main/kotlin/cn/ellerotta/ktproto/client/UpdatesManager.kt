@@ -197,6 +197,8 @@ public class UpdatesManager(
     private val deadlines = HashMap<Long, Long>()
     private val early = mutableListOf<Input>()
     private val channelsBehind = LinkedHashSet<Long>()
+    private val channelRetryAt = HashMap<Long, Long>()
+    private val channelBackoff = HashMap<Long, Long>()
     private val polled = HashMap<Long, Long>() // open channel -> next poll time
     private var needState = false
     private var needDifference = false
@@ -295,7 +297,8 @@ public class UpdatesManager(
         var at = lastActivity + idleTimeoutMillis
         deadlines.values.minOrNull()?.let { at = minOf(at, it) }
         if (known) polled.values.minOrNull()?.let { at = minOf(at, it) }
-        if (loggedIn && (needState || needDifference || channelsBehind.isNotEmpty())) at = minOf(at, retryAt)
+        if (loggedIn && (needState || needDifference)) at = minOf(at, retryAt)
+        if (loggedIn && !needState && !needDifference) channelsBehind.minOfOrNull { channelRetryAt[it] ?: 0L }?.let { at = minOf(at, it) }
         if (dirty) at = minOf(at, lastSave + SAVE_INTERVAL)
         return at
     }
@@ -365,6 +368,8 @@ public class UpdatesManager(
         deadlines.clear()
         early.clear()
         channelsBehind.clear()
+        channelRetryAt.clear()
+        channelBackoff.clear()
         polled.clear()
         needState = false
         needDifference = false
@@ -393,8 +398,13 @@ public class UpdatesManager(
     }
 
     private suspend fun work() {
-        if (!loggedIn || now() < retryAt) return
-        attempt {
+        if (!loggedIn) return
+        if (now() >= retryAt) commonWork()
+        if (loggedIn && !needState && !needDifference) channelWork()
+    }
+
+    private suspend fun commonWork() {
+        try {
             when {
                 needState -> {
                     applyState(client.invoke(GetState))
@@ -412,22 +422,6 @@ public class UpdatesManager(
                     save()
                 }
             }
-            while (needDifference.not() && needState.not() && channelsBehind.isNotEmpty()) {
-                val id = channelsBehind.first()
-                try {
-                    channelDifference(id)
-                } catch (e: RpcException) {
-                    if (e.errorMessage !in PERSISTENT_TIMESTAMP_BROKEN) throw e
-                    resetChannel(id)
-                }
-                channelsBehind.remove(id)
-            }
-        }
-    }
-
-    private suspend fun attempt(block: suspend () -> Unit) {
-        try {
-            block()
             backoff = MIN_BACKOFF
         } catch (e: CancellationException) {
             throw e
@@ -436,22 +430,10 @@ public class UpdatesManager(
         } catch (e: RpcException) {
             when {
                 // the client decides whether a 401 ended the login and then emits AuthorizationChanged
-                e.code == 401 && client.userId == null -> {
-                    reset()
-                    loggedIn = false
-                    storage.clear()
-                    stateFlow.value = null
-                }
-                e.errorMessage == "PERSISTENT_TIMESTAMP_INVALID" || e.errorMessage == "PERSISTENT_TIMESTAMP_EMPTY" -> {
+                e.code == 401 && client.userId == null -> loggedOut()
+                e.errorMessage in PERSISTENT_TIMESTAMP_BROKEN -> {
                     needState = true
                     eventFlow.emit(UpdateEvent.Resync)
-                }
-                e.errorMessage in CHANNEL_GONE -> {
-                    channelsBehind.firstOrNull()?.let { id ->
-                        channelsBehind.remove(id)
-                        channels.remove(id)
-                        dirty = true
-                    }
                 }
                 else -> retryLater()
             }
@@ -461,17 +443,70 @@ public class UpdatesManager(
     }
 
     /**
-     * the channel's pts is unknown to telegram (`PERSISTENT_TIMESTAMP_INVALID` from
-     * `updates.getChannelDifference`): forget it, so the next update or [rememberChannel] starts it
-     * again, and tell the app to reload that channel; the common box is not touched
+     * fetches the channels that are behind, each on its own: a failing channel waits with its own
+     * backoff at the end of the queue while the others and the common box go on
      */
-    private suspend fun resetChannel(id: Long) {
+    private suspend fun channelWork() {
+        val time = now()
+        for (id in channelsBehind.toList()) {
+            if (!loggedIn || needState || needDifference) return
+            if ((channelRetryAt[id] ?: 0L) > time) continue
+            try {
+                channelDifference(id)
+                channelsBehind.remove(id)
+                channelRetryAt.remove(id)
+                channelBackoff.remove(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: FloodWaitException) {
+                retryChannel(id, e.seconds * 1000L)
+            } catch (e: RpcException) {
+                when {
+                    e.code == 401 && client.userId == null -> return loggedOut()
+                    e.errorMessage in PERSISTENT_TIMESTAMP_BROKEN -> {
+                        forgetChannel(id)
+                        flush()
+                        eventFlow.emit(UpdateEvent.ChannelResync(id, emptyList(), emptyList(), emptyList()))
+                    }
+                    // the channel cannot be read (private, banned, ...): asking again does not help
+                    e.code in CHANNEL_REFUSED -> forgetChannel(id)
+                    // server trouble such as PERSISTENT_TIMESTAMP_OUTDATED: try again later
+                    else -> retryChannel(id, null)
+                }
+            } catch (_: Exception) {
+                retryChannel(id, null)
+            }
+        }
+    }
+
+    private suspend fun loggedOut() {
+        reset()
+        loggedIn = false
+        storage.clear()
+        stateFlow.value = null
+    }
+
+    /**
+     * stops following channel [id]: after a refusal, or when telegram does not know its pts
+     * (`PERSISTENT_TIMESTAMP_INVALID`); the next update or [rememberChannel] starts it again
+     */
+    private fun forgetChannel(id: Long) {
         channels.remove(id)
+        channelsBehind.remove(id)
+        channelRetryAt.remove(id)
+        channelBackoff.remove(id)
         pending.remove(id)
         deadlines.remove(id)
         dirty = true
-        flush()
-        eventFlow.emit(UpdateEvent.ChannelResync(id, emptyList(), emptyList(), emptyList()))
+    }
+
+    /** channel [id] tries again after [wait] or its own backoff, behind the other channels */
+    private fun retryChannel(id: Long, wait: Long?) {
+        val delay = channelBackoff[id] ?: MIN_BACKOFF
+        channelRetryAt[id] = now() + (wait ?: delay)
+        channelBackoff[id] = minOf(delay * 2, MAX_BACKOFF)
+        channelsBehind.remove(id)
+        channelsBehind.add(id)
     }
 
     private fun retryLater() {
@@ -785,7 +820,8 @@ public class UpdatesManager(
         private const val MAX_ROUNDS = 100
         private const val MAX_EARLY = 1_000
         private val PERSISTENT_TIMESTAMP_BROKEN = setOf("PERSISTENT_TIMESTAMP_INVALID", "PERSISTENT_TIMESTAMP_EMPTY")
-        private val CHANNEL_GONE = setOf("CHANNEL_PRIVATE", "CHANNEL_INVALID", "CHANNEL_PUBLIC_GROUP_NA", "USER_BANNED_IN_CHANNEL")
+        // client errors of getChannelDifference that the same call will get again: CHANNEL_PRIVATE, CHANNEL_INVALID, ...
+        private val CHANNEL_REFUSED = setOf(400, 403, 406)
     }
 }
 
