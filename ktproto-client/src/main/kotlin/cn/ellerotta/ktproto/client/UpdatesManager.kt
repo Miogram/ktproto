@@ -413,7 +413,8 @@ public class UpdatesManager(
             retryAt = now() + e.seconds * 1000L
         } catch (e: RpcException) {
             when {
-                e.code == 401 -> {
+                // the client decides whether a 401 ended the login and then emits AuthorizationChanged
+                e.code == 401 && client.userId == null -> {
                     reset()
                     loggedIn = false
                     storage.clear()

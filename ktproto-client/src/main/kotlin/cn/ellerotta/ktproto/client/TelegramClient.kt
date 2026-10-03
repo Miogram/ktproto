@@ -19,6 +19,7 @@ import cn.ellerotta.ktproto.session.MessageIdGenerator
 import cn.ellerotta.ktproto.session.MigrateException
 import cn.ellerotta.ktproto.session.MtProtoException
 import cn.ellerotta.ktproto.session.MtProtoSession
+import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.SessionClosedException
 import cn.ellerotta.ktproto.session.SessionEvent
 import cn.ellerotta.ktproto.session.SessionState
@@ -58,7 +59,7 @@ public sealed interface ClientEvent {
     /** the auth key of a dc was rejected and replaced; on the home dc this means a new login */
     public data class AuthKeyReset(val dcId: Int) : ClientEvent
 
-    /** the user logged in (`auth.authorization` received) or out */
+    /** the user logged in (`auth.authorization` received) or out, also when the session was ended elsewhere */
     public data class AuthorizationChanged(val userId: Long?) : ClientEvent
 }
 
@@ -74,7 +75,9 @@ public sealed interface ClientEvent {
  * every call goes through [invoke]: the first call of each session is wrapped in
  * `invokeWithLayer(initConnection(...))`, `*_MIGRATE_X` errors move the call (and for phone, network
  * and user migrations the home dc) to the right dc, short flood waits are waited out, and auth
- * keys are created per dc on demand
+ * keys are created per dc on demand. a logout error (`401`, e.g. `SESSION_REVOKED`) from the home
+ * dc means the session was ended elsewhere: the client forgets the user and emits
+ * [ClientEvent.AuthorizationChanged] with null before the error reaches the caller
  */
 public class TelegramClient(public val config: ClientConfig) {
     private val random = SecureRandomSource()
@@ -167,8 +170,10 @@ public class TelegramClient(public val config: ClientConfig) {
         var migrations = 0
         var floodRetries = 0
         var keyResets = 0
+        var reimports = 0
         while (true) {
             val follow = dcId == null && kind == Kind.Main
+            val user = stored.userId
             try {
                 val session = sessionFor(target, kind)
                 if (target != homeDcId && stored.userId != null && target !in stored.authorizedDcs) importAuthorization(target, session)
@@ -185,6 +190,8 @@ public class TelegramClient(public val config: ClientConfig) {
                 if (e.seconds > config.floodWaitThresholdSeconds || ++floodRetries > MAX_FLOOD_RETRIES) throw e
                 log("flood wait ${e.seconds} s")
                 delay(e.seconds * 1000L)
+            } catch (e: RpcException) {
+                if (e.code != 401 || !unauthorized(target, user, e) || ++reimports > 1) throw e
             } catch (e: TransportErrorException) {
                 if (e.code != 404 || ++keyResets > 1) throw e
                 resetKey(target)
@@ -201,6 +208,34 @@ public class TelegramClient(public val config: ClientConfig) {
         session.call(ImportAuthorization(exported.id, exported.bytes))
         lock.withLock { stored = stored.copy(authorizedDcs = stored.authorizedDcs + dcId) }
         persist()
+    }
+
+    /**
+     * a 401 for a call made as [user] on [dcId]: on the home dc a logout error ends the login, on
+     * another dc the imported authorization is dropped; true if the call should run again with a new import
+     */
+    private suspend fun unauthorized(dcId: Int, user: Long?, e: RpcException): Boolean {
+        if (user == null || e.errorMessage !in LOGOUT_ERRORS) return false
+        if (dcId == homeDcId) {
+            val ended = lock.withLock {
+                // a login since the call started is newer than this error
+                (stored.userId == user).also { if (it) stored = stored.copy(userId = null, authorizedDcs = emptySet()) }
+            }
+            if (ended) {
+                log("${e.errorMessage} on the home dc: logged out")
+                persist()
+                eventFlow.tryEmit(ClientEvent.AuthorizationChanged(null))
+            }
+            return false
+        }
+        val dropped = lock.withLock {
+            (stored.userId == user && dcId in stored.authorizedDcs).also { if (it) stored = stored.copy(authorizedDcs = stored.authorizedDcs - dcId) }
+        }
+        if (dropped) {
+            log("${e.errorMessage} on dc $dcId: importing the authorization again")
+            persist()
+        }
+        return dropped
     }
 
     private suspend fun afterCall(dcId: Int, function: TlFunction<*>, result: Any?) {
@@ -370,5 +405,11 @@ public class TelegramClient(public val config: ClientConfig) {
     private companion object {
         const val MAX_MIGRATIONS = 5
         const val MAX_FLOOD_RETRIES = 3
+
+        /** 401 errors that mean the authorization is gone, see https://core.telegram.org/api/errors#401-unauthorized */
+        val LOGOUT_ERRORS = setOf(
+            "AUTH_KEY_UNREGISTERED", "AUTH_KEY_INVALID", "SESSION_REVOKED", "SESSION_EXPIRED",
+            "USER_DEACTIVATED", "USER_DEACTIVATED_BAN",
+        )
     }
 }

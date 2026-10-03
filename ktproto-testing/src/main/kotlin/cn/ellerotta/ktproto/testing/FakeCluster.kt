@@ -44,9 +44,10 @@ import kotlin.random.Random
 /**
  * several fake dcs that behave like the telegram test servers for the flows the client needs:
  * test phone numbers `99966XYYYY` live on dc X and log in with code XXXXX, other dcs answer
- * `PHONE_MIGRATE_X`; authorizations can be exported and imported; [fileBytes] is stored on
- * [fileDcId] and other dcs answer `FILE_MIGRATE_X`. with a [password] set, `auth.signIn` answers
- * `SESSION_PASSWORD_NEEDED` and `auth.checkPassword` verifies the srp proof like the real server
+ * `PHONE_MIGRATE_X`; authorizations can be exported and imported, and revoked from elsewhere with
+ * [revokeAuthorization]; [fileBytes] is stored on [fileDcId] and other dcs answer `FILE_MIGRATE_X`.
+ * with a [password] set, `auth.signIn` answers `SESSION_PASSWORD_NEEDED` and `auth.checkPassword`
+ * verifies the srp proof like the real server
  */
 public class FakeCluster(
     dcCount: Int = 2,
@@ -57,13 +58,15 @@ public class FakeCluster(
     /** the fake dcs, index 0 is dc 1 */
     public val servers: List<FakeTelegramServer> = List(dcCount) { FakeTelegramServer(dcId = it + 1) }
 
+    private val authorizedKeys = ConcurrentHashMap<Long, Long>() // auth key id -> user id
+    private val revokedKeys = ConcurrentHashMap<Long, String>() // auth key id -> 401 error
+
     /** the update boxes of the account, see [FakeUpdates] */
-    public val updates: FakeUpdates = FakeUpdates(servers)
+    public val updates: FakeUpdates = FakeUpdates(servers) { revokedKeys[it] }
 
     /** contents of the fake document with id [FILE_ID] */
     public val fileBytes: ByteArray = Random(42).nextBytes(1_300_000)
 
-    private val authorizedKeys = ConcurrentHashMap<Long, Long>() // auth key id -> user id
     private val uploads = ConcurrentHashMap<Long, ConcurrentHashMap<Int, ByteArray>>()
     private val bigTotals = ConcurrentHashMap<Long, Int>()
 
@@ -99,7 +102,7 @@ public class FakeCluster(
             waitingForPassword[authKeyId] = userId
             return FakeAnswer.Error(401, "SESSION_PASSWORD_NEEDED")
         }
-        authorizedKeys[authKeyId] = userId
+        authorize(authKeyId, userId)
         return FakeAnswer.Result(LoginTokenSuccess(Authorization(user = fakeUser(userId, "99966"))))
     }
 
@@ -145,6 +148,26 @@ public class FakeCluster(
     /** true if the key [authKeyId] is logged in */
     public fun isAuthorized(authKeyId: Long): Boolean = authorizedKeys.containsKey(authKeyId)
 
+    /**
+     * ends the authorization of [userId] on the server, like `account.resetAuthorization` from
+     * another device or a deleted account: its keys (only those of dc [dcId] when given) answer
+     * `401 error` until they log in again
+     */
+    public fun revokeAuthorization(userId: Long, error: String = "AUTH_KEY_UNREGISTERED", dcId: Int? = null) {
+        val keys = authorizedKeys.filterValues { it == userId }.keys.filter { dcId == null || dc(dcId).authKeys.containsKey(it) }
+        keys.forEach {
+            revokedKeys[it] = error
+            authorizedKeys.remove(it)
+        }
+    }
+
+    private fun authorize(authKeyId: Long, userId: Long) {
+        revokedKeys.remove(authKeyId)
+        authorizedKeys[authKeyId] = userId
+    }
+
+    private fun FakeCall.unauthorized() = FakeAnswer.Error(401, revokedKeys[authKeyId] ?: "AUTH_KEY_UNREGISTERED")
+
     private fun fakeUser(id: Long, phone: String) =
         User(self = true, id = id, accessHash = id * 7, firstName = "Test", lastName = "User $id", phone = phone)
 
@@ -167,7 +190,7 @@ public class FakeCluster(
                 waitingForPassword[authKeyId] = userId
                 return@on FakeAnswer.Error(401, "SESSION_PASSWORD_NEEDED")
             }
-            authorizedKeys[authKeyId] = userId
+            authorize(authKeyId, userId)
             FakeAnswer.Result(Authorization(user = fakeUser(userId, call.phoneNumber)))
         }
         rpc.on(GetPassword.CONSTRUCTOR_ID) {
@@ -207,17 +230,17 @@ public class FakeCluster(
             val expected = PasswordSrp.proof(G, prime, salt1, salt2, check.A, gBBytes, s)
             if (!constantTimeEquals(expected, check.M1)) return@on FakeAnswer.Error(400, "PASSWORD_HASH_INVALID")
             waitingForPassword.remove(authKeyId)
-            authorizedKeys[authKeyId] = userId
+            authorize(authKeyId, userId)
             FakeAnswer.Result(Authorization(user = fakeUser(userId, "99966")))
         }
         rpc.on(GetUsers.CONSTRUCTOR_ID) {
-            val userId = authorizedKeys[authKeyId] ?: return@on FakeAnswer.Error(401, "AUTH_KEY_UNREGISTERED")
+            val userId = authorizedKeys[authKeyId] ?: return@on unauthorized()
             val w = TlWriter()
             w.writeVector(listOf(fakeUser(userId, "99966"))) { it.serialize(this) }
             FakeAnswer.Raw(w.toByteArray())
         }
         rpc.on(ExportAuthorization.CONSTRUCTOR_ID) {
-            val userId = authorizedKeys[authKeyId] ?: return@on FakeAnswer.Error(401, "AUTH_KEY_UNREGISTERED")
+            val userId = authorizedKeys[authKeyId] ?: return@on unauthorized()
             val token = "token-${Random.nextLong()}"
             exportTokens[token] = userId
             FakeAnswer.Result(ExportedAuthorization(id = userId, bytes = token.encodeToByteArray()))
@@ -226,7 +249,7 @@ public class FakeCluster(
             val call = ImportAuthorization.decode(request)
             val userId = exportTokens.remove(call.bytes.decodeToString())
             if (userId == null || userId != call.id) return@on FakeAnswer.Error(400, "AUTH_BYTES_INVALID")
-            authorizedKeys[authKeyId] = userId
+            authorize(authKeyId, userId)
             FakeAnswer.Result(Authorization(user = fakeUser(userId, "")))
         }
         rpc.on(LogOut.CONSTRUCTOR_ID) {
@@ -262,7 +285,7 @@ public class FakeCluster(
         }
         rpc.on(GetFile.CONSTRUCTOR_ID) { request ->
             val call = GetFile.decode(request)
-            if (!authorizedKeys.containsKey(authKeyId)) return@on FakeAnswer.Error(401, "AUTH_KEY_UNREGISTERED")
+            if (!authorizedKeys.containsKey(authKeyId)) return@on unauthorized()
             val location = call.location as? InputDocumentFileLocation ?: return@on FakeAnswer.Error(400, "LOCATION_INVALID")
             if (location.id != FILE_ID) return@on FakeAnswer.Error(400, "FILE_ID_INVALID")
             if (server.dcId != fileDcId) return@on FakeAnswer.Error(303, "FILE_MIGRATE_$fileDcId")
@@ -276,7 +299,7 @@ public class FakeCluster(
     }
 
     private fun FakeCall.savePart(fileId: Long, part: Int, total: Int?, bytes: ByteArray): FakeAnswer {
-        if (!authorizedKeys.containsKey(authKeyId)) return FakeAnswer.Error(401, "AUTH_KEY_UNREGISTERED")
+        if (!authorizedKeys.containsKey(authKeyId)) return unauthorized()
         if (part < 0 || part >= MAX_PARTS || (total != null && part >= total)) return FakeAnswer.Error(400, "FILE_PART_INVALID")
         if (bytes.size > UPLOAD_PART_MAX) return FakeAnswer.Error(400, "FILE_PART_TOO_BIG")
         if (bytes.isEmpty()) return FakeAnswer.Error(400, "FILE_PART_EMPTY")

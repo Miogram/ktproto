@@ -155,6 +155,8 @@ every change updates, in the same commit:
   api ids (journal 0017); `ClientIT.loginMessagesAndFiles` is skipped for that reason. do not
   "fix" it by changing the code logic, it is a server side limit
 - the salt of a restored key is not stored; the first `bad_server_salt` is expected
+- `SESSION_PASSWORD_NEEDED` and `AUTH_KEY_PERM_EMPTY` are 401 but not logouts; only the errors in
+  `TelegramClient.LOGOUT_ERRORS` from the home dc end the login (journal 0038)
 - the protocol log prints request names only; full bodies need
   `SessionConfig(logRequestBodies = true)` and must never be on by default (they contain the
   api hash, login codes and tokens)

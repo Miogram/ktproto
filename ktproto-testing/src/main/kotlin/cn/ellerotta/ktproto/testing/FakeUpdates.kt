@@ -48,9 +48,13 @@ import java.util.concurrent.CopyOnWriteArrayList
  * a common box with pts, qts and seq, and channels with their own pts. [message],
  * [channelMessage] and [deleteMessages] change the boxes and push the change to every connected
  * client; with `push = false` the client only learns about it through `updates.getDifference` or
- * `updates.getChannelDifference`, which is how tests make gaps
+ * `updates.getChannelDifference`, which is how tests make gaps. keys whose authorization was
+ * revoked get their `401` error; other keys are not checked, so tests can read the boxes without a login
  */
-public class FakeUpdates internal constructor(private val servers: List<FakeTelegramServer>) {
+public class FakeUpdates internal constructor(
+    private val servers: List<FakeTelegramServer>,
+    private val revoked: (authKeyId: Long) -> String? = { null },
+) {
     private class Event(val pts: Int, val count: Int, val update: TypeUpdate, val message: Message?)
 
     private class FakeChannel(val id: Long, val accessHash: Long, val title: String) {
@@ -172,12 +176,15 @@ public class FakeUpdates internal constructor(private val servers: List<FakeTele
 
     internal fun install(server: FakeTelegramServer) {
         val rpc = server.rpc
-        rpc.on(GetState.CONSTRUCTOR_ID) { FakeAnswer.Result(synchronized(lock) { state() }) }
-        rpc.on(GetDifference.CONSTRUCTOR_ID) { request -> FakeAnswer.Result(difference(GetDifference.decode(request))) }
-        rpc.on(GetChannelDifference.CONSTRUCTOR_ID) { request ->
+        fun on(constructorId: Int, handler: FakeRpcHandler.Handler) = rpc.on(constructorId) { request ->
+            revoked(authKeyId)?.let { FakeAnswer.Error(401, it) } ?: with(handler) { handle(request) }
+        }
+        on(GetState.CONSTRUCTOR_ID) { FakeAnswer.Result(synchronized(lock) { state() }) }
+        on(GetDifference.CONSTRUCTOR_ID) { request -> FakeAnswer.Result(difference(GetDifference.decode(request))) }
+        on(GetChannelDifference.CONSTRUCTOR_ID) { request ->
             channelDifference(GetChannelDifference.decode(request))
         }
-        rpc.on(SendMessage.CONSTRUCTOR_ID) { request ->
+        on(SendMessage.CONSTRUCTOR_ID) { request ->
             val call = SendMessage.decode(request)
             val sent = synchronized(lock) {
                 pts += 1
@@ -187,7 +194,7 @@ public class FakeUpdates internal constructor(private val servers: List<FakeTele
             }
             FakeAnswer.Result(sent)
         }
-        rpc.on(ReadHistory.CONSTRUCTOR_ID) { request ->
+        on(ReadHistory.CONSTRUCTOR_ID) { request ->
             val call = ReadHistory.decode(request)
             val affected = synchronized(lock) {
                 pts += 1

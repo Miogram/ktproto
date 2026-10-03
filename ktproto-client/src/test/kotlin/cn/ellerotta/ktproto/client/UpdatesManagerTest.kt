@@ -19,6 +19,7 @@ import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -239,6 +240,31 @@ class UpdatesManagerTest {
         }
         file.delete()
         Unit
+    }
+
+    @Test
+    fun sessionEndedElsewhereStopsTheManager() = runBlocking {
+        val storage = InMemoryUpdateStateStorage()
+        FakeCluster().use { cluster ->
+            withTimeout(90_000) {
+                val client = TelegramClient(config(cluster))
+                client.connect()
+                client.login()
+                val h = start(cluster, client, storage)
+                assertNotNull(storage.load())
+                val loggedOut = async(start = CoroutineStart.UNDISPATCHED) { client.events.first { it is ClientEvent.AuthorizationChanged } }
+                cluster.revokeAuthorization(client.userId!!, "SESSION_REVOKED")
+                // the manager's own getDifference gets the 401; the client ends the login, the manager follows
+                h.updates.tooLong()
+                assertEquals(ClientEvent.AuthorizationChanged(null), withTimeout(10_000) { loggedOut.await() })
+                withTimeout(5_000) { h.manager.state.first { it == null } }
+                delay(200)
+                assertNull(storage.load())
+                assertNull(client.userId)
+                h.stop()
+                client.close()
+            }
+        }
     }
 
     @Test

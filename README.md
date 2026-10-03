@@ -85,6 +85,10 @@ scope.launch { updates.events.collect { event -> println(event) } }   // Batch, 
 updates.start()
 ```
 
+when the session is ended elsewhere (another device, deleted account) the next call fails with a
+401 `RpcException` and `client.events` emits `ClientEvent.AuthorizationChanged(null)` once: show
+the login screen
+
 errors are typed: `RpcException` (with `FloodWaitException`, `MigrateException`),
 `TransportErrorException`, `AuthKeyExchangeException`, `SessionClosedException`
 

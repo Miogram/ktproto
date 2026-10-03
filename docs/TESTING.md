@@ -151,12 +151,16 @@ exits with status 1 if anything failed
 
 - `TelegramClientTest` against `FakeCluster` (two fake dcs over tcp): connect and config, one
   initConnection per session, phone migration and login, cross-dc file download with exported
-  authorization, flood waits, restore from a session file, log out, rejected key replacement,
+  authorization, flood waits, restore from a session file, log out, a session ended elsewhere
+  (`FakeCluster.revokeAuthorization`: one `AuthorizationChanged(null)`, user gone from the stored
+  session, login again), an imported authorization revoked on its dc only (imported again) and
+  then everywhere (logged out), rejected key replacement,
   typed rpc errors, decoded updates, stored session encoding
 - `EncryptedSessionStorageTest`: no plaintext auth key on disk, fresh iv per save, tampering,
   wrong key and a renamed file load as no session, plaintext migration, concurrent saves
 - `PasswordTest`: 2fa login against `FakeCluster(password = ...)`, which verifies the srp proof
-  like the server: `SESSION_PASSWORD_NEEDED`, hint, wrong password, login, account without password
+  like the server: `SESSION_PASSWORD_NEEDED` (no logout event), hint, wrong password, login,
+  account without password
 - `ThumbnailsTest`: a 40x24 two-color jpeg written by imageio at quality 0.2, stripped like the
   server does, expanded and decoded again with its size and colors; malformed input rejected
 - `QrLoginTest` against `FakeCluster`, whose `acceptLoginToken` plays the scanning phone: a
@@ -173,7 +177,8 @@ exits with status 1 if anything failed
   `messages.affectedMessages`) moving pts without a difference, channel pts with
   `updates.getChannelDifference` after a gap and `updateChannelTooLong`, slices and
   `differenceTooLong` (`Resync`), polling an open channel and stopping after `closeChannel`, the idle timeout, a restart that catches up from a state file,
-  log out clearing the state, state encoding, and a check that every update of `schema/api.tl`
+  log out clearing the state, a session ended elsewhere seen by its own `getDifference` (the
+  client logs out, the manager clears the state), state encoding, and a check that every update of `schema/api.tl`
   with `pts_count` or `qts` is put into the right box
 
 ## integration tests (telegram test servers)

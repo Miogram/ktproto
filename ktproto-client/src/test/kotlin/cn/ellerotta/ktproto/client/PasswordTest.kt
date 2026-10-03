@@ -13,8 +13,12 @@ import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.SessionConfig
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -41,6 +45,10 @@ class PasswordTest {
             withTimeout(90_000) {
                 val client = client(cluster)
                 client.connect()
+                val changes = CopyOnWriteArrayList<Long?>()
+                val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                    client.events.collect { if (it is ClientEvent.AuthorizationChanged) changes += it.userId }
+                }
                 val phone = "9996621234"
                 val sent = assertIs<SentCode>(client.invoke(SendCode(phone, 12345, "hash", CodeSettings())))
                 val needed = assertFailsWith<RpcException> { client.invoke(SignIn(phone, sent.phoneCodeHash, "22222")) }
@@ -54,6 +62,11 @@ class PasswordTest {
                 val user = assertIs<User>(assertIs<Authorization>(client.checkPassword("correct horse пароль")).user)
                 assertEquals(user.id, client.userId)
                 assertEquals(user.id, (client.invoke(GetUsers(listOf(InputUserSelf))).single() as User).id)
+                // the 401 SESSION_PASSWORD_NEEDED of the sign in is a step of the login, not a logout
+                withTimeout(5_000) { while (changes.isEmpty()) delay(20) }
+                delay(300)
+                assertEquals(listOf<Long?>(user.id), changes.toList())
+                watcher.cancel()
                 client.close()
             }
         }

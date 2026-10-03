@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- a session ended elsewhere (another device, `account.resetAuthorization`, deleted account) was never reported: a logout 401 from the home dc now clears the user and emits `AuthorizationChanged(null)` once; a 401 on a dc with an imported authorization imports it again
+- `UpdatesManager` stopped for good on any 401, also one that is not a logout; it now follows the client's decision
 - `new_session_created` re-sent requests that were inside the container the new session started with, so they ran twice
 - `unknownAuthKeyIsFatal` could miss the event it waits for (it subscribed after the call)
 - two concurrent session saves could write the same temporary file
@@ -26,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `FakeCluster.revokeAuthorization`: ends an authorization server side, its keys answer 401 (`AUTH_KEY_UNREGISTERED`, `SESSION_REVOKED`, ...) until they log in again
 - channel polling in `UpdatesManager`: `openChannel` and `closeChannel`, at the interval telegram suggests
 - weekly schema check workflow: fails when telegram publishes a new tl layer
 - `expandStrippedThumbnail`: the jpeg of a `photoStrippedSize`, for instant photo previews

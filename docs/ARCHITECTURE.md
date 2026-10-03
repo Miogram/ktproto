@@ -73,6 +73,11 @@ hook. one actor coroutine owns the state, so there are no locks; it checks every
 its box (common pts, qts, seq, or a channel pts), buffers out-of-order updates for 0.5 s and
 fills real gaps with a difference. what it emits is gap-free and duplicate-free
 
+the client alone decides whether a 401 ended the login (a logout error from the home dc while
+logged in) and then emits `AuthorizationChanged(null)`; the manager clears its state on that
+event and treats other 401s like any failed call, so a session ended elsewhere is reported once
+wherever the 401 shows up first
+
 ## tree-shaking result
 
 `samples/r8-probe` calls only `help.getNearestDc`. r8 keeps 76 of 2589 generated top-level api

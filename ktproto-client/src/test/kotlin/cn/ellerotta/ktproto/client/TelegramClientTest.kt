@@ -1,5 +1,6 @@
 package cn.ellerotta.ktproto.client
 
+import cn.ellerotta.ktproto.api.functions.auth.ExportAuthorization
 import cn.ellerotta.ktproto.api.functions.auth.LogOut
 import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
@@ -17,14 +18,17 @@ import cn.ellerotta.ktproto.testing.FakeAnswer
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -174,6 +178,73 @@ class TelegramClientTest {
         val error = assertFailsWith<RpcException> { client.invoke(SendCode("12345", 1, "x", CodeSettings())) }
         assertEquals(400, error.code)
         assertEquals("PHONE_NUMBER_INVALID", error.errorMessage)
+        client.close()
+    }
+
+    /** user ids of the [ClientEvent.AuthorizationChanged] events from now on */
+    private class AuthEvents(scope: CoroutineScope, client: TelegramClient) {
+        val seen = CopyOnWriteArrayList<Long?>()
+        private val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            client.events.collect { if (it is ClientEvent.AuthorizationChanged) seen += it.userId }
+        }
+
+        suspend fun settle(count: Int): List<Long?> {
+            withTimeout(5_000) { while (seen.size < count) delay(20) }
+            delay(300)
+            return seen.toList()
+        }
+
+        fun stop() = job.cancel()
+    }
+
+    @Test
+    fun sessionEndedElsewhereLogsOut() = test { cluster ->
+        val storage = InMemorySessionStorage()
+        val client = TelegramClient(config(cluster, storage))
+        client.connect()
+        val user = client.login("9996621234")
+        val events = AuthEvents(this, client)
+        cluster.revokeAuthorization(user.id, "SESSION_REVOKED")
+        val error = assertFailsWith<RpcException> { client.invoke(GetUsers(listOf(InputUserSelf))) }
+        assertEquals(401, error.code)
+        assertEquals("SESSION_REVOKED", error.errorMessage)
+        assertNull(client.userId)
+        val saved = assertNotNull(storage.load())
+        assertNull(saved.userId)
+        assertEquals(emptySet(), saved.authorizedDcs)
+        assertTrue(saved.authKeys.containsKey(2), "the key stays, only the login is gone")
+        // later 401s are what a logged out key gets: no second event
+        assertFailsWith<RpcException> { client.invoke(GetUsers(listOf(InputUserSelf))) }
+        assertEquals(listOf<Long?>(null), events.settle(1))
+        // the same key logs in again
+        assertEquals(user.id, client.login("9996621234").id)
+        assertEquals(listOf(null, user.id), events.settle(2))
+        events.stop()
+        client.close()
+    }
+
+    @Test
+    fun importedAuthorizationIsRenewedAfterA401() = test { cluster ->
+        val client = TelegramClient(config(cluster, defaultDc = 1))
+        client.connect()
+        val user = client.login("9996612345")
+        val events = AuthEvents(this, client)
+        val self = GetUsers(listOf(InputUserSelf))
+        assertEquals(user.id, (client.invokeOn(2, self).single() as User).id)
+        val exports = { cluster.dc(1).executions[ExportAuthorization.CONSTRUCTOR_ID] }
+        assertEquals(1, exports())
+        // only the authorization imported on dc 2 is gone: import it again, the login stays
+        cluster.revokeAuthorization(user.id, dcId = 2)
+        assertEquals(user.id, (client.invokeOn(2, self).single() as User).id)
+        assertEquals(2, exports())
+        assertEquals(user.id, client.userId)
+        // the whole authorization is gone: dc 2 fails, the export on the home dc fails, logged out
+        cluster.revokeAuthorization(user.id)
+        val error = assertFailsWith<RpcException> { client.invokeOn(2, self) }
+        assertEquals(401, error.code)
+        assertNull(client.userId)
+        assertEquals(listOf<Long?>(null), events.settle(1))
+        events.stop()
         client.close()
     }
 
