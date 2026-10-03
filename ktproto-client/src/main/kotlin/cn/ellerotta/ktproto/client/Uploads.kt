@@ -6,11 +6,9 @@ import cn.ellerotta.ktproto.api.types.InputFile
 import cn.ellerotta.ktproto.api.types.InputFileBig
 import cn.ellerotta.ktproto.api.types.TypeInputFile
 import cn.ellerotta.ktproto.crypto.SecureRandomSource
-import cn.ellerotta.ktproto.session.FloodWaitException
 import cn.ellerotta.ktproto.session.MtProtoException
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.TransportErrorException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.launch
@@ -115,15 +113,10 @@ private suspend fun TelegramClient.savePart(request: cn.ellerotta.ktproto.tl.TlF
         try {
             if (!invokeOn(homeDcId, request, TelegramClient.Kind.Upload)) throw MtProtoException("the server refused an upload part")
             return
-        } catch (e: FloodWaitException) {
-            if (e.seconds > config.floodWaitThresholdSeconds || ++attempt > retries) throw e
-            delay(e.seconds * 1000L)
         } catch (e: RpcException) {
-            if (e.code < 500 || ++attempt > retries) throw e
-            delay(RETRY_DELAY * attempt)
+            backOff(e, ++attempt, retries)
         } catch (e: TransportErrorException) {
-            if (++attempt > retries) throw e
-            delay(RETRY_DELAY * attempt)
+            backOff(e, ++attempt, retries)
         }
     }
 }
@@ -138,5 +131,3 @@ private suspend fun md5Of(source: UploadSource): String {
     }
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
-
-private const val RETRY_DELAY = 500L

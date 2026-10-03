@@ -142,7 +142,7 @@ source: https://core.telegram.org/api/invoking, /api/datacenter, /api/errors, /a
 | dc migration | `PHONE/NETWORK/USER_MIGRATE_X` change the home dc, `FILE/STATS_MIGRATE_X` repeat on dc X |
 | authorization transfer | `auth.exportAuthorization` on the home dc, `auth.importAuthorization` on the target |
 | flood wait | wait and retry up to the threshold (default 10 s), otherwise `FloodWaitException` |
-| files | `upload.getFile` with 512 kb parts (offset and limit divisible by 4 kb, 1 mb divisible by limit) |
+| files | `downloadFile`: `upload.getFile` with 512 kb parts at 512 kb offsets (offset and limit divisible by 4 kb, 1 mb divisible by limit, inside one 1 mb chunk); a start offset is rounded down and the first part cut; with a known size up to 8 parts in flight, emitted in order; `FILE_MIGRATE_X` moves every later part; 5xx, transport errors and short flood waits retried per part |
 | stripped thumbnails | `expandStrippedThumbnail`: version byte 1, height and width patched into the 623 byte jfif header (quality 20 tables, standard huffman, 4:2:0), the scan data, `ffd9` (/api/files#stripped-thumbnails) |
 | uploads | `uploadFile`: random `file_id`, 512 kb parts (a multiple of 1 kb dividing 512 kb, only the last one shorter), at most 4000 parts; `upload.saveFilePart` and `inputFile` with the md5 up to 10 mb, `upload.saveBigFilePart` with `file_total_parts` and `inputFileBig` above; parts in parallel on a separate upload session of the home dc, 5xx, transport errors and short flood waits retried per part |
 | key loss | transport error -404 drops the key, a new key is created and the call repeated once |

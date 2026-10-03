@@ -8,8 +8,19 @@ import cn.ellerotta.ktproto.api.types.upload.File
 import cn.ellerotta.ktproto.api.types.upload.FileCdnRedirect
 import cn.ellerotta.ktproto.session.MigrateException
 import cn.ellerotta.ktproto.session.MtProtoException
+import cn.ellerotta.ktproto.session.RpcException
+import cn.ellerotta.ktproto.session.TransportErrorException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 
 /**
  * one downloaded part of a file
@@ -22,38 +33,100 @@ public class FilePart(public val offset: Long, public val bytes: ByteArray, publ
     public val downloaded: Long get() = offset + bytes.size
 }
 
-/** download part size: 512 kb divides 1 mb and keeps every part inside one 1 mb chunk */
+/** download part size: 512 kb divides 1 mb, so every aligned part stays inside one 1 mb chunk */
 public const val DOWNLOAD_PART_SIZE: Int = 512 * 1024
 
 /**
  * downloads a file with `upload.getFile` in [DOWNLOAD_PART_SIZE] parts on a separate download
  * session, following `FILE_MIGRATE_X` to the dc that stores the file
  *
- * see https://core.telegram.org/api/files
+ * with a known [size] up to [parallel] parts are in flight; without it parts are fetched one by
+ * one until a short part. parts are emitted in file order either way. the download starts at
+ * [offset] (to resume or seek): requests start at the [DOWNLOAD_PART_SIZE] boundary below it and
+ * the first part is cut to begin exactly at [offset]. failed parts are retried up to [retries]
+ * times (network errors, 5xx, short flood waits)
+ *
+ * see https://core.telegram.org/api/files#downloading-files
  */
-public fun TelegramClient.downloadFile(location: TypeInputFileLocation, dcId: Int? = null, size: Long? = null): Flow<FilePart> =
-    flow {
-        var dc = dcId ?: homeDcId
-        var offset = 0L
-        while (true) {
-            val request = GetFile(location = location, offset = offset, limit = DOWNLOAD_PART_SIZE)
-            val result = try {
-                invokeOn(dc, request, TelegramClient.Kind.Download)
-            } catch (e: MigrateException) {
-                if (e.kind != "FILE") throw e
-                dc = e.dcId
-                continue
+public fun TelegramClient.downloadFile(
+    location: TypeInputFileLocation,
+    dcId: Int? = null,
+    size: Long? = null,
+    offset: Long = 0,
+    parallel: Int = 4,
+    retries: Int = 3,
+): Flow<FilePart> = flow {
+    require(offset >= 0) { "offset must not be negative" }
+    require(size == null || size >= 0) { "size must not be negative" }
+    require(parallel in 1..MAX_PARALLEL_DOWNLOADS) { "parallel must be 1..$MAX_PARALLEL_DOWNLOADS" }
+    if (size != null && offset >= size) return@flow
+    val download = Download(this@downloadFile, location, dcId ?: homeDcId, retries)
+    val first = offset - offset % DOWNLOAD_PART_SIZE
+    coroutineScope {
+        // a failed part surfaces only when its turn to be emitted comes, after every earlier part
+        val workers = CoroutineScope(coroutineContext + SupervisorJob(coroutineContext.job))
+        val slots = Semaphore(if (size == null) 1 else parallel)
+        val parts = Channel<Deferred<ByteArray>>(Channel.UNLIMITED)
+        workers.launch {
+            var next = first
+            while (size == null || next < size) {
+                slots.acquire()
+                val partOffset = next
+                parts.send(workers.async { download.part(partOffset) })
+                next += DOWNLOAD_PART_SIZE
             }
-            val bytes = when (result) {
-                is File -> result.bytes
-                is FileCdnRedirect -> throw MtProtoException("unexpected cdn redirect")
+            parts.close()
+        }
+        try {
+            var partOffset = first
+            for (pending in parts) {
+                val bytes = pending.await()
+                val skip = (offset - partOffset).coerceIn(0L, bytes.size.toLong()).toInt()
+                if (bytes.size > skip) emit(FilePart(partOffset + skip, if (skip == 0) bytes else bytes.copyOfRange(skip, bytes.size), size))
+                if (bytes.size < DOWNLOAD_PART_SIZE) break
+                slots.release()
+                partOffset += DOWNLOAD_PART_SIZE
             }
-            if (bytes.isNotEmpty()) emit(FilePart(offset, bytes, size))
-            if (bytes.size < DOWNLOAD_PART_SIZE) break
-            offset += bytes.size
+        } finally {
+            workers.coroutineContext.job.cancel()
         }
     }
+}
 
 /** downloads the current profile photo of [peer] (`photo_id` and `dc_id` come from its `UserProfilePhoto`/`ChatPhoto`) */
 public fun TelegramClient.downloadProfilePhoto(peer: TypeInputPeer, photoId: Long, dcId: Int, big: Boolean = false): Flow<FilePart> =
     downloadFile(InputPeerPhotoFileLocation(big = big, peer = peer, photoId = photoId), dcId)
+
+/** at most this many parts of one file are in flight */
+public const val MAX_PARALLEL_DOWNLOADS: Int = 8
+
+/** state shared by the parts of one download: the dc that has the file */
+private class Download(
+    private val client: TelegramClient,
+    private val location: TypeInputFileLocation,
+    @Volatile private var dc: Int,
+    private val retries: Int,
+) {
+    suspend fun part(offset: Long): ByteArray {
+        var failures = 0
+        var migrations = 0
+        while (true) {
+            try {
+                val request = GetFile(location = location, offset = offset, limit = DOWNLOAD_PART_SIZE)
+                return when (val result = client.invokeOn(dc, request, TelegramClient.Kind.Download)) {
+                    is File -> result.bytes
+                    is FileCdnRedirect -> throw MtProtoException("unexpected cdn redirect")
+                }
+            } catch (e: MigrateException) {
+                if (e.kind != "FILE" || ++migrations > MAX_FILE_MIGRATIONS) throw e
+                dc = e.dcId
+            } catch (e: RpcException) {
+                client.backOff(e, ++failures, retries)
+            } catch (e: TransportErrorException) {
+                client.backOff(e, ++failures, retries)
+            }
+        }
+    }
+}
+
+private const val MAX_FILE_MIGRATIONS = 5

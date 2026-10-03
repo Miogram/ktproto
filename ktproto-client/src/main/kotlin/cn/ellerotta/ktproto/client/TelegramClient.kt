@@ -182,7 +182,8 @@ public class TelegramClient(public val config: ClientConfig) {
                 if (kind == Kind.Main && target == homeDcId) resultListeners.forEach { it(result) }
                 return result
             } catch (e: MigrateException) {
-                if (++migrations > MAX_MIGRATIONS) throw e
+                // downloads follow FILE_MIGRATE themselves so every part goes to the file's dc
+                if (kind == Kind.Download || ++migrations > MAX_MIGRATIONS) throw e
                 log("${e.errorMessage}: moving to dc ${e.dcId}")
                 if (follow && e.kind in setOf("PHONE", "NETWORK", "USER")) setHomeDc(e.dcId)
                 target = e.dcId

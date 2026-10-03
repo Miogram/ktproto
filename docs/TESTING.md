@@ -173,6 +173,10 @@ exits with status 1 if anything failed
   and the authorization like the server: a 3 part file with its md5, a 21 part big file in 6
   parallel workers with equal parts, parts failing once with `500 INTERNAL` retried, a file read
   in place, empty, unauthorized and too big uploads
+- `DownloadTest` against `FakeCluster`, which enforces the offset and limit rules of
+  `upload.getFile` like the server: a multi-mb file of odd size in 4 parallel parts emitted in
+  order while the first part is retried, resume at an unaligned offset and without a size, the
+  file moving to another dc mid download
 - `UpdatesManagerTest` against `FakeCluster.updates`: live updates once and in order (short,
   container, a repeated push dropped by pts and seq), a pts gap filled by `updates.getDifference`,
   a seq gap and `updatesTooLong`, rpc results (`updateShortSentMessage`,

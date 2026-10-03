@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- parallel downloads: `downloadFile` takes `offset` (resume, seek), `parallel` and `retries`; parts stay in file order, `FILE_MIGRATE_X` moves every part, transient errors are retried per part; `FakeCluster` enforces the `upload.getFile` offset and limit rules
 - `androidPeerStorage`: the peer cache in `noBackupFilesDir`, encrypted with aes-256-gcm under its own keystore key
 - `PeerCache`: access hashes of the users and channels the account sees, learned from rpc results and updates, with the min rules (`input*FromMessage`, a min hash never replaces a full one), lookups by id, username and phone, saved through `PeerStorage` (`InMemoryPeerStorage`, `FilePeerStorage`, `EncryptedPeerStorage`) and cleared on log out; `messages.getDialogs`, `messages.getHistory` with access hash checks and min group members (`groupMessage`, `minUser`) in `FakeCluster.updates`
 - generated api constructors with a required `users`, `chats` or `messages` vector implement `WithUsers`, `WithChats` or `WithMessages`

@@ -51,9 +51,10 @@ import kotlin.random.Random
  */
 public class FakeCluster(
     dcCount: Int = 2,
-    public val fileDcId: Int = dcCount,
+    fileDcId: Int = dcCount,
     public val password: String? = null,
     public val passwordHint: String? = null,
+    fileSize: Int = 1_300_000,
 ) : AutoCloseable {
     /** the fake dcs, index 0 is dc 1 */
     public val servers: List<FakeTelegramServer> = List(dcCount) { FakeTelegramServer(dcId = it + 1) }
@@ -65,7 +66,16 @@ public class FakeCluster(
     public val updates: FakeUpdates = FakeUpdates(servers) { revokedKeys[it] }
 
     /** contents of the fake document with id [FILE_ID] */
-    public val fileBytes: ByteArray = Random(42).nextBytes(1_300_000)
+    public val fileBytes: ByteArray = Random(42).nextBytes(fileSize)
+
+    /** dc that stores [fileBytes]; changing it makes the old dc answer `FILE_MIGRATE_X` */
+    @Volatile public var fileDcId: Int = fileDcId
+
+    /** file offsets whose first `upload.getFile` fails with `500 INTERNAL` */
+    public val failDownloadOffsetsOnce: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+
+    /** offsets of the `upload.getFile` calls that returned data, in the order they were answered */
+    public val downloadedOffsets: MutableList<Long> = java.util.concurrent.CopyOnWriteArrayList()
 
     private val uploads = ConcurrentHashMap<Long, ConcurrentHashMap<Int, ByteArray>>()
     private val bigTotals = ConcurrentHashMap<Long, Int>()
@@ -289,12 +299,25 @@ public class FakeCluster(
             val location = call.location as? InputDocumentFileLocation ?: return@on FakeAnswer.Error(400, "LOCATION_INVALID")
             if (location.id != FILE_ID) return@on FakeAnswer.Error(400, "FILE_ID_INVALID")
             if (server.dcId != fileDcId) return@on FakeAnswer.Error(303, "FILE_MIGRATE_$fileDcId")
-            if (call.offset % 4096 != 0L || call.limit % 4096 != 0 || (1 shl 20) % call.limit != 0) {
-                return@on FakeAnswer.Error(400, "LIMIT_INVALID")
-            }
+            fileRangeError(call.offset, call.limit, call.precise)?.let { return@on FakeAnswer.Error(400, it) }
+            if (failDownloadOffsetsOnce.remove(call.offset)) return@on FakeAnswer.Error(500, "INTERNAL")
             val start = minOf(call.offset, fileBytes.size.toLong()).toInt()
             val end = minOf(start + call.limit, fileBytes.size)
+            downloadedOffsets += call.offset
             FakeAnswer.Result(File(type = FilePartial, mtime = 0, bytes = fileBytes.copyOfRange(start, end)))
+        }
+    }
+
+    /** the error the server gives for a file range that breaks the rules of `upload.getFile`, or null */
+    private fun fileRangeError(offset: Long, limit: Int, precise: Boolean): String? {
+        val unit = if (precise) 1024 else 4096
+        return when {
+            offset < 0 || offset % unit != 0L -> "OFFSET_INVALID"
+            limit <= 0 || limit % unit != 0 -> "LIMIT_INVALID"
+            precise && limit > MEGABYTE -> "LIMIT_INVALID"
+            !precise && MEGABYTE % limit != 0 -> "LIMIT_INVALID"
+            offset / MEGABYTE != (offset + limit - 1) / MEGABYTE -> "LIMIT_INVALID"
+            else -> null
         }
     }
 
@@ -330,5 +353,6 @@ public class FakeCluster(
         private const val G = 3
         private const val UPLOAD_PART_MAX = 512 * 1024
         private const val MAX_PARTS = 4000
+        private const val MEGABYTE = 1024 * 1024
     }
 }
