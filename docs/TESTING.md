@@ -151,6 +151,8 @@ exits with status 1 if anything failed
   wrong key and a renamed file load as no session, plaintext migration, concurrent saves
 - `PasswordTest`: 2fa login against `FakeCluster(password = ...)`, which verifies the srp proof
   like the server: `SESSION_PASSWORD_NEEDED`, hint, wrong password, login, account without password
+- `ThumbnailsTest`: a 40x24 two-color jpeg written by imageio at quality 0.2, stripped like the
+  server does, expanded and decoded again with its size and colors; malformed input rejected
 - `QrLoginTest` against `FakeCluster`, whose `acceptLoginToken` plays the scanning phone: a
   token accepted on the same dc, one for an account on another dc (home dc moves, the token is
   imported there), expired tokens replaced, and a cloud password checked after the scan on the
