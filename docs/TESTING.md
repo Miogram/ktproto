@@ -17,6 +17,12 @@ unit tests, lint-free compilation with warnings as errors), the aggregated cover
 its 80 % line bound, the r8 probe and tree-shaking report, the integration tests, and prints the
 coverage and test summaries. ci (`.github/workflows/ci.yml`) runs the same script
 
+## schema check
+
+`.github/workflows/schema.yml` runs every monday (and on demand): it downloads the schemas with
+`scripts/update-schema.py` and fails when `schema/` changed, so a new layer is noticed. run the
+same locally: `scripts/update-schema.py && git diff --stat -- schema/`
+
 ## published artifacts
 
 ```

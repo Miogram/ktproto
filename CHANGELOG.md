@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- weekly schema check workflow: fails when telegram publishes a new tl layer
 - `expandStrippedThumbnail`: the jpeg of a `photoStrippedSize`, for instant photo previews
 - maven publishing: every `ktproto-*` module publishes to maven local (jar or aar, sources, pom); `samples/maven-consumer` and `scripts/check-published.sh` prove a separate build can use them
 - qr code login: `qrLogin` flow with `tg://login` tokens, renewal, `auth.loginTokenMigrateTo` with a home dc move, 2fa after the scan; login tokens and a scanning phone (`acceptLoginToken`) in `FakeCluster`

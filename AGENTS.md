@@ -191,8 +191,7 @@ commit) before starting the next
 ### p2
 
 8. **store the server salt** with the session to skip the first `bad_server_salt` round trip
-9. **schema cadence**: a ci job that runs `scripts/update-schema.py` weekly and fails if the
-   schema changed, so new layers are noticed
+9. **schema cadence: done** (`.github/workflows/schema.yml`, journal 0035)
 10. **kotlin multiplatform** (only if asked): the protocol modules are jvm only because crypto
     uses `javax.crypto` and transport uses `java.net`. it would need expect/actual for aes, sha,
     random and sockets. do not start this without a decision record

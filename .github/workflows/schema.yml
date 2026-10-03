@@ -1,0 +1,26 @@
+name: schema
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: download the current schemas
+        run: scripts/update-schema.py
+      - name: fail when telegram published a new layer
+        run: |
+          if ! git diff --quiet -- schema/; then
+            git diff --stat -- schema/
+            grep -h "^// LAYER" schema/api.tl
+            echo "::error::the tl schema changed, update it (see AGENTS.md, recipe 'update the tl schema')"
+            exit 1
+          fi
