@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- cdn parts are emitted only after a constant-time sha-256 check against the master dc's hashes; unhashed, overlong or cut parts are refused and fetched from the master dc
 - android sessions are encrypted with aes-256-gcm under an android keystore key (`EncryptedSessionStorage`, `androidKeystoreKey`), plaintext files are migrated
 - the protocol log shows request names only; whole requests with codes and tokens need `SessionConfig.logRequestBodies`
 
@@ -28,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- cdn downloads: `upload.fileCdnRedirect` is followed to the cdn dc (own rsa keys from `help.getCdnConfig`, no authorization), parts are decrypted with aes-256-ctr and checked against the master dc's sha-256 hashes in constant time, `upload.reuploadCdnFile` on `cdnFileReuploadNeeded`, any cdn failure continues on the master dc; `downloadFile(cdn = false)` turns redirects off; `FakeCdn` in `ktproto-testing`
 - file reference refresh: `downloadFile(refresh = ...)` asks the app for a fresh location on `FILE_REFERENCE_*` errors, once for all parts in flight, and continues at the same offset; expirable file references in `FakeCluster`
 - media dcs and ipv6: download sessions connect to the dc's `media_only` address when `help.getConfig` announces one, ipv6 addresses are kept and tried when the ipv4 ones fail (`DcAddress.ipv6`); `FakeTelegramServer` has a media address and announces `dcOptions`
 - parallel downloads: `downloadFile` takes `offset` (resume, seek), `parallel` and `retries`; parts stay in file order, `FILE_MIGRATE_X` moves every part, transient errors are retried per part; `FakeCluster` enforces the `upload.getFile` offset and limit rules

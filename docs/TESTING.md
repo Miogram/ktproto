@@ -179,7 +179,10 @@ exits with status 1 if anything failed
   file moving to another dc mid download; the media address used by downloads only, an
   unreachable media or ipv4 address falling back to the regular or ipv6 one, the address order,
   an expired file reference refreshed once for all parts, `FILE_REFERENCE_*` errors without a
-  working refresh
+  working refresh; against the fake cdn dc of `FakeCluster.enableCdn()` (its own rsa key,
+  aes-256-ctr parts, master dc hashes and reuploads): a redirected download with and without a
+  size, cdn turned off, a reupload, a tampered part rejected and fetched from the master dc, an
+  expired file token
 - `UpdatesManagerTest` against `FakeCluster.updates`: live updates once and in order (short,
   container, a repeated push dropped by pts and seq), a pts gap filled by `updates.getDifference`,
   a seq gap and `updatesTooLong`, rpc results (`updateShortSentMessage`,

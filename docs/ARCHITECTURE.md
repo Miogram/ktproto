@@ -99,6 +99,22 @@ lookup builds `input*FromMessage` from the message the peer was seen in, or retu
 entries belong to one account: they are dropped when the user logs out or another user logs in,
 and saved at most once a second and on `close`
 
+## downloads
+
+```
+downloadFile --parts in order--> FilePart flow
+   | up to 8 parts in flight (async in a supervisor scope, a semaphore, awaited in order)
+   +--> Download: shared dc (FILE_MIGRATE), location (refresh), cdn state
+          +--> invokeOn(dc, upload.getFile, Kind.Download) --> download session (media address first)
+          +--> CdnDownload --> CdnConnections (client extension) --> cdn session (own keys, no user)
+                  hashes, reuploads --> invokeOn(master dc, ...)
+```
+
+every session dials its dc through a `Dialer` over the candidate addresses (ipv4 before ipv6,
+the media address first for downloads). the cdn code lives in `Cdn.kt` and is reached only from
+`downloadFile`: `TelegramClient` keeps a map of `AutoCloseable` extensions that it closes, so
+an app that never downloads does not keep the cdn classes
+
 ## tree-shaking result
 
 `samples/r8-probe` calls only `help.getNearestDc`. r8 keeps 76 of 2592 generated top-level api

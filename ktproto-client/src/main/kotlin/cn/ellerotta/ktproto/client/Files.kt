@@ -10,6 +10,7 @@ import cn.ellerotta.ktproto.session.MigrateException
 import cn.ellerotta.ktproto.session.MtProtoException
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.TransportErrorException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.SupervisorJob
@@ -52,8 +53,13 @@ public const val DOWNLOAD_PART_SIZE: Int = 512 * 1024
  * `file_reference` (the app fetches the message, photo or document again); the parts continue
  * from where they were. without [refresh] the error fails the download
  *
- * see https://core.telegram.org/api/files#downloading-files and
- * https://core.telegram.org/api/file-references
+ * with [cdn] the request allows `upload.fileCdnRedirect`: popular files then come from a cdn dc,
+ * encrypted, and every part is checked against the sha-256 hashes of the master dc before it is
+ * emitted. any cdn failure (unreachable, expired token, bad hash) moves the rest of the download
+ * back to the master dc
+ *
+ * see https://core.telegram.org/api/files#downloading-files,
+ * https://core.telegram.org/api/file-references and https://core.telegram.org/cdn
  */
 public fun TelegramClient.downloadFile(
     location: TypeInputFileLocation,
@@ -63,12 +69,13 @@ public fun TelegramClient.downloadFile(
     parallel: Int = 4,
     retries: Int = 3,
     refresh: (suspend () -> TypeInputFileLocation)? = null,
+    cdn: Boolean = true,
 ): Flow<FilePart> = flow {
     require(offset >= 0) { "offset must not be negative" }
     require(size == null || size >= 0) { "size must not be negative" }
     require(parallel in 1..MAX_PARALLEL_DOWNLOADS) { "parallel must be 1..$MAX_PARALLEL_DOWNLOADS" }
     if (size != null && offset >= size) return@flow
-    val download = Download(this@downloadFile, location, dcId ?: homeDcId, retries, refresh)
+    val download = Download(this@downloadFile, location, dcId ?: homeDcId, size, retries, refresh, cdn)
     val first = offset - offset % DOWNLOAD_PART_SIZE
     coroutineScope {
         // a failed part surfaces only when its turn to be emitted comes, after every earlier part
@@ -108,30 +115,42 @@ public fun TelegramClient.downloadProfilePhoto(peer: TypeInputPeer, photoId: Lon
 /** at most this many parts of one file are in flight */
 public const val MAX_PARALLEL_DOWNLOADS: Int = 8
 
-/** state shared by the parts of one download: the dc that has the file and the current location */
+/** state shared by the parts of one download: the dc that has the file, the current location, the cdn */
 private class Download(
     private val client: TelegramClient,
     location: TypeInputFileLocation,
     @Volatile private var dc: Int,
+    private val size: Long?,
     private val retries: Int,
     private val refresh: (suspend () -> TypeInputFileLocation)?,
+    cdn: Boolean,
 ) {
     private class Reference(val location: TypeInputFileLocation, val generation: Int)
 
     @Volatile private var reference = Reference(location, 0)
     private val refreshLock = Mutex()
 
+    @Volatile private var cdnAllowed = cdn
+    @Volatile private var cdnDownload: CdnDownload? = null
+
     suspend fun part(offset: Long): ByteArray {
         var failures = 0
         var migrations = 0
         var refreshes = 0
         while (true) {
+            cdnDownload?.let { redirected -> fromCdn(redirected, offset)?.let { return it } }
             val used = reference
+            val target = dc
             try {
-                val request = GetFile(location = used.location, offset = offset, limit = DOWNLOAD_PART_SIZE)
-                return when (val result = client.invokeOn(dc, request, TelegramClient.Kind.Download)) {
-                    is File -> result.bytes
-                    is FileCdnRedirect -> throw MtProtoException("unexpected cdn redirect")
+                val request = GetFile(cdnSupported = cdnAllowed, location = used.location, offset = offset, limit = DOWNLOAD_PART_SIZE)
+                when (val result = client.invokeOn(target, request, TelegramClient.Kind.Download)) {
+                    is File -> return result.bytes
+                    is FileCdnRedirect -> {
+                        if (!request.cdnSupported) throw MtProtoException("cdn redirect without cdn_supported")
+                        val redirected = CdnDownload(client, result, target)
+                        if (cdnAllowed) cdnDownload = redirected
+                        fromCdn(redirected, offset)?.let { return it }
+                    }
                 }
             } catch (e: MigrateException) {
                 if (e.kind != "FILE" || ++migrations > MAX_FILE_MIGRATIONS) throw e
@@ -154,6 +173,18 @@ private class Download(
         refreshLock.withLock {
             if (reference.generation == used.generation) reference = Reference(refresh(), used.generation + 1)
         }
+    }
+
+    /** the part from the cdn, or null after a cdn failure, which sends this and every later part to the master dc */
+    private suspend fun fromCdn(redirected: CdnDownload, offset: Long): ByteArray? = try {
+        redirected.part(offset, DOWNLOAD_PART_SIZE, size)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        client.config.logger?.log("cdn download failed (${e.message}), continuing on dc $dc")
+        cdnAllowed = false
+        cdnDownload = null
+        null
     }
 }
 

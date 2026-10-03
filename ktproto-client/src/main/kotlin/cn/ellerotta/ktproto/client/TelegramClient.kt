@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** connection state of a [TelegramClient] */
@@ -115,6 +116,9 @@ public class TelegramClient(public val config: ClientConfig) {
 
     /** called with every result of the home dc, used by [UpdatesManager] for results that move pts */
     internal val resultListeners = CopyOnWriteArrayList<(Any?) -> Unit>()
+
+    /** optional features with their own connections (cdn dcs), created on first use and closed with the client */
+    internal val extensions = ConcurrentHashMap<Any, AutoCloseable>()
 
     internal enum class Kind { Main, Download, Upload }
 
@@ -407,6 +411,8 @@ public class TelegramClient(public val config: ClientConfig) {
         stateFlow.value = ClientState.Closed
         val all = lock.withLock { sessions.values.toList().also { sessions.clear() } }
         all.forEach { it.session.close() }
+        extensions.values.forEach { it.close() }
+        extensions.clear()
         scope.cancel()
     }
 

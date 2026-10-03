@@ -54,6 +54,22 @@ public class FakeServerKey private constructor(
     internal val modulus: BigInteger,
     internal val privateExponent: BigInteger,
 ) {
+    /** the public key as a pkcs#1 `-----BEGIN RSA PUBLIC KEY-----` block, as `help.getCdnConfig` sends it */
+    public fun pem(): String {
+        val der = der(0x30, der(0x02, publicKey.modulus.toByteArray()) + der(0x02, publicKey.exponent.toByteArray()))
+        val base64 = java.util.Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(der)
+        return "-----BEGIN RSA PUBLIC KEY-----\n$base64\n-----END RSA PUBLIC KEY-----"
+    }
+
+    private fun der(tag: Int, content: ByteArray): ByteArray {
+        val length = when {
+            content.size < 0x80 -> byteArrayOf(content.size.toByte())
+            content.size < 0x100 -> byteArrayOf(0x81.toByte(), content.size.toByte())
+            else -> byteArrayOf(0x82.toByte(), (content.size shr 8).toByte(), content.size.toByte())
+        }
+        return byteArrayOf(tag.toByte()) + length + content
+    }
+
     public companion object {
         /** a key generated once per test JVM */
         public val shared: FakeServerKey by lazy { generate() }

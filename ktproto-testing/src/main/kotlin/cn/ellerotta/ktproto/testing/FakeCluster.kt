@@ -9,10 +9,15 @@ import cn.ellerotta.ktproto.api.functions.auth.ImportAuthorization
 import cn.ellerotta.ktproto.api.functions.auth.LogOut
 import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
+import cn.ellerotta.ktproto.api.functions.help.GetCdnConfig
+import cn.ellerotta.ktproto.api.functions.upload.GetCdnFileHashes
 import cn.ellerotta.ktproto.api.functions.upload.GetFile
+import cn.ellerotta.ktproto.api.functions.upload.ReuploadCdnFile
 import cn.ellerotta.ktproto.api.functions.upload.SaveBigFilePart
 import cn.ellerotta.ktproto.api.functions.upload.SaveFilePart
 import cn.ellerotta.ktproto.api.functions.users.GetUsers
+import cn.ellerotta.ktproto.api.types.CdnConfig
+import cn.ellerotta.ktproto.api.types.CdnPublicKey
 import cn.ellerotta.ktproto.api.types.InputCheckPasswordSRP
 import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
 import cn.ellerotta.ktproto.api.types.PasswordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow
@@ -317,24 +322,41 @@ public class FakeCluster(
             }
             fileRangeError(call.offset, call.limit, call.precise)?.let { return@on FakeAnswer.Error(400, it) }
             if (failDownloadOffsetsOnce.remove(call.offset)) return@on FakeAnswer.Error(500, "INTERNAL")
+            val cdn = cdn
+            if (call.cdnSupported && cdn != null) return@on FakeAnswer.Result(cdn.redirect())
             val start = minOf(call.offset, fileBytes.size.toLong()).toInt()
             val end = minOf(start + call.limit, fileBytes.size)
             downloadedOffsets += call.offset
             FakeAnswer.Result(File(type = FilePartial, mtime = 0, bytes = fileBytes.copyOfRange(start, end)))
         }
+        rpc.on(GetCdnConfig.CONSTRUCTOR_ID) {
+            val keys = cdn?.let { listOf(CdnPublicKey(FakeCdn.DC_ID, it.serverKey.pem())) }.orEmpty()
+            FakeAnswer.Result(CdnConfig(keys))
+        }
+        rpc.on(ReuploadCdnFile.CONSTRUCTOR_ID) { request ->
+            val call = ReuploadCdnFile.decode(request)
+            if (!authorizedKeys.containsKey(authKeyId)) return@on FakeAnswer.Error(401, "AUTH_KEY_UNREGISTERED")
+            cdn?.reupload(call.fileToken, call.requestToken) ?: FakeAnswer.Error(400, "FILE_TOKEN_INVALID")
+        }
+        rpc.on(GetCdnFileHashes.CONSTRUCTOR_ID) { request ->
+            val call = GetCdnFileHashes.decode(request)
+            if (!authorizedKeys.containsKey(authKeyId)) return@on FakeAnswer.Error(401, "AUTH_KEY_UNREGISTERED")
+            cdn?.hashesFrom(call.fileToken, call.offset) ?: FakeAnswer.Error(400, "FILE_TOKEN_INVALID")
+        }
     }
 
-    /** the error the server gives for a file range that breaks the rules of `upload.getFile`, or null */
-    private fun fileRangeError(offset: Long, limit: Int, precise: Boolean): String? {
-        val unit = if (precise) 1024 else 4096
-        return when {
-            offset < 0 || offset % unit != 0L -> "OFFSET_INVALID"
-            limit <= 0 || limit % unit != 0 -> "LIMIT_INVALID"
-            precise && limit > MEGABYTE -> "LIMIT_INVALID"
-            !precise && MEGABYTE % limit != 0 -> "LIMIT_INVALID"
-            offset / MEGABYTE != (offset + limit - 1) / MEGABYTE -> "LIMIT_INVALID"
-            else -> null
-        }
+    /** the cdn dc, after [enableCdn] */
+    @Volatile public var cdn: FakeCdn? = null
+        private set
+
+    /**
+     * starts the cdn dc and announces it; from now on `upload.getFile` with `cdn_supported`
+     * answers `upload.fileCdnRedirect` to it
+     */
+    @Synchronized
+    public fun enableCdn(): FakeCdn = cdn ?: FakeCdn(fileBytes).also { created ->
+        servers.forEach { it.otherDcs += created.server }
+        cdn = created
     }
 
     private fun FakeCall.savePart(fileId: Long, part: Int, total: Int?, bytes: ByteArray): FakeAnswer {
@@ -360,6 +382,7 @@ public class FakeCluster(
 
     override fun close() {
         servers.forEach { it.close() }
+        cdn?.close()
     }
 
     public companion object {
@@ -369,6 +392,20 @@ public class FakeCluster(
         private const val G = 3
         private const val UPLOAD_PART_MAX = 512 * 1024
         private const val MAX_PARTS = 4000
-        private const val MEGABYTE = 1024 * 1024
     }
 }
+
+/** the error the server gives for a file range that breaks the rules of `upload.getFile` and `upload.getCdnFile`, or null */
+internal fun fileRangeError(offset: Long, limit: Int, precise: Boolean): String? {
+    val unit = if (precise) 1024 else 4096
+    return when {
+        offset < 0 || offset % unit != 0L -> "OFFSET_INVALID"
+        limit <= 0 || limit % unit != 0 -> "LIMIT_INVALID"
+        precise && limit > MEGABYTE -> "LIMIT_INVALID"
+        !precise && MEGABYTE % limit != 0 -> "LIMIT_INVALID"
+        offset / MEGABYTE != (offset + limit - 1) / MEGABYTE -> "LIMIT_INVALID"
+        else -> null
+    }
+}
+
+private const val MEGABYTE = 1024 * 1024

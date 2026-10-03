@@ -61,6 +61,12 @@ see [decisions/](decisions/) for ADRs
   like the main connection; the media address uses the same key
 - ipv6 addresses are kept but only tried after every ipv4 address of the dc failed to connect;
   there is no switch to prefer them. an address that worked is tried first on reconnects
+- downloads send `cdn_supported` by default (`downloadFile(cdn = false)` turns it off). any cdn
+  failure (unreachable, handshake, `FILE_TOKEN_INVALID`, `REQUEST_TOKEN_INVALID`, a bad hash)
+  moves the rest of that download to the master dc without `cdn_supported`, so a broken or
+  hostile cdn costs speed, not the file. cdn keys and sessions live in memory only (a cdn may
+  drop keys at any time); its `initConnection` carries the api id and app version but
+  `unknown` instead of the device model and system version
 - the salt of a restored key is not stored; the first message gets `bad_server_salt`, which the
   session handles
 
@@ -133,6 +139,14 @@ done for every module before the first release
   (strongbox when available). a stolen file without the device is useless, root on the device
   can still use the key through the keystore. `setUnlockedDeviceRequired` is not set: it would
   stop background reconnects while the screen is locked
+- cdn downloads: a cdn dc is untrusted. its key must be one of `help.getCdnConfig` for that
+  dc (the main keys are not offered), it gets no authorization and its pushes are ignored.
+  every decrypted byte is checked against a sha-256 hash from the master dc
+  (`upload.fileCdnRedirect`, `upload.getCdnFileHashes`, `upload.reuploadCdnFile`) with
+  `constantTimeEquals` before the part is emitted; bytes without a hash are refused. a part
+  longer than requested is refused, and a short part must end the file (at `size`, or with no
+  hash beyond it), so a cdn cannot cut a file at a hash boundary. a failed check discards the
+  part and downloads it from the master dc (`CdnDownload.verify`, journal 0045)
 - the peer cache holds access hashes (useless without the account's auth key), usernames and
   phone numbers of contacts. the phone numbers are personal data, so `androidPeerStorage`
   encrypts the file like the session (aes-256-gcm, own keystore key `ktproto-peers-<name>`,

@@ -1,7 +1,9 @@
 package cn.ellerotta.ktproto.client
 
+import cn.ellerotta.ktproto.api.functions.auth.ImportAuthorization
 import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
+import cn.ellerotta.ktproto.api.functions.upload.GetCdnFileHashes
 import cn.ellerotta.ktproto.api.functions.upload.GetFile
 import cn.ellerotta.ktproto.api.types.CodeSettings
 import cn.ellerotta.ktproto.api.types.DcOption
@@ -9,6 +11,7 @@ import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
 import cn.ellerotta.ktproto.api.types.auth.SentCode
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.SessionConfig
+import cn.ellerotta.ktproto.testing.FakeCdn
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CoroutineScope
@@ -192,6 +195,63 @@ class DownloadTest {
 
     private fun closedPort(): Int = java.net.ServerSocket(0).use { it.localPort }
 
+    @Test
+    fun redirectedFilesComeFromTheCdnAndAreChecked() = test { cluster, client ->
+        val cdn = cluster.enableCdn()
+        val size = cluster.fileBytes.size.toLong()
+        val parts = client.downloadFile(location, dcId = 2, size = size).toList()
+        assertContentEquals(cluster.fileBytes, parts.joined())
+        // every byte came from the cdn; the master dc gave the redirect and the hashes beyond its first 1 mb
+        assertEquals(8, cdn.servedOffsets.size)
+        assertTrue(cluster.downloadedOffsets.isEmpty())
+        assertTrue((cluster.dc(2).executions[GetCdnFileHashes.CONSTRUCTOR_ID] ?: 0) > 0)
+        // the cdn got its own key and no authorization
+        assertEquals(null, cdn.server.executions[ImportAuthorization.CONSTRUCTOR_ID])
+        // without a size the short last part is checked to be the end with the master's hashes
+        assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2).toList().joined())
+        // a caller can turn redirects off
+        cdn.servedOffsets.clear()
+        assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size, cdn = false).toList().joined())
+        assertTrue(cdn.servedOffsets.isEmpty())
+    }
+
+    @Test
+    fun missingCdnPartsAreReuploadedByTheMasterDc() = test { cluster, client ->
+        val cdn = cluster.enableCdn()
+        cdn.missingRanges += 5L * FakeCdn.HASH_RANGE
+        val parts = client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).toList()
+        assertContentEquals(cluster.fileBytes, parts.joined())
+        assertEquals(1, cdn.reuploads.get())
+        assertTrue(cluster.downloadedOffsets.isEmpty())
+    }
+
+    @Test
+    fun tamperedCdnPartsAreRejected() = test { cluster, client ->
+        val cdn = cluster.enableCdn()
+        val tampered = 2L * DOWNLOAD_PART_SIZE
+        cdn.tamperedOffsets += tampered
+        val parts = client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).toList()
+        // the tampered bytes were never emitted: the part and the rest came from the master dc
+        assertContentEquals(cluster.fileBytes, parts.joined())
+        assertTrue(tampered in cdn.servedOffsets)
+        assertTrue(tampered in cluster.downloadedOffsets)
+    }
+
+    @Test
+    fun anExpiredCdnTokenMovesTheDownloadToTheMasterDc() = test { cluster, client ->
+        val cdn = cluster.enableCdn()
+        var expired = false
+        val parts = client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong())
+            .onEach {
+                if (!expired) {
+                    expired = true
+                    cdn.expireFileToken()
+                }
+            }
+            .toList()
+        assertContentEquals(cluster.fileBytes, parts.joined())
+        assertTrue(cluster.downloadedOffsets.isNotEmpty())
+    }
 
     @Test
     fun theServerRejectsRangesThatBreakTheRules() = test { _, client ->

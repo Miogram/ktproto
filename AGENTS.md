@@ -185,9 +185,10 @@ commit) before starting the next
 ### p1
 
 4. **qr login: done** (`qrLogin`, journal 0032)
-5. **media dcs and cdn**: media-only addresses from `help.getConfig` are stored but unused;
-   downloads use the regular address. use media dcs for downloads, then cdn (`upload.getCdnFile`,
-   hash checks with `upload.getCdnFileHashes`, `cdn_redirect`)
+5. **media dcs and cdn: done** (journals 0042-0045: parallel parts, media addresses, ipv6
+   fallback, file reference refresh, cdn redirects with hash checks). left: the cdn path is only
+   tested against `FakeCluster`; check it on the test dcs with a dc 2 account (see
+   https://core.telegram.org/cdn#testing-cdn-redirects) once the real login test runs
 6. **publish: done for maven local** (journal 0033, `scripts/check-published.sh`). the project is
    closed source: no license and no maven central
 7. **branch coverage**: lines are about 93 %, branches about 72 %. raise branch coverage in
