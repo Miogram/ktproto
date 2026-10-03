@@ -520,8 +520,11 @@ public class MtProtoSession(
                 val info = NewSessionCreated.decode(reader)
                 log("<- new_session_created (first msg ${info.firstMsgId.toULong().toString(16)})")
                 serverSalt = info.serverSalt
-                // requests sent before the new session started were not processed: send them again
-                sent.values.filter { it.messageId < info.firstMsgId }.sortedBy { it.messageId }.forEach {
+                // requests sent before the new session started were not processed: send them again.
+                // a container's messages have lower ids than the container, so when first_msg_id
+                // names a container its own requests were part of the new session already
+                val inFirst = containers.filterKeys { it >= info.firstMsgId }.values.flatten().toSet()
+                sent.values.filter { it.messageId < info.firstMsgId && it.messageId !in inFirst }.sortedBy { it.messageId }.forEach {
                     sent.remove(it.messageId)
                     requeue(it, sameId = false)
                 }

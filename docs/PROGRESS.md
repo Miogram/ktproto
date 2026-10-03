@@ -195,3 +195,16 @@ ktproto-transport (jar, sources, pom, module)
 ./gradlew -p samples/maven-consumer run
 consumer ok: dc 2, user 2234
 ```
+
+## full check after M14 to M17 (2026-10-03)
+
+```
+scripts/check-all.sh --no-integration
+tree shaking: ok
+coverage TOTAL lines 90.5% (1978/2186)  branches 68.9% (933/1354)
+tests TOTAL 163  skipped 1 (server-blocked login)  failed 0
+```
+
+the first run failed in `ktproto-session`: `concurrentCallsAreBatchedAndAnswered` saw 33
+executions for 30 calls, `unknownAuthKeyIsFatal` timed out now and then. both fixed (journal
+0037); six `--rerun`s of `:ktproto-session:test` passed afterwards

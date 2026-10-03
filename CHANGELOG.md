@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `new_session_created` re-sent requests that were inside the container the new session started with, so they ran twice
+- `unknownAuthKeyIsFatal` could miss the event it waits for (it subscribed after the call)
 - two concurrent session saves could write the same temporary file
 - `TelegramClient.state` could still be `Connecting` right after `connect()` returned
 - the tl generator sources in `build-logic` were ignored by the `build/` rule and missing from the repository

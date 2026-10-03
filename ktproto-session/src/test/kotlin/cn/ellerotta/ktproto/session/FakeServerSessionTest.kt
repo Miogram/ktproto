@@ -13,7 +13,13 @@ import cn.ellerotta.ktproto.transport.MtProtoTransport
 import cn.ellerotta.ktproto.transport.TcpConnection
 import cn.ellerotta.ktproto.transport.TransportOptions
 import cn.ellerotta.ktproto.transport.TransportProtocol
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -21,11 +27,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlin.test.Test
-import kotlin.test.assertContentEquals
-import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
-import kotlin.test.assertTrue
 
 /** the encrypted session against the in-process server over real tcp */
 class FakeServerSessionTest {
@@ -183,7 +184,8 @@ class FakeServerSessionTest {
         val session = openSession(server)
         session.invoke(GetNearestDc)
         server.authKeys.clear()
-        val event = async { session.sessionEvents.first() }
+        // subscribe before the call: the event flow has no replay
+        val event = async(start = CoroutineStart.UNDISPATCHED) { session.sessionEvents.first() }
         val error = assertFailsWith<TransportErrorException> { session.invoke(GetNearestDc) }
         assertEquals(404, error.code)
         assertEquals(SessionEvent.AuthKeyInvalid, withTimeout(5_000) { event.await() })
