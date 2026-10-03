@@ -129,11 +129,13 @@ exits with status 1 if anything failed
   wrong direction, wrong key, msg_id parity
 - `FakeServerSessionTest`: the session against the fake server over tcp: every transport,
   30 concurrent calls batched in containers and acknowledged, `bad_server_salt`, bad msg 16 and
-  32, gzip results, containerized answers with acks, rpc errors, a lost answer re-sent after a
+  32, bad msg 17 from a clock 2 minutes fast (one new session, no loop; none at all after a key
+  exchange that took the server time), gzip results, containerized answers with acks, rpc errors, a lost answer re-sent after a
   reconnect without executing twice, `reconnectNow` ending a 60 s backoff at once and replacing a
   connection that stopped answering (the request completes on the new one), pushed updates,
   pings and future salts, close, unknown key
-- `MessageIdsTest`: msg_id rules, clock going backwards, fraction encoding, time sync, seq_no
+- `MessageIdsTest`: msg_id rules, clock going backwards, fraction encoding, time sync, ids of a
+  new session after the offset moved back, seq_no
   rules, plain message codec (golden bytes of step 1), RPC error classification, handshake DC
   ids, built-in key fingerprints
 - `TemporaryKeysTest`: pfs against the fake server: calls run on a bound temporary key and
@@ -149,6 +151,8 @@ exits with status 1 if anything failed
 
 - `FakeServerHandshakeTest`: full handshake over loopback TCP for every transport, plain and
   obfuscated; `dh_gen_retry`; `-444` on a wrong DC id
+- the fake server answers bad msg 17 to an encrypted message whose msg_id is more than 30 s
+  ahead of its clock and 16 to one more than 300 s behind, like telegram
 - `FakeServerBindingTest`: `auth.bindTempAuthKey` with hand-made messages: a bound key acts for
   its permanent key, `AUTH_KEY_PERM_EMPTY` before binding, `TEMP_AUTH_KEY_ALREADY_BOUND`,
   `ENCRYPTED_MESSAGE_INVALID` for a wrong msg_id, nonce, session, temporary key, `expires_at`,

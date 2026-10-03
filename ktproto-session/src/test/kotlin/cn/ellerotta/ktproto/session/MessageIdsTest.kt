@@ -54,6 +54,16 @@ class MessageIdsTest {
     }
 
     @Test
+    fun newSessionFollowsAnOffsetThatMovedBack() {
+        val generator = MessageIdGenerator { 1_000_000_000_000L }
+        val fast = generator.next()
+        generator.syncWithServerTime(1_000_000_000L - 60)
+        assertEquals(fast + 4, generator.next(), "within a session ids keep increasing")
+        generator.newSession()
+        assertEquals(1_000_000_000L - 60, generator.next() ushr 32)
+    }
+
+    @Test
     fun seqNoRules() {
         val seq = SeqNoGenerator()
         assertEquals(1, seq.next(contentRelated = true))

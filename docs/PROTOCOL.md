@@ -89,8 +89,10 @@ positive id
 
 source: https://core.telegram.org/mtproto/description
 
-- msg_id: `(unixtime << 32) | (fraction * 2^32)`, lowest two bits cleared, strictly increasing,
-  corrected by the server time offset (`MessageIdGenerator`)
+- msg_id: `(unixtime << 32) | (fraction * 2^32)`, lowest two bits cleared, strictly increasing
+  within a session, corrected by the server time offset (`MessageIdGenerator`); every new session
+  starts the ids over from the corrected time, so plain key exchange messages sent before the
+  offset was known do not push the ids of the session ahead
 - seq_no: content-related messages `2n + 1` (then `n++`), others `2n` (`SeqNoGenerator`)
 
 ## encrypted messages
@@ -133,7 +135,7 @@ https://core.telegram.org/mtproto/service_messages_about_messages
 | `rpc_result` | matched by `req_msg_id`; `gzip_packed` unpacked; `rpc_error` -> typed exception |
 | `msgs_ack` | sent for every content-related message; received ones mark requests delivered |
 | `bad_server_salt` | salt replaced, request re-sent with a new msg_id |
-| `bad_msg_notification` | 16/17 time sync + re-send, 20 re-send, 32/33 new session, others fail |
+| `bad_msg_notification` | 16 time sync + re-send; 17 time sync + new session (session_id, seq_no and msg_ids start over: the correct ids are lower than those already used) with everything unanswered re-sent; 20 re-send; 32/33 new session with everything unanswered re-sent; others fail |
 | `new_session_created` | salt replaced, requests older than `first_msg_id` re-sent except those inside a container from `first_msg_id` on (their ids are lower than the container's), `SessionEvent.NewSession` |
 | `future_salts` | stored, salt chosen by validity window; the current and future salts are saved with the auth key (`SessionEvent.SaltsChanged`, `StoredSession.salts`) and used by a restored key |
 | `ping_delay_disconnect` / `pong` | keep-alive every 60 s with a 75 s disconnect delay |

@@ -51,6 +51,15 @@ public class MessageIdGenerator(private val clock: Clock = Clock.System) {
         val serverMillis = (serverMessageId ushr 32) * 1000 + ((serverMessageId and 0xFFFFFFFFL) * 1000 ushr 32)
         timeOffsetMillis = serverMillis - clock.nowMillis()
     }
+
+    /**
+     * forgets the ids handed out so far, so ids follow the current offset even when it moved back;
+     * ids only increase within one session, so only for a new session
+     */
+    @Synchronized
+    public fun newSession() {
+        last = 0L
+    }
 }
 
 /**

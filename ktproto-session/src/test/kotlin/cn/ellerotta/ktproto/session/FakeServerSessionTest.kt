@@ -41,13 +41,14 @@ class FakeServerSessionTest {
         config: SessionConfig = SessionConfig(fetchFutureSalts = false),
         options: TransportOptions = TransportOptions(),
         log: MutableList<String>? = null,
+        ids: MessageIdGenerator = MessageIdGenerator(),
+        handshakeIds: MessageIdGenerator = ids,
         wrap: (suspend () -> MtProtoTransport) -> (suspend () -> MtProtoTransport) = { it },
     ): MtProtoSession {
-        val ids = MessageIdGenerator()
         val connect = suspend { MtProtoTransport.connect("127.0.0.1", server.port, options, TcpConnection.factory(), random) }
         val handshake = connect()
         val key = try {
-            AuthKeyExchange(handshake, listOf(server.publicKey), server.address.handshakeDcId, random, ids).run()
+            AuthKeyExchange(handshake, listOf(server.publicKey), server.address.handshakeDcId, random, handshakeIds).run()
         } finally {
             handshake.close()
         }
@@ -105,6 +106,28 @@ class FakeServerSessionTest {
         val session = openSession(server)
         assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
         assertEquals(2, server.events.count { it == "new_session_created" })
+        session.close()
+    }
+
+    @Test
+    fun fastClockAfterTheKeyExchangeDoesNotLoopOnMsgIdTooHigh() = test { server ->
+        // the key exchange takes the server time, but its first plain message used the fast clock
+        val ids = MessageIdGenerator { System.currentTimeMillis() + 120_000 }
+        val session = openSession(server, ids = ids)
+        assertEquals(server.dcId, withTimeout(5_000) { session.invoke(GetNearestDc) }.thisDc)
+        assertTrue(server.events.none { it == "bad_msg_notification 17" }, server.events.toString())
+        session.close()
+    }
+
+    @Test
+    fun msgIdTooHighStartsANewSession() = test { server ->
+        // a restored key: no time sync before the first message, the clock runs 2 minutes fast
+        val ids = MessageIdGenerator { System.currentTimeMillis() + 120_000 }
+        val session = openSession(server, ids = ids, handshakeIds = MessageIdGenerator())
+        assertEquals(server.dcId, withTimeout(5_000) { session.invoke(GetNearestDc) }.thisDc)
+        assertEquals(1, server.events.count { it == "bad_msg_notification 17" })
+        assertEquals(2, server.events.count { it == "new_session_created" })
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
         session.close()
     }
 

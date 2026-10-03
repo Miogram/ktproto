@@ -136,6 +136,11 @@ public class MtProtoSession(
     private var sessionId: Long = random.nextLong()
     private val seqNo = SeqNoGenerator()
 
+    init {
+        // ids of the key exchange may come from a clock the server time has corrected since
+        messageIds.newSession()
+    }
+
     @Volatile
     private var serverSalt: Long = initialSalt
     private var futureSalts: List<FutureSalt> = initialFutureSalts.sortedBy { it.validSince.toLong() and 0xFFFFFFFFL }
@@ -432,6 +437,7 @@ public class MtProtoSession(
         fetchedSalts = false
         sessionId = random.nextLong()
         seqNo.reset()
+        messageIds.newSession()
         received.clear()
         containers.clear()
         pendingAcks.clear()
@@ -906,24 +912,37 @@ public class MtProtoSession(
         log("<- bad_msg_notification $code for ${notification.badMsgId.toULong().toString(16)}")
         val targets = takeTargets(notification.badMsgId)
         when (code) {
-            16, 17 -> {
-                // msg_id too low / too high: take the time from the server message id and re-send
+            16 -> {
+                // msg_id too low: take the time from the server message id and re-send
                 messageIds.syncWithServerMessageId(notificationId)
                 targets.forEach { requeue(it, sameId = false) }
             }
-            20 -> targets.forEach { requeue(it, sameId = false) }
-            32, 33 -> {
-                // seq_no out of sync: start a fresh session and re-send everything
-                sessionId = random.nextLong()
-                seqNo.reset()
-                received.clear()
-                val all = (targets + sent.values).distinct().sortedBy { it.messageId }
-                sent.clear()
-                all.forEach { requeue(it, sameId = false) }
-                log("started new session ${sessionId.toULong().toString(16)}")
+            17 -> {
+                // msg_id too high: correct ids are lower than those already used, and ids only
+                // increase within a session, so they go out in a new one
+                messageIds.syncWithServerMessageId(notificationId)
+                startNewSession(targets)
             }
+            20 -> targets.forEach { requeue(it, sameId = false) }
+            // seq_no out of sync: start a fresh session and re-send everything
+            32, 33 -> startNewSession(targets)
             else -> targets.forEach { finish(it, BadMessageException(code), null) }
         }
+    }
+
+    /** a new session_id, seq_no and msg_ids from 0; everything unanswered is sent again with new ids */
+    private fun startNewSession(targets: List<Pending>) {
+        sessionId = random.nextLong()
+        seqNo.reset()
+        messageIds.newSession()
+        received.clear()
+        containers.clear()
+        pendingAcks.clear()
+        val all = (targets + sent.values + resendSameId).distinct().sortedBy { it.messageId }
+        sent.clear()
+        resendSameId.clear()
+        all.forEach { requeue(it, sameId = false) }
+        log("started new session ${sessionId.toULong().toString(16)}")
     }
 
     private fun onDetailedInfo(answerMessageId: Long) {

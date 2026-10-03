@@ -172,6 +172,10 @@ internal class ServerConnection(
             sendEncrypted(outgoing(notification.toByteArray(), contentRelated = false, response = true))
             return
         }
+        // https://core.telegram.org/mtproto/service_messages_about_messages: msg_ids far from the server time are refused
+        val skew = (message.messageId ushr 32) - System.currentTimeMillis() / 1000
+        if (skew > MAX_FUTURE_SECONDS) return badMessage(message.messageId, message.seqNo, 17)
+        if (skew < -MAX_PAST_SECONDS) return badMessage(message.messageId, message.seqNo, 16)
         handleMessage(message.messageId, message.seqNo, message.body)
     }
 
@@ -354,6 +358,8 @@ internal class ServerConnection(
         const val MSG_CONTAINER = 0x73f1f8dc
         const val RPC_RESULT = 0xf35c6d01.toInt()
         const val EXPIRES_AT_TOLERANCE = 5L
+        const val MAX_FUTURE_SECONDS = 30L
+        const val MAX_PAST_SECONDS = 300L
         val UNBOUND_METHODS = setOf(BindTempAuthKey.CONSTRUCTOR_ID, GetConfig.CONSTRUCTOR_ID, GetNearestDc.CONSTRUCTOR_ID)
     }
 }
