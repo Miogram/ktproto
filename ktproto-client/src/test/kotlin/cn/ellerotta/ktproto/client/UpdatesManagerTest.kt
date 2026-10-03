@@ -91,7 +91,7 @@ class UpdatesManagerTest {
     }
 
     private suspend fun CoroutineScope.start(cluster: FakeCluster, client: TelegramClient, storage: UpdateStateStorage, idleTimeoutMillis: Long = 15 * 60_000L): Harness {
-        val manager = UpdatesManager(client, storage, gapTimeoutMillis = 300, idleTimeoutMillis = idleTimeoutMillis)
+        val manager = UpdatesManager(client, storage, gapTimeoutMillis = 300, idleTimeoutMillis = idleTimeoutMillis, channelPollMillis = 500)
         val received = Channel<UpdateEvent>(Channel.UNLIMITED)
         val collector = launch(start = CoroutineStart.UNDISPATCHED) { manager.events.collect { received.send(it) } }
         manager.start()
@@ -171,6 +171,21 @@ class UpdatesManagerTest {
         assertEquals(emptyList(), h.updates.differenceRequests)
         val state = withTimeout(5_000) { h.manager.state.first { it?.channels?.get(100L)?.pts == h.updates.channelPts(100) } }
         assertEquals(100L * 11, state!!.channels.getValue(100L).accessHash)
+    }
+
+    @Test
+    fun openChannelsArePolled() = test { h ->
+        h.updates.channelMessage(200, "seen")
+        assertEquals(listOf("seen"), h.texts(1))
+        // posts telegram does not push reach an open channel by polling
+        h.updates.channelMessage(200, "quiet 1", push = false)
+        h.updates.channelMessage(200, "quiet 2", push = false)
+        h.manager.openChannel(200)
+        assertEquals(listOf("quiet 1", "quiet 2"), h.texts(2))
+        h.manager.closeChannel(200)
+        delay(300)
+        h.updates.channelMessage(200, "unseen", push = false)
+        h.quiet(1_500)
     }
 
     @Test

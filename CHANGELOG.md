@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- channel polling in `UpdatesManager`: `openChannel` and `closeChannel`, at the interval telegram suggests
 - weekly schema check workflow: fails when telegram publishes a new tl layer
 - `expandStrippedThumbnail`: the jpeg of a `photoStrippedSize`, for instant photo previews
 - maven publishing: every `ktproto-*` module publishes to maven local (jar or aar, sources, pom); `samples/maven-consumer` and `scripts/check-published.sh` prove a separate build can use them

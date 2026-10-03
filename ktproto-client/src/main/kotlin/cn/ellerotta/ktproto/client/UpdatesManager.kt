@@ -135,6 +135,7 @@ public class UpdatesManager(
     private val gapTimeoutMillis: Long = 500,
     private val idleTimeoutMillis: Long = 15 * 60_000L,
     private val channelDifferenceLimit: Int = 100,
+    private val channelPollMillis: Long = 30_000,
 ) {
     private sealed interface Input {
         class Push(val updates: TypeUpdates) : Input
@@ -142,6 +143,7 @@ public class UpdatesManager(
         data object Gap : Input
         class Login(val userId: Long?) : Input
         class Remember(val channelId: Long, val accessHash: Long?, val pts: Int?) : Input
+        class Poll(val channelId: Long, val open: Boolean) : Input
     }
 
     private class Entry(val update: TypeUpdate?, val box: Long, val pts: Int, val count: Int, val users: List<TypeUser>, val chats: List<TypeChat>)
@@ -178,6 +180,7 @@ public class UpdatesManager(
     private val deadlines = HashMap<Long, Long>()
     private val early = mutableListOf<Input>()
     private val channelsBehind = LinkedHashSet<Long>()
+    private val polled = HashMap<Long, Long>() // open channel -> next poll time
     private var needState = false
     private var needDifference = false
     private var retryAt = 0L
@@ -211,6 +214,20 @@ public class UpdatesManager(
     /** adds a channel known from elsewhere, e.g. `dialog.pts` and the access hash from `messages.getDialogs` */
     public fun rememberChannel(channelId: Long, accessHash: Long?, pts: Int?) {
         inbox.trySend(Input.Remember(channelId, accessHash, pts))
+    }
+
+    /**
+     * polls channel [channelId] with `updates.getChannelDifference` while it is open, at the
+     * interval telegram suggests (`timeout`, [channelPollMillis] until it said one): big channels do
+     * not push every post. call [closeChannel] when the chat is left
+     */
+    public fun openChannel(channelId: Long) {
+        inbox.trySend(Input.Poll(channelId, open = true))
+    }
+
+    /** stops polling channel [channelId] */
+    public fun closeChannel(channelId: Long) {
+        inbox.trySend(Input.Poll(channelId, open = false))
     }
 
     /** stops following updates and saves the state */
@@ -260,6 +277,7 @@ public class UpdatesManager(
     private fun nextWakeUp(): Long {
         var at = lastActivity + idleTimeoutMillis
         deadlines.values.minOrNull()?.let { at = minOf(at, it) }
+        if (known) polled.values.minOrNull()?.let { at = minOf(at, it) }
         if (loggedIn && (needState || needDifference || channelsBehind.isNotEmpty())) at = minOf(at, retryAt)
         if (dirty) at = minOf(at, lastSave + SAVE_INTERVAL)
         return at
@@ -270,6 +288,12 @@ public class UpdatesManager(
         if (time - lastActivity >= idleTimeoutMillis) {
             if (loggedIn && known) needDifference = true
             lastActivity = time
+        }
+        if (known) {
+            polled.filterValues { it <= time }.keys.forEach { id ->
+                polled[id] = time + channelPollMillis
+                behind(id)
+            }
         }
         val due = deadlines.filterValues { it <= time }.keys
         for (box in due) {
@@ -297,6 +321,7 @@ public class UpdatesManager(
                 if (loggedIn) needState = true else storage.clear()
                 stateFlow.value = null
             }
+            is Input.Poll -> if (input.open) polled[input.channelId] = now() else polled.remove(input.channelId)
             is Input.Remember -> {
                 input.accessHash?.let { accessHashes[input.channelId] = it }
                 val current = channels[input.channelId]
@@ -323,6 +348,7 @@ public class UpdatesManager(
         deadlines.clear()
         early.clear()
         channelsBehind.clear()
+        polled.clear()
         needState = false
         needDifference = false
         dirty = false
@@ -489,6 +515,7 @@ public class UpdatesManager(
             val answer = client.invoke(
                 GetChannelDifference(channel = InputChannel(id, hash), filter = ChannelMessagesFilterEmpty, pts = channelPts, limit = channelDifferenceLimit),
             )
+            answerTimeout(id, answer)
             val final = when (answer) {
                 is ChannelDifferenceEmpty -> {
                     channelPts = answer.pts
@@ -514,6 +541,16 @@ public class UpdatesManager(
             flush()
             if (final) return
         }
+    }
+
+    /** the poll interval telegram asks for in a channel difference */
+    private fun answerTimeout(id: Long, answer: cn.ellerotta.ktproto.api.types.updates.TypeChannelDifference) {
+        val seconds = when (answer) {
+            is ChannelDifferenceEmpty -> answer.timeout
+            is ChannelDifference -> answer.timeout
+            is ChannelDifferenceTooLong -> answer.timeout
+        } ?: return
+        if (id in polled) polled[id] = now() + seconds * 1000L
     }
 
     private fun behind(channelId: Long) {

@@ -172,7 +172,7 @@ exits with status 1 if anything failed
   a seq gap and `updatesTooLong`, rpc results (`updateShortSentMessage`,
   `messages.affectedMessages`) moving pts without a difference, channel pts with
   `updates.getChannelDifference` after a gap and `updateChannelTooLong`, slices and
-  `differenceTooLong` (`Resync`), the idle timeout, a restart that catches up from a state file,
+  `differenceTooLong` (`Resync`), polling an open channel and stopping after `closeChannel`, the idle timeout, a restart that catches up from a state file,
   log out clearing the state, state encoding, and a check that every update of `schema/api.tl`
   with `pts_count` or `qts` is put into the right box
 

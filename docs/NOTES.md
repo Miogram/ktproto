@@ -79,8 +79,9 @@ see [decisions/](decisions/) for ADRs
 - a channel's pts starts with the first update seen for it, its access hash comes from the
   `chats` of updates; apps can add channels from their dialogs with `rememberChannel`. a gap in a
   channel without an access hash cannot be filled and is dropped
-- the `timeout` of `updates.channelDifference` (polling big channels that do not push) is not
-  used yet
+- big channels do not push every post: `openChannel` polls a channel with
+  `updates.getChannelDifference` while the app shows it, at the `timeout` telegram returns (30 s
+  until it gave one), `closeChannel` stops
 - the update state file holds only counters and channel ids and access hashes, so it is not
   encrypted; it is saved at most once a second and on `close`
 - the list of updates with pts or qts is written by hand; `UpdatesManagerTest` compares it with

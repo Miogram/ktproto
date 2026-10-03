@@ -169,8 +169,8 @@ commit) before starting the next
 
 ### p0
 
-1. **update gap recovery: done** (`UpdatesManager`, journal 0030, used by the app). left:
-   channels that do not push need polling with the `timeout` of `updates.channelDifference`
+1. **update gap recovery: done** (`UpdatesManager`, journal 0030, used by the app; channel
+   polling in journal 0036)
 2. **file uploads: done** (`uploadFile`, journal 0031). left: `FILE_PART_X_MISSING` when the
    file is used is up to the caller (upload again)
 3. **unblock the real login test.** run `ClientIT.loginMessagesAndFiles` with a personal api id;
