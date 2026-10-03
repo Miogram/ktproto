@@ -119,7 +119,10 @@ public sealed interface UpdateEvent {
     /** telegram cannot say what changed (`updates.differenceTooLong` or a lost state): reload the dialogs */
     public data object Resync : UpdateEvent
 
-    /** channel [channelId] is too far behind (`updates.channelDifferenceTooLong`): reload its history, [messages] are the newest */
+    /**
+     * channel [channelId] is too far behind (`updates.channelDifferenceTooLong`) or telegram refused
+     * its pts (`PERSISTENT_TIMESTAMP_INVALID`): reload its history; [messages] are the newest, if any
+     */
     public class ChannelResync(
         public val channelId: Long,
         public val messages: List<TypeMessage>,
@@ -411,7 +414,12 @@ public class UpdatesManager(
             }
             while (needDifference.not() && needState.not() && channelsBehind.isNotEmpty()) {
                 val id = channelsBehind.first()
-                channelDifference(id)
+                try {
+                    channelDifference(id)
+                } catch (e: RpcException) {
+                    if (e.errorMessage !in PERSISTENT_TIMESTAMP_BROKEN) throw e
+                    resetChannel(id)
+                }
                 channelsBehind.remove(id)
             }
         }
@@ -450,6 +458,20 @@ public class UpdatesManager(
         } catch (_: Exception) {
             retryLater()
         }
+    }
+
+    /**
+     * the channel's pts is unknown to telegram (`PERSISTENT_TIMESTAMP_INVALID` from
+     * `updates.getChannelDifference`): forget it, so the next update or [rememberChannel] starts it
+     * again, and tell the app to reload that channel; the common box is not touched
+     */
+    private suspend fun resetChannel(id: Long) {
+        channels.remove(id)
+        pending.remove(id)
+        deadlines.remove(id)
+        dirty = true
+        flush()
+        eventFlow.emit(UpdateEvent.ChannelResync(id, emptyList(), emptyList(), emptyList()))
     }
 
     private fun retryLater() {
@@ -762,6 +784,7 @@ public class UpdatesManager(
         private const val SAVE_INTERVAL = 1_000L
         private const val MAX_ROUNDS = 100
         private const val MAX_EARLY = 1_000
+        private val PERSISTENT_TIMESTAMP_BROKEN = setOf("PERSISTENT_TIMESTAMP_INVALID", "PERSISTENT_TIMESTAMP_EMPTY")
         private val CHANNEL_GONE = setOf("CHANNEL_PRIVATE", "CHANNEL_INVALID", "CHANNEL_PUBLIC_GROUP_NA", "USER_BANNED_IN_CHANNEL")
     }
 }

@@ -51,6 +51,7 @@ import cn.ellerotta.ktproto.api.types.updates.DifferenceSlice
 import cn.ellerotta.ktproto.api.types.updates.DifferenceTooLong
 import cn.ellerotta.ktproto.api.types.updates.State
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * the server side of https://core.telegram.org/api/updates for the account of a [FakeCluster]:
@@ -96,6 +97,9 @@ public class FakeUpdates internal constructor(
 
     /** every `updates.getDifference` request as `pts`, in order */
     public val differenceRequests: MutableList<Int> = CopyOnWriteArrayList()
+
+    /** how many `updates.getState` requests were answered */
+    public val stateRequests: AtomicInteger = AtomicInteger()
 
     /** every `updates.getChannelDifference` request as `channel id to pts`, in order */
     public val channelDifferenceRequests: MutableList<Pair<Long, Int>> = CopyOnWriteArrayList()
@@ -218,7 +222,10 @@ public class FakeUpdates internal constructor(
         fun on(constructorId: Int, handler: FakeRpcHandler.Handler) = rpc.on(constructorId) { request ->
             revoked(authKeyId)?.let { FakeAnswer.Error(401, it) } ?: with(handler) { handle(request) }
         }
-        on(GetState.CONSTRUCTOR_ID) { FakeAnswer.Result(synchronized(lock) { state() }) }
+        on(GetState.CONSTRUCTOR_ID) {
+            stateRequests.incrementAndGet()
+            FakeAnswer.Result(synchronized(lock) { state() })
+        }
         on(GetDifference.CONSTRUCTOR_ID) { request -> FakeAnswer.Result(difference(GetDifference.decode(request))) }
         on(GetChannelDifference.CONSTRUCTOR_ID) { request ->
             channelDifference(GetChannelDifference.decode(request))
@@ -345,6 +352,8 @@ public class FakeUpdates internal constructor(
         val channel = channels[input.channelId]?.takeIf { it.accessHash == input.accessHash }
             ?: return FakeAnswer.Error(400, "CHANNEL_INVALID")
         channelDifferenceRequests += channel.id to request.pts
+        // a pts the channel never reached
+        if (request.pts > channel.pts) return FakeAnswer.Error(400, "PERSISTENT_TIMESTAMP_INVALID")
         val missing = channel.events.filter { it.pts > request.pts }
         val answer = when {
             missing.isEmpty() -> ChannelDifferenceEmpty(final = true, pts = channel.pts)

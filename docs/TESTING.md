@@ -223,7 +223,9 @@ exits with status 1 if anything failed
   container, a repeated push dropped by pts and seq), a pts gap filled by `updates.getDifference`,
   a seq gap and `updatesTooLong`, rpc results (`updateShortSentMessage`,
   `messages.affectedMessages`) moving pts without a difference, the `affectedMessages` of
-  `channels.deleteMessages` moving the channel's pts (the fake answers it), channel pts with
+  `channels.deleteMessages` moving the channel's pts (the fake answers it), a channel pts the
+  fake refuses with `PERSISTENT_TIMESTAMP_INVALID` resetting that channel only (`ChannelResync`,
+  one request, no `updates.getState`), channel pts with
   `updates.getChannelDifference` after a gap and `updateChannelTooLong`, slices and
   `differenceTooLong` (`Resync`), polling an open channel and stopping after `closeChannel`, the idle timeout, a restart that catches up from a state file,
   log out clearing the state, a session ended elsewhere seen by its own `getDifference` (the

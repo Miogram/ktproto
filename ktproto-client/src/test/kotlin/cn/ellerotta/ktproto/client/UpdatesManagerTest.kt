@@ -64,6 +64,13 @@ class UpdatesManagerTest {
             val extra = withTimeoutOrNull(millis) { received.receive() }
             assertNull(extra, "unexpected $extra")
         }
+
+        /** everything that arrives within [millis] */
+        suspend fun drain(millis: Long): List<UpdateEvent> {
+            val events = mutableListOf<UpdateEvent>()
+            withTimeoutOrNull(millis) { while (true) events += received.receive() }
+            return events
+        }
     }
 
     private fun config(cluster: FakeCluster) = ClientConfig(
@@ -186,6 +193,20 @@ class UpdatesManagerTest {
         h.quiet(800)
         assertEquals(emptyList(), h.updates.differenceRequests, "the common box has no gap")
         assertEquals(emptyList(), h.updates.channelDifferenceRequests, "the channel box moved with the result")
+    }
+
+    @Test
+    fun anInvalidChannelPtsResetsOnlyThatChannel() = test { h ->
+        h.updates.channelMessage(100, "p1", push = false)
+        // a pts the channel never had, as from a stale dialog
+        h.manager.rememberChannel(100, 100L * 11, pts = 50)
+        h.updates.channelTooLong(100)
+        val events = h.drain(2_000)
+        assertTrue(events.any { it is UpdateEvent.ChannelResync && it.channelId == 100L }, events.toString())
+        assertTrue(events.none { it == UpdateEvent.Resync }, events.toString())
+        assertEquals(listOf(100L to 50), h.updates.channelDifferenceRequests)
+        assertEquals(1, h.updates.stateRequests.get(), "no getState for a channel")
+        withTimeout(5_000) { h.manager.state.first { it != null && 100L !in it.channels } }
     }
 
     @Test
