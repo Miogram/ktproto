@@ -91,6 +91,19 @@ class UploadTest {
     }
 
     @Test
+    fun uploadsUseTheMediaAddress() = test { cluster, client ->
+        val dc = cluster.dc(2)
+        dc.dcOptions = listOf(dc.option, dc.mediaOption)
+        client.connect()
+        assertTrue("media connection" !in dc.events)
+        val bytes = Random(4).nextBytes(700_000)
+        val file = (client.uploadFile("doc.bin", UploadSource.of(bytes)).last() as Upload.Done).file as InputFile
+        assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
+        // only the upload session went to the media address
+        assertEquals(1, dc.events.count { it == "media connection" })
+    }
+
+    @Test
     fun invalidUploads() = test(login = false) { _, client ->
         assertFailsWith<IllegalArgumentException> { client.uploadFile("empty", UploadSource.of(ByteArray(0))).toList() }
         val error = assertFailsWith<RpcException> { client.uploadFile("x", UploadSource.of(ByteArray(10))).toList() }

@@ -19,8 +19,8 @@ for android (minSdk 31), built to be tree-shakeable
   retries per part, file reference refresh, cdn redirects with sha-256 checks of every part;
   ipv6 addresses as a fallback for every session
 - qr code login (`qrLogin`): renewed tokens, dc migration, 2fa after the scan
-- file uploads (`uploadFile`): 512 kb parts in parallel on an upload session, md5 for small
-  files, `saveBigFilePart` for big ones, retries per part
+- file uploads (`uploadFile`): 512 kb parts in parallel on an upload session over the media
+  address of the dc, md5 for small files, `saveBigFilePart` for big ones, retries per part
 - `UpdatesManager`: gap-free updates with pts, qts and seq checks, `updates.getDifference` and
   `updates.getChannelDifference`, a saved update state that catches up after a restart
 - `PeerCache`: access hashes of every user and channel the account sees, saved across

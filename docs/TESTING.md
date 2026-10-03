@@ -204,7 +204,8 @@ exits with status 1 if anything failed
 - `UploadTest` against `FakeCluster`, which checks part numbers, sizes, the big file part count
   and the authorization like the server: a 3 part file with its md5, a 21 part big file in 6
   parallel workers with equal parts, parts failing once with `500 INTERNAL` retried, a file read
-  in place, empty, unauthorized and too big uploads
+  in place, empty, unauthorized and too big uploads, parts sent over the media address when the
+  dc announces one
 - `DownloadTest` against `FakeCluster`, which enforces the offset and limit rules of
   `upload.getFile` like the server: a multi-mb file of odd size in 4 parallel parts emitted in
   order while the first part is retried, resume at an unaligned offset and without a size, the

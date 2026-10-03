@@ -307,7 +307,7 @@ public class TelegramClient(public val config: ClientConfig) {
         persist()
     }
 
-    /** dials the addresses of [dcId], media-only ones first for downloads */
+    /** dials the addresses of [dcId], media-only ones first for file sessions (https://core.telegram.org/api/files) */
     private fun dialer(dcId: Int, media: Boolean): Dialer {
         val addresses = candidates(stored.dcs, dcId, media).ifEmpty { candidates(config.dcs, dcId, media) }
         if (addresses.isEmpty()) throw MtProtoException("no address known for dc $dcId")
@@ -319,7 +319,7 @@ public class TelegramClient(public val config: ClientConfig) {
         val dcLock = lock.withLock { dcLocks.getOrPut(dcId) { Mutex() } }
         return dcLock.withLock {
             lock.withLock { sessions[dcId to kind] }?.let { return@withLock it }
-            val dialer = dialer(dcId, media = kind == Kind.Download)
+            val dialer = dialer(dcId, media = kind != Kind.Main)
             val messageIds = MessageIdGenerator()
             val connect: suspend () -> MtProtoTransport = dialer::dial
             val known = lock.withLock { stored.authKeys[dcId] }
