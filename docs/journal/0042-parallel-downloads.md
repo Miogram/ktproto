@@ -37,14 +37,14 @@ video playback and resumed downloads need a start offset
 
 ## verification
 
-- `/tmp/ktg.sh :ktproto-client:test --tests '*DownloadTest*'`: 4 tests, 0 failed
+- `./gradlew :ktproto-client:test --tests '*DownloadTest*'`: 4 tests, 0 failed
   - a 4,003,349 byte file in 8 parts with 4 in flight: equal content, parts in order, the failing
     first part answered after parts 1-3 and nothing else before it
   - resume at 700,000 with a size and at 1 mb without one, nothing at `offset == size`
-- `/tmp/ktg.sh build` (the gradle build behind a machine-wide lock): passes;
-  `scripts/test-summary.py`: 148 tests, 0 skipped, 0 failed (`ktproto-client` 40)
+  - the file moving from dc 2 to dc 1 after the first part
   - the fake's `OFFSET_INVALID` and `LIMIT_INVALID`
-- `/tmp/ktg.sh :ktproto-client:test`: see the step build below
+- `./gradlew build`: passes; `scripts/test-summary.py`: 148 tests, 0 skipped, 0 failed
+  (`ktproto-client` 40)
 
 ## left
 
