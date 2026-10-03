@@ -149,4 +149,5 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 
 - [x] `maven-publish` in the convention plugins, sources jars, the release aar
 - [x] a separate consumer build against maven local (`samples/maven-consumer`, `scripts/check-published.sh`)
-- [ ] maven central: license, signing, javadoc jars
+- [x] no maven central: the project is closed source, so no license, signing or javadoc jars;
+      artifacts stay in maven local or a private repository

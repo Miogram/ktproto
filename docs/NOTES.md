@@ -67,8 +67,8 @@ see [decisions/](decisions/) for ADRs
   publishes the release variant of the aar with sources. coordinates come from
   `gradle.properties` (`group`, `version`)
 - the generated tl sources are part of the `ktproto-api` and `ktproto-mtproto` sources jars
-- maven central would also need a license (the repository has none yet, so the pom has no
-  `licenses`), signing and javadoc jars; until then the artifacts go to maven local only
+- the project is closed source: no license, no maven central (so no signing or javadoc jars);
+  the artifacts go to maven local or a private repository only
 
 ## updates
 

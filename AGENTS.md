@@ -182,8 +182,8 @@ commit) before starting the next
 5. **media dcs and cdn**: media-only addresses from `help.getConfig` are stored but unused;
    downloads use the regular address. use media dcs for downloads, then cdn (`upload.getCdnFile`,
    hash checks with `upload.getCdnFileHashes`, `cdn_redirect`)
-6. **publish: done for maven local** (journal 0033, `scripts/check-published.sh`). maven central
-   needs a license decision from the owner, signing and javadoc jars
+6. **publish: done for maven local** (journal 0033, `scripts/check-published.sh`). the project is
+   closed source: no license and no maven central
 7. **branch coverage**: lines are about 93 %, branches about 72 %. raise branch coverage in
    `ktproto-session` and `ktproto-client` error paths (bad_msg_notification codes, migrations,
    flood waits). raise the kover bound only after the numbers are there
