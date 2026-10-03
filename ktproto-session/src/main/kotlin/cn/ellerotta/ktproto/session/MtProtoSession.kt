@@ -604,7 +604,7 @@ public class MtProtoSession(
                 sent[p.messageId] = p
                 batch += Outgoing(p.messageId, p.seqNo, p.body)
                 size += p.body.size
-                logLazy { "-> ${p.description} (msg ${p.messageId.toULong().toString(16)}, seq ${p.seqNo})" }
+                logLazy { "-> ${logName(p)} (msg ${p.messageId.toULong().toString(16)}, seq ${p.seqNo})" }
             }
             val single = batch.singleOrNull()
             val (messageId, seq, body) = if (single != null) {
@@ -665,6 +665,15 @@ public class MtProtoSession(
             p.body = if (wrap) init.wrap(function).toByteArray() else function.toByteArray()
             p.wrapped = wrap
         }
+    }
+
+    /** the description of [p] as sent, with the `initConnection` wrapper when it carries one */
+    private fun logName(p: Pending): String {
+        val function = p.function
+        val init = connectionInit
+        if (!p.wrapped || function == null || init == null) return p.description
+        val wrapped = init.wrap(function).toString()
+        return if (config.logRequestBodies) wrapped.take(MAX_LOG) else requestName(wrapped)
     }
 
     private fun initLost() {

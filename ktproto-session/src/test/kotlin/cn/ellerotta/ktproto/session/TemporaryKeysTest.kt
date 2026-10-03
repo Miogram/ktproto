@@ -98,7 +98,8 @@ class TemporaryKeysTest {
     @Test
     fun callsRunOnABoundTemporaryKey() = test { setup ->
         val server = setup.server
-        val session = setup.open()
+        val log = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val session = setup.open(log = log)
         assertEquals(setup.permanent.id, session.self(), "the server attributes the call to the permanent key")
         assertEquals(setup.permanent.id, session.self())
         val bound = server.boundKeys()
@@ -111,6 +112,8 @@ class TemporaryKeysTest {
         val order = server.events.filter { it == "bound temporary key" || it.startsWith("initConnection") }
         assertEquals(listOf("bound temporary key", "initConnection 7"), order)
         assertTrue(server.events.none { it.startsWith("unbound temporary key") || it.startsWith("bind rejected") })
+        // the protocol log names the wrapper the first call was actually sent in
+        assertEquals(1, log.count { it.startsWith("-> InvokeWithLayer > InitConnection > GetUsers") }, log.joinToString("\n"))
         session.close()
     }
 
