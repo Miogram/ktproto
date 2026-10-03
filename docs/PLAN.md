@@ -132,4 +132,4 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 - [x] rpc results that move pts (`Updates`, `messages.affected*`) through a client result hook
 - [x] catch up on start, on a new server session, on `updatesTooLong` and after 15 idle minutes
 - [x] saved update state (`FileUpdateStateStorage`, `androidUpdateStateStorage`)
-- [ ] the proof-of-concept app consumes `UpdatesManager` instead of raw updates
+- [x] the proof-of-concept app consumes `UpdatesManager` instead of raw updates

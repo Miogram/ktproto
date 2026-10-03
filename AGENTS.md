@@ -169,9 +169,8 @@ commit) before starting the next
 
 ### p0
 
-1. **update gap recovery: done in the library** (`UpdatesManager`, journal 0030). left: the app
-   must consume it (see its AGENTS.md), and channels that do not push need polling with the
-   `timeout` of `updates.channelDifference`
+1. **update gap recovery: done** (`UpdatesManager`, journal 0030, used by the app). left:
+   channels that do not push need polling with the `timeout` of `updates.channelDifference`
 2. **file uploads.** there is no upload support. add `uploadFile(bytes or source, name)` with
    `upload.saveFilePart` (< 10 mb) and `upload.saveBigFilePart`, 512 kb parts, parallel parts on
    separate upload sessions like downloads, md5 for small files, progress as a `Flow`, and
