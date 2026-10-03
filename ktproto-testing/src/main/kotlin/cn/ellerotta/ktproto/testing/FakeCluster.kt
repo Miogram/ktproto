@@ -44,6 +44,7 @@ import cn.ellerotta.ktproto.crypto.unsignedBigInteger
 import cn.ellerotta.ktproto.tl.TlWriter
 import java.math.BigInteger
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.random.Random
 
 /**
@@ -135,6 +136,9 @@ public class FakeCluster(
 
     /** upload part numbers that fail once with `500 INTERNAL` */
     public val failUploadPartsOnce: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+
+    /** errors the next `upload.saveFilePart` calls of a part number get, one per call in order, such as `-503 Timeout` or `FLOOD_PREMIUM_WAIT_X` */
+    public val uploadPartErrors: MutableMap<Int, ConcurrentLinkedQueue<FakeAnswer.Error>> = ConcurrentHashMap()
 
     /** the parts uploaded as [fileId], by part number */
     public fun uploadedParts(fileId: Long): Map<Int, ByteArray> = uploads[fileId].orEmpty().toSortedMap()
@@ -368,6 +372,7 @@ public class FakeCluster(
             return FakeAnswer.Error(400, "FILE_PARTS_INVALID")
         }
         if (failUploadPartsOnce.remove(part)) return FakeAnswer.Error(500, "INTERNAL")
+        uploadPartErrors[part]?.poll()?.let { return it }
         uploads.getOrPut(fileId) { ConcurrentHashMap() }[part] = bytes
         val w = TlWriter()
         w.writeBool(true)

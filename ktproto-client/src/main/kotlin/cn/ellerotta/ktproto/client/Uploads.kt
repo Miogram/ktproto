@@ -71,8 +71,9 @@ public sealed interface Upload {
 /**
  * uploads [source] as [name] to the home dc on a separate upload session, [parallel] parts at a
  * time: `upload.saveFilePart` with an md5 for files up to [BIG_FILE_SIZE], `upload.saveBigFilePart`
- * above. failed parts are retried up to [retries] times (network errors, 5xx, short flood waits).
- * the last event is [Upload.Done]
+ * above. failed parts are retried up to [retries] times (network errors, server errors such as
+ * -503, short flood waits); `FLOOD_PREMIUM_WAIT_X` is waited out without counting. the last event
+ * is [Upload.Done]
  *
  * the server keeps the parts for a while only; if using the file fails with
  * `FILE_PART_X_MISSING`, upload it again
@@ -114,9 +115,9 @@ private suspend fun TelegramClient.savePart(request: cn.ellerotta.ktproto.tl.TlF
             if (!invokeOn(homeDcId, request, TelegramClient.Kind.Upload)) throw MtProtoException("the server refused an upload part")
             return
         } catch (e: RpcException) {
-            backOff(e, ++attempt, retries)
+            attempt = backOff(e, attempt, retries)
         } catch (e: TransportErrorException) {
-            backOff(e, ++attempt, retries)
+            attempt = backOff(e, attempt, retries)
         }
     }
 }

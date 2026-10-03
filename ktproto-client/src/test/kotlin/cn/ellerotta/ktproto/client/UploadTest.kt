@@ -8,6 +8,7 @@ import cn.ellerotta.ktproto.api.types.InputFileBig
 import cn.ellerotta.ktproto.api.types.auth.SentCode
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.SessionConfig
+import cn.ellerotta.ktproto.testing.FakeAnswer
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CoroutineScope
@@ -17,6 +18,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -26,7 +28,11 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class UploadTest {
-    private fun test(login: Boolean = true, block: suspend CoroutineScope.(FakeCluster, TelegramClient) -> Unit) = runBlocking {
+    private fun test(
+        login: Boolean = true,
+        floodWaitThresholdSeconds: Int = 10,
+        block: suspend CoroutineScope.(FakeCluster, TelegramClient) -> Unit,
+    ) = runBlocking {
         FakeCluster().use { cluster ->
             withTimeout(120_000) {
                 val client = TelegramClient(
@@ -37,6 +43,7 @@ class UploadTest {
                         dcs = cluster.servers.map { it.address },
                         serverKeys = listOf(FakeServerKey.shared.publicKey),
                         session = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100),
+                        floodWaitThresholdSeconds = floodWaitThresholdSeconds,
                     ),
                 )
                 client.connect()
@@ -101,6 +108,45 @@ class UploadTest {
         assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
         // only the upload session went to the media address
         assertEquals(1, dc.events.count { it == "media connection" })
+    }
+
+    @Test
+    fun serverTimeoutsArePartFailuresToRetry() = test { cluster, client ->
+        // https://core.telegram.org/api/errors#other-error-codes: unlisted codes count as 500
+        cluster.uploadPartErrors[1] = ConcurrentLinkedQueue(List(2) { FakeAnswer.Error(-503, "Timeout") })
+        val bytes = Random(5).nextBytes(700_000)
+        val file = (client.uploadFile("doc.bin", UploadSource.of(bytes)).last() as Upload.Done).file as InputFile
+        assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
+        assertTrue(cluster.uploadPartErrors.getValue(1).isEmpty())
+    }
+
+    @Test
+    fun premiumFloodWaitsOfPartsAreWaitedOut() = test(floodWaitThresholdSeconds = 0) { cluster, client ->
+        // https://core.telegram.org/api/files: the part must be repeated after X seconds, whatever the threshold
+        cluster.uploadPartErrors[0] = ConcurrentLinkedQueue(List(4) { FakeAnswer.Error(420, "FLOOD_PREMIUM_WAIT_1") })
+        val bytes = Random(6).nextBytes(700_000)
+        val started = System.nanoTime()
+        val file = (client.uploadFile("doc.bin", UploadSource.of(bytes)).last() as Upload.Done).file as InputFile
+        assertTrue(System.nanoTime() - started >= 4_000_000_000L, "each wait was waited out")
+        assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
+    }
+
+    @Test
+    fun floodWaitZeroWaitsASecond() = test { cluster, client ->
+        cluster.uploadPartErrors[0] = ConcurrentLinkedQueue(listOf(FakeAnswer.Error(420, "FLOOD_WAIT_0")))
+        val bytes = Random(7).nextBytes(700_000)
+        val started = System.nanoTime()
+        val file = (client.uploadFile("doc.bin", UploadSource.of(bytes)).last() as Upload.Done).file as InputFile
+        assertTrue(System.nanoTime() - started >= 1_000_000_000L, "not retried at once")
+        assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
+    }
+
+    @Test
+    fun clientErrorsOfPartsAreNotRetried() = test { cluster, client ->
+        cluster.uploadPartErrors[0] = ConcurrentLinkedQueue(listOf(FakeAnswer.Error(406, "FILE_PART_TOO_SMALL"), FakeAnswer.Error(406, "FILE_PART_TOO_SMALL")))
+        val error = assertFailsWith<RpcException> { client.uploadFile("doc.bin", UploadSource.of(Random(8).nextBytes(700_000))).toList() }
+        assertEquals(406, error.code)
+        assertEquals(1, cluster.uploadPartErrors.getValue(0).size)
     }
 
     @Test

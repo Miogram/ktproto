@@ -7,18 +7,35 @@ import cn.ellerotta.ktproto.session.TransportErrorException
 import kotlinx.coroutines.delay
 
 /**
- * waits before the [attempt]th retry of a file part that failed with [e], or rethrows [e] when
- * it is not transient (5xx, transport errors, flood waits under the threshold) or the
- * [retries] are used up
+ * waits before retrying a file part that failed with [e] and returns the failures counted so
+ * far, or rethrows [e] when it is not transient or [retries] failures were counted before.
+ * transient: server errors (5xx and every code that is not a client error, such as -503,
+ * https://core.telegram.org/api/errors#other-error-codes), transport errors and flood waits up
+ * to the threshold. `FLOOD_PREMIUM_WAIT_X` is always waited out (up to 5 minutes) and not
+ * counted: the part must be repeated after X seconds (https://core.telegram.org/api/files)
  */
-internal suspend fun TelegramClient.backOff(e: MtProtoException, attempt: Int, retries: Int) {
+internal suspend fun TelegramClient.backOff(e: MtProtoException, failures: Int, retries: Int): Int {
+    if (e is FloodWaitException && e.type == "FLOOD_PREMIUM_WAIT") {
+        if (e.seconds > MAX_PREMIUM_WAIT_SECONDS) throw e
+        delay(e.waitMillis)
+        return failures
+    }
+    val attempt = failures + 1
     if (attempt > retries) throw e
     when (e) {
-        is FloodWaitException -> if (e.seconds > config.floodWaitThresholdSeconds) throw e else delay(e.seconds * 1000L)
-        is RpcException -> if (e.code < 500) throw e else delay(RETRY_DELAY * attempt)
+        is FloodWaitException -> if (e.seconds > config.floodWaitThresholdSeconds) throw e else delay(e.waitMillis)
+        is RpcException -> if (e.code in CLIENT_ERROR_CODES) throw e else delay(RETRY_DELAY * attempt)
         is TransportErrorException -> delay(RETRY_DELAY * attempt)
         else -> throw e
     }
+    return attempt
 }
 
+/** the wait of a flood error; `FLOOD_WAIT_0` waits a second instead of retrying at once */
+internal val FloodWaitException.waitMillis: Long get() = maxOf(seconds, 1) * 1000L
+
+/** the error codes of https://core.telegram.org/api/errors that blame the request, not the server */
+private val CLIENT_ERROR_CODES = setOf(303, 400, 401, 403, 404, 406, 420)
+
 private const val RETRY_DELAY = 500L
+private const val MAX_PREMIUM_WAIT_SECONDS = 300

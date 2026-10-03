@@ -199,7 +199,7 @@ public class TelegramClient(public val config: ClientConfig) {
             } catch (e: FloodWaitException) {
                 if (e.seconds > config.floodWaitThresholdSeconds || ++floodRetries > MAX_FLOOD_RETRIES) throw e
                 log("flood wait ${e.seconds} s")
-                delay(e.seconds * 1000L)
+                delay(e.waitMillis)
             } catch (e: RpcException) {
                 if (e.code != 401 || !unauthorized(target, user, e) || ++reimports > 1) throw e
             } catch (e: TransportErrorException) {

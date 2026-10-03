@@ -47,7 +47,8 @@ public const val DOWNLOAD_PART_SIZE: Int = 512 * 1024
  * one until a short part. parts are emitted in file order either way. the download starts at
  * [offset] (to resume or seek): requests start at the [DOWNLOAD_PART_SIZE] boundary below it and
  * the first part is cut to begin exactly at [offset]. failed parts are retried up to [retries]
- * times (network errors, 5xx, short flood waits)
+ * times (network errors, server errors such as -503, short flood waits); `FLOOD_PREMIUM_WAIT_X`
+ * is waited out without counting
  *
  * `FILE_REFERENCE_*` errors call [refresh], which returns the location with a fresh
  * `file_reference` (the app fetches the message, photo or document again); the parts continue
@@ -157,13 +158,13 @@ private class Download(
                 dc = e.dcId
             } catch (e: RpcException) {
                 if (!e.errorMessage.startsWith("FILE_REFERENCE_")) {
-                    client.backOff(e, ++failures, retries)
+                    failures = client.backOff(e, failures, retries)
                 } else {
                     if (refresh == null || ++refreshes > MAX_REFRESHES_PER_PART) throw e
                     refreshFrom(used, refresh)
                 }
             } catch (e: TransportErrorException) {
-                client.backOff(e, ++failures, retries)
+                failures = client.backOff(e, failures, retries)
             }
         }
     }
