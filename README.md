@@ -32,7 +32,7 @@ for android (minSdk 31), built to be tree-shakeable
 | `ktproto-api` | generated telegram api schema |
 | `ktproto-session` | auth key exchange, encrypted session |
 | `ktproto-client` | `TelegramClient`, storage, updates, downloads |
-| `ktproto-android` | android library with device config and session storage |
+| `ktproto-android` | android library with device config, session storage and a network watcher |
 | `ktproto-testing` | fake server and test fixtures |
 
 see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/PROTOCOL.md](docs/PROTOCOL.md)
@@ -88,6 +88,14 @@ updates.start()
 when the session is ended elsewhere (another device, deleted account) the next call fails with a
 401 `RpcException` and `client.events` emits `ClientEvent.AuthorizationChanged(null)` once: show
 the login screen
+
+on android, reconnect at once when the default network changes (wifi to mobile, back from
+airplane mode) instead of waiting out the reconnect backoff or a ping timeout:
+
+```kotlin
+val watcher = client.watchNetwork(context)   // ACCESS_NETWORK_STATE comes with the library manifest
+watcher.close()                               // stop watching, e.g. on logout or with the client
+```
 
 errors are typed: `RpcException` (with `FloodWaitException`, `MigrateException`),
 `TransportErrorException`, `AuthKeyExchangeException`, `SessionClosedException`

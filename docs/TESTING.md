@@ -196,6 +196,9 @@ otherwise. see `integration-tests/README.md` for the list
 `./gradlew :ktproto-android:testDebugUnitTest`
 
 - `SessionFileTest`: session file layout and name validation, file storage round trip
+- `NetworkChangesTest`: when a default network callback means a new network: not the network in
+  use when watching starts, not capability updates of the same network, not a network without
+  internet, yes after a switch, after a loss and when watching started offline
 
 ## tree-shaking proof
 

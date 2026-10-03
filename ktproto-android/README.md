@@ -14,6 +14,10 @@ val client = TelegramClient(androidClientConfig(context, apiId, apiHash, testMod
   lives in the android keystore (strongbox when available) and cannot be exported; an older
   plaintext file is encrypted on the first load. `encrypted = false` keeps the plain file
 - `androidKeystoreKey`: creates or loads such a keystore key
+- `watchNetwork`: `client.watchNetwork(context)` reconnects every session at once when the
+  default network changes to another network with internet, so the client does not wait out its
+  reconnect backoff or a ping timeout on a socket of the old network; close the result to stop.
+  the library manifest declares `ACCESS_NETWORK_STATE`
 - no consumer proguard rules: nothing in ktproto uses reflection
 
 tests: `./gradlew :ktproto-android:testDebugUnitTest`
