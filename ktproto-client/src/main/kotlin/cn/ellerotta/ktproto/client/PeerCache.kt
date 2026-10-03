@@ -38,6 +38,7 @@ import cn.ellerotta.ktproto.api.types.WithMessages
 import cn.ellerotta.ktproto.api.types.WithUsers
 import cn.ellerotta.ktproto.api.types.auth.Authorization
 import cn.ellerotta.ktproto.tl.TlDecodeException
+import cn.ellerotta.ktproto.tl.TlFunction
 import cn.ellerotta.ktproto.tl.TlReader
 import cn.ellerotta.ktproto.tl.TlWriter
 import kotlinx.coroutines.CoroutineScope
@@ -104,7 +105,7 @@ public class PeerCache(
     private var changed = false
 
     private val dirty = SignalChannel<Unit>(SignalChannel.CONFLATED)
-    private val listener: (Any?) -> Unit = { learn(it) }
+    private val listener: (TlFunction<*>, Any?) -> Unit = { _, result -> learn(result) }
     private var scope: CoroutineScope? = null
 
     /**

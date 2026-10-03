@@ -120,8 +120,8 @@ public class TelegramClient(public val config: ClientConfig) {
     /** dc addresses known to the client (from the config or `help.getConfig`) */
     public val dcs: List<DcAddress> get() = stored.dcs
 
-    /** called with every result of the home dc, used by [UpdatesManager] for results that move pts */
-    internal val resultListeners = CopyOnWriteArrayList<(Any?) -> Unit>()
+    /** called with every call to the home dc and its result, used by [UpdatesManager] for results that move pts */
+    internal val resultListeners = CopyOnWriteArrayList<(TlFunction<*>, Any?) -> Unit>()
 
     /** optional features with their own connections (cdn dcs), created on first use and closed with the client */
     internal val extensions = ConcurrentHashMap<Any, AutoCloseable>()
@@ -189,7 +189,7 @@ public class TelegramClient(public val config: ClientConfig) {
                 if (target != homeDcId && stored.userId != null && target !in stored.authorizedDcs) importAuthorization(target, session)
                 val result = session.call(function)
                 afterCall(target, function, result)
-                if (kind == Kind.Main && target == homeDcId) resultListeners.forEach { it(result) }
+                if (kind == Kind.Main && target == homeDcId) resultListeners.forEach { it(function, result) }
                 return result
             } catch (e: MigrateException) {
                 // downloads follow FILE_MIGRATE themselves so every part goes to the file's dc

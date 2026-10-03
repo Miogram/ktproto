@@ -1,5 +1,12 @@
 package cn.ellerotta.ktproto.client
 
+import cn.ellerotta.ktproto.api.functions.channels.DeleteMessages as DeleteChannelMessages
+import cn.ellerotta.ktproto.api.functions.channels.DeleteParticipantHistory
+import cn.ellerotta.ktproto.api.functions.messages.DeleteTopicHistory
+import cn.ellerotta.ktproto.api.functions.messages.ReadMentions
+import cn.ellerotta.ktproto.api.functions.messages.ReadPollVotes
+import cn.ellerotta.ktproto.api.functions.messages.ReadReactions
+import cn.ellerotta.ktproto.api.functions.messages.UnpinAllMessages
 import cn.ellerotta.ktproto.api.functions.updates.GetChannelDifference
 import cn.ellerotta.ktproto.api.functions.updates.GetDifference
 import cn.ellerotta.ktproto.api.functions.updates.GetState
@@ -7,6 +14,9 @@ import cn.ellerotta.ktproto.api.types.Channel
 import cn.ellerotta.ktproto.api.types.ChannelMessagesFilterEmpty
 import cn.ellerotta.ktproto.api.types.Dialog
 import cn.ellerotta.ktproto.api.types.InputChannel
+import cn.ellerotta.ktproto.api.types.InputChannelFromMessage
+import cn.ellerotta.ktproto.api.types.InputPeerChannel
+import cn.ellerotta.ktproto.api.types.InputPeerChannelFromMessage
 import cn.ellerotta.ktproto.api.types.Message
 import cn.ellerotta.ktproto.api.types.MessageEmpty
 import cn.ellerotta.ktproto.api.types.MessageService
@@ -14,6 +24,8 @@ import cn.ellerotta.ktproto.api.types.PeerChannel
 import cn.ellerotta.ktproto.api.types.PeerChat
 import cn.ellerotta.ktproto.api.types.PeerUser
 import cn.ellerotta.ktproto.api.types.TypeChat
+import cn.ellerotta.ktproto.api.types.TypeInputChannel
+import cn.ellerotta.ktproto.api.types.TypeInputPeer
 import cn.ellerotta.ktproto.api.types.TypeMessage
 import cn.ellerotta.ktproto.api.types.TypeUpdate
 import cn.ellerotta.ktproto.api.types.TypeUpdates
@@ -69,6 +81,7 @@ import cn.ellerotta.ktproto.api.types.updates.DifferenceTooLong
 import cn.ellerotta.ktproto.api.types.updates.State
 import cn.ellerotta.ktproto.session.FloodWaitException
 import cn.ellerotta.ktproto.session.RpcException
+import cn.ellerotta.ktproto.tl.TlFunction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -139,7 +152,8 @@ public class UpdatesManager(
 ) {
     private sealed interface Input {
         class Push(val updates: TypeUpdates) : Input
-        class Result(val value: Any) : Input
+        // channel is the channel whose box an affected* result moves, null for the common box
+        class Result(val value: Any, val channel: Long?) : Input
         data object Gap : Input
         class Login(val userId: Long?) : Input
         class Remember(val channelId: Long, val accessHash: Long?, val pts: Int?) : Input
@@ -153,9 +167,9 @@ public class UpdatesManager(
     private val inbox = Inbox<Input>(Inbox.UNLIMITED)
     private val eventFlow = MutableSharedFlow<UpdateEvent>(extraBufferCapacity = 1024)
     private val stateFlow = MutableStateFlow<UpdateState?>(null)
-    private val listener: (Any?) -> Unit = { result ->
+    private val listener: (TlFunction<*>, Any?) -> Unit = { function, result ->
         if (result is TypeUpdates || result is AffectedMessages || result is AffectedHistory || result is AffectedFoundMessages) {
-            inbox.trySend(Input.Result(result))
+            inbox.trySend(Input.Result(result, affectedChannel(function)))
         }
     }
     private var scope: CoroutineScope? = null
@@ -311,7 +325,7 @@ public class UpdatesManager(
                     if (early.size < MAX_EARLY) early += input
                     return
                 }
-                if (input is Input.Push) process(input.updates) else processResult((input as Input.Result).value)
+                if (input is Input.Push) process(input.updates) else (input as Input.Result).let { processResult(it.value, it.channel) }
             }
             Input.Gap -> if (known) needDifference = true
             is Input.Login -> {
@@ -570,12 +584,14 @@ public class UpdatesManager(
         }
     }
 
-    private fun processResult(result: Any) {
+    /** applies a result of a call; an affected* result of a call on a channel moves that channel's box */
+    private fun processResult(result: Any, channel: Long?) {
+        val box = channel ?: COMMON
         when (result) {
             is TypeUpdates -> process(result)
-            is AffectedMessages -> check(Entry(null, COMMON, result.pts, result.ptsCount, emptyList(), emptyList()))
-            is AffectedHistory -> check(Entry(null, COMMON, result.pts, result.ptsCount, emptyList(), emptyList()))
-            is AffectedFoundMessages -> check(Entry(null, COMMON, result.pts, result.ptsCount, emptyList(), emptyList()))
+            is AffectedMessages -> check(Entry(null, box, result.pts, result.ptsCount, emptyList(), emptyList()))
+            is AffectedHistory -> check(Entry(null, box, result.pts, result.ptsCount, emptyList(), emptyList()))
+            is AffectedFoundMessages -> check(Entry(null, box, result.pts, result.ptsCount, emptyList(), emptyList()))
         }
     }
 
@@ -790,6 +806,33 @@ internal fun ptsInfo(update: TypeUpdate): PtsInfo? {
         is UpdateBotGuestChatQuery -> PtsInfo(qts, update.qts, 1)
         else -> null
     }
+}
+
+/**
+ * the channel whose box the `messages.affected*` result of [function] belongs to, or null for the
+ * common box: the few methods that return one for a channel (https://core.telegram.org/api/updates)
+ */
+private fun affectedChannel(function: TlFunction<*>): Long? = when (function) {
+    is DeleteChannelMessages -> channelIdOf(function.channel)
+    is DeleteParticipantHistory -> channelIdOf(function.channel)
+    is ReadMentions -> channelIdOf(function.peer)
+    is ReadReactions -> channelIdOf(function.peer)
+    is UnpinAllMessages -> channelIdOf(function.peer)
+    is DeleteTopicHistory -> channelIdOf(function.peer)
+    is ReadPollVotes -> channelIdOf(function.peer)
+    else -> null
+}
+
+private fun channelIdOf(channel: TypeInputChannel): Long? = when (channel) {
+    is InputChannel -> channel.channelId
+    is InputChannelFromMessage -> channel.channelId
+    else -> null
+}
+
+private fun channelIdOf(peer: TypeInputPeer): Long? = when (peer) {
+    is InputPeerChannel -> peer.channelId
+    is InputPeerChannelFromMessage -> peer.channelId
+    else -> null
 }
 
 private fun channelOf(message: TypeMessage?): Long? {

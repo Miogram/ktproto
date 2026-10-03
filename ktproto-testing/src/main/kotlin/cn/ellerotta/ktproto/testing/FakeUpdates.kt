@@ -1,5 +1,6 @@
 package cn.ellerotta.ktproto.testing
 
+import cn.ellerotta.ktproto.api.functions.channels.DeleteMessages as DeleteChannelMessages
 import cn.ellerotta.ktproto.api.functions.messages.GetDialogs
 import cn.ellerotta.ktproto.api.functions.messages.GetHistory
 import cn.ellerotta.ktproto.api.functions.messages.ReadHistory
@@ -27,6 +28,7 @@ import cn.ellerotta.ktproto.api.types.TypePeer
 import cn.ellerotta.ktproto.api.types.TypeUpdate
 import cn.ellerotta.ktproto.api.types.TypeUpdates
 import cn.ellerotta.ktproto.api.types.UpdateChannelTooLong
+import cn.ellerotta.ktproto.api.types.UpdateDeleteChannelMessages
 import cn.ellerotta.ktproto.api.types.UpdateDeleteMessages
 import cn.ellerotta.ktproto.api.types.UpdateNewChannelMessage
 import cn.ellerotta.ktproto.api.types.UpdateNewMessage
@@ -239,6 +241,18 @@ public class FakeUpdates internal constructor(
                 AffectedMessages(pts, 1)
             }
             FakeAnswer.Result(affected)
+        }
+        // the pts of a channel's affectedMessages belongs to the channel's box (https://core.telegram.org/api/updates)
+        on(DeleteChannelMessages.CONSTRUCTOR_ID) { request ->
+            val call = DeleteChannelMessages.decode(request)
+            synchronized(lock) {
+                val input = call.channel as? InputChannel
+                val channel = input?.let { channels[it.channelId] }?.takeIf { it.accessHash == input.accessHash }
+                    ?: return@on FakeAnswer.Error(400, "CHANNEL_INVALID")
+                channel.pts += call.id.size
+                channel.events += Event(channel.pts, call.id.size, UpdateDeleteChannelMessages(channel.id, call.id, channel.pts, call.id.size), null)
+                FakeAnswer.Result(AffectedMessages(channel.pts, call.id.size))
+            }
         }
         rpc.on(GetDialogs.CONSTRUCTOR_ID) { FakeAnswer.Result(synchronized(lock) { dialogs() }) }
         rpc.on(GetHistory.CONSTRUCTOR_ID) { request -> synchronized(lock) { history(GetHistory.decode(request)) } }

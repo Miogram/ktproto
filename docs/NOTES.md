@@ -104,6 +104,9 @@ see [decisions/](decisions/) for ADRs
   until it gave one), `closeChannel` stops
 - the update state file holds only counters and channel ids and access hashes, so it is not
   encrypted; it is saved at most once a second and on `close`
+- the result hook of `TelegramClient` passes the call with its result. the box of a
+  `messages.affected*` result is picked by a `when` over the seven methods that return one for a
+  channel, not over the schema, so the manager keeps referencing only what it uses
 - the list of updates with pts or qts is written by hand; `UpdatesManagerTest` compares it with
   `schema/api.tl`, so a new layer that adds one fails the test
 

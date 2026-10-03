@@ -3,9 +3,11 @@ package cn.ellerotta.ktproto.client
 import cn.ellerotta.ktproto.api.functions.auth.LogOut
 import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
+import cn.ellerotta.ktproto.api.functions.channels.DeleteMessages as DeleteChannelMessages
 import cn.ellerotta.ktproto.api.functions.messages.ReadHistory
 import cn.ellerotta.ktproto.api.functions.messages.SendMessage
 import cn.ellerotta.ktproto.api.types.CodeSettings
+import cn.ellerotta.ktproto.api.types.InputChannel
 import cn.ellerotta.ktproto.api.types.InputPeerUser
 import cn.ellerotta.ktproto.api.types.Message
 import cn.ellerotta.ktproto.api.types.PeerChannel
@@ -172,6 +174,18 @@ class UpdatesManagerTest {
         assertEquals(emptyList(), h.updates.differenceRequests)
         val state = withTimeout(5_000) { h.manager.state.first { it?.channels?.get(100L)?.pts == h.updates.channelPts(100) } }
         assertEquals(100L * 11, state!!.channels.getValue(100L).accessHash)
+    }
+
+    @Test
+    fun affectedMessagesOfAChannelMoveTheChannelBox() = test { h ->
+        h.updates.channelMessage(100, "p1")
+        assertEquals(listOf("p1"), h.texts(1))
+        h.client.invoke(DeleteChannelMessages(InputChannel(100, 100L * 11), listOf(1)))
+        h.updates.channelMessage(100, "p2")
+        assertEquals(listOf("p2"), h.texts(1))
+        h.quiet(800)
+        assertEquals(emptyList(), h.updates.differenceRequests, "the common box has no gap")
+        assertEquals(emptyList(), h.updates.channelDifferenceRequests, "the channel box moved with the result")
     }
 
     @Test
