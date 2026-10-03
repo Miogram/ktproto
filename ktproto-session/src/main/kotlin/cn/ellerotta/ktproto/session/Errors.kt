@@ -68,3 +68,9 @@ public class FloodWaitException(
     errorMessage: String,
     public val seconds: Int,
 ) : RpcException(code, errorMessage)
+
+/**
+ * the server does not know the permanent auth key: `auth.bindTempAuthKey` answered
+ * `ENCRYPTED_MESSAGE_INVALID` for a key older than 60 s, see https://core.telegram.org/api/pfs
+ */
+public class AuthKeyUnknownException(message: String) : MtProtoException(message)

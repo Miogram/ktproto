@@ -7,7 +7,8 @@ for android (minSdk 31), built to be tree-shakeable
 
 - tl runtime and a code generator for the current schema (layer 225, 1569 constructors and 783
   methods), with no constructor registry and no reflection, so r8 keeps only what an app calls
-- auth key exchange with every check of the security guidelines
+- auth key exchange with every check of the security guidelines, perfect forward secrecy with
+  temporary keys bound by `auth.bindTempAuthKey` (on by default)
 - mtproto 2.0 encryption, msg_id and seq_no rules, salts, acks, containers, gzip_packed,
   re-sends, pings, bad_msg_notification handling, reconnects
 - abridged, intermediate and padded intermediate transports over tcp, optional obfuscation

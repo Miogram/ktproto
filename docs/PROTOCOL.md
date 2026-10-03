@@ -102,6 +102,26 @@ source: https://core.telegram.org/mtproto/description, /mtproto/security_guideli
 - receive checks: auth key id, msg_key (constant time, always computed), length and padding range,
   msg_id parity, session id, replay window of the last 1000 msg_ids
 
+## perfect forward secrecy
+
+sources: https://core.telegram.org/api/pfs, https://core.telegram.org/method/auth.bindTempAuthKey,
+https://core.telegram.org/mtproto/auth_key, https://core.telegram.org/mtproto/description_v1.
+implementation: `MtProtoSession` with `TemporaryKeys`, `BindingMessages`, `MtProtoKdf.aesKeyIvV1`
+
+| step | implementation |
+|------|----------------|
+| permanent key | key exchange with `p_q_inner_data_dc`, stored per dc; never encrypts a message afterwards |
+| temporary key | on every connection that needs one: key exchange with `p_q_inner_data_temp_dc` and `expires_in` (`SessionConfig.temporaryKeySeconds`, 24 h); `expires_at` = local time at the start + server time offset + `expires_in` |
+| new session | random session_id, seq_no 0, the salt of the temporary key exchange; unanswered requests re-sent with new msg_ids after the binding |
+| binding | `auth.bindTempAuthKey(perm_auth_key_id, nonce, expires_at, encrypted_message)` alone, before anything else on the temporary key, not wrapped |
+| encrypted_message | `bind_auth_key_inner(nonce, temp_auth_key_id, perm_auth_key_id, temp_session_id, expires_at)` after `random:int128`, the msg_id of the request, seq_no 0 and length 40; `msg_key` = SHA1(those 72 bytes)[4..20]; 8 random padding bytes; aes-ige with the mtproto 1.0 key and iv from the permanent key (x = 0); `perm_auth_key_id` and `msg_key` in front. built when the request gets its msg_id, rebuilt for a new one |
+| initConnection | wraps the first api call after each binding (and after the first use of a permanent key without pfs) |
+| renewal | an idle session renews in the last quarter of the lifetime, any session in the last minute: close, reconnect, new key, new binding |
+| -404, `AUTH_KEY_PERM_EMPTY` | new temporary key; the request that got `AUTH_KEY_PERM_EMPTY` is sent once more |
+| `TEMP_AUTH_KEY_EMPTY`, `TEMP_AUTH_KEY_ALREADY_BOUND`, `EXPIRES_AT_INVALID`, other binding errors | new temporary key |
+| `ENCRYPTED_MESSAGE_INVALID` | permanent key created by this client less than 60 s ago: bind again after 1 s; otherwise `AuthKeyUnknownException`, the client drops the permanent key (and on the home dc the login) and creates a new one |
+| salts | those of temporary keys are not stored (`SessionEvent.SaltsChanged` only without pfs) |
+
 ## service messages
 
 source: https://core.telegram.org/mtproto/service_messages,
@@ -139,7 +159,7 @@ source: https://core.telegram.org/api/invoking, /api/datacenter, /api/errors, /a
 
 | piece | implementation |
 |-------|----------------|
-| layer | first call of each session is `invokeWithLayer(225, initConnection(api_id, device, ..., query))` |
+| layer | the first api call after each new or newly bound key is `invokeWithLayer(225, initConnection(api_id, device, ..., query))`, wrapped by the session (`ConnectionInit`) |
 | dc migration | `PHONE/NETWORK/USER_MIGRATE_X` change the home dc, `FILE/STATS_MIGRATE_X` repeat on dc X |
 | dc addresses | `help.getConfig` options without cdn ones, `tcpo_only` only with obfuscation; each session tries ipv4 before ipv6 and download sessions the `media_only` address before the regular one, starting with the address that worked last (/api/datacenter) |
 | authorization transfer | `auth.exportAuthorization` on the home dc, `auth.importAuthorization` on the target |
@@ -149,7 +169,7 @@ source: https://core.telegram.org/api/invoking, /api/datacenter, /api/errors, /a
 | cdn | `upload.getFile(cdn_supported)` -> `upload.fileCdnRedirect`: cdn address from the `cdn` options of `help.getConfig`, key exchange with the cdn's key from `help.getCdnConfig` (+10000 on test dcs, never negative), `initConnection` without device details, `upload.getCdnFile` with the same parts, aes-256-ctr with the last 4 bytes of the iv set to `offset / 16` big-endian, sha-256 per hash range checked in constant time (missing hashes from `upload.getCdnFileHashes`), `upload.cdnFileReuploadNeeded` -> `upload.reuploadCdnFile` on the master dc; any failure continues on the master dc (/cdn) |
 | stripped thumbnails | `expandStrippedThumbnail`: version byte 1, height and width patched into the 623 byte jfif header (quality 20 tables, standard huffman, 4:2:0), the scan data, `ffd9` (/api/files#stripped-thumbnails) |
 | uploads | `uploadFile`: random `file_id`, 512 kb parts (a multiple of 1 kb dividing 512 kb, only the last one shorter), at most 4000 parts; `upload.saveFilePart` and `inputFile` with the md5 up to 10 mb, `upload.saveBigFilePart` with `file_total_parts` and `inputFileBig` above; parts in parallel on a separate upload session of the home dc, 5xx, transport errors and short flood waits retried per part |
-| key loss | transport error -404 drops the key, a new key is created and the call repeated once |
+| key loss | without pfs transport error -404 drops the key; with pfs `ENCRYPTED_MESSAGE_INVALID` on binding does (a lost temporary key is only replaced); a new key is created and the call repeated once |
 | logout elsewhere | a 401 logout error (`AUTH_KEY_UNREGISTERED`, `AUTH_KEY_INVALID`, `SESSION_REVOKED`, `SESSION_EXPIRED`, `USER_DEACTIVATED`, `USER_DEACTIVATED_BAN`) from the home dc while logged in clears the user and the imported dcs and emits `AuthorizationChanged(null)` once, then the error reaches the caller; the same error on another dc drops that import and imports again once. `SESSION_PASSWORD_NEEDED` and `AUTH_KEY_PERM_EMPTY` are not logouts (/api/errors#401-unauthorized) |
 | updates | `UpdatesManager`: pts, qts and seq checked for every pushed update and every result that moves them (`Updates`, `messages.affected*`); duplicates dropped, gaps wait 0.5 s, then `updates.getDifference` (slices repeated, `differenceTooLong` -> `Resync`) or `updates.getChannelDifference` per channel (`final` loop, `channelDifferenceTooLong` -> `ChannelResync`); catch up on start, on `new_session_created`, on `updatesTooLong` and after 15 min without updates; open channels polled at the server's `timeout` (/api/updates) |
 | qr login | `qrLogin`: `auth.exportLoginToken`, the token as `tg://login?token=<base64url>`, renewed at `expires` or when `updateLoginToken` arrives; `auth.loginTokenMigrateTo` moves the home dc and calls `auth.importLoginToken` there; `auth.loginTokenSuccess` records the authorization like `auth.signIn` (/api/qr-login) |

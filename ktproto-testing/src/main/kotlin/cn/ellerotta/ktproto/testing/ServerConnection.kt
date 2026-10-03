@@ -3,6 +3,9 @@ package cn.ellerotta.ktproto.testing
 import cn.ellerotta.ktproto.api.functions.InitConnection
 import cn.ellerotta.ktproto.api.functions.InvokeWithLayer
 import cn.ellerotta.ktproto.api.functions.InvokeWithoutUpdates
+import cn.ellerotta.ktproto.api.functions.auth.BindTempAuthKey
+import cn.ellerotta.ktproto.api.functions.help.GetConfig
+import cn.ellerotta.ktproto.api.functions.help.GetNearestDc
 import cn.ellerotta.ktproto.api.types.InputClientProxy
 import cn.ellerotta.ktproto.api.types.TypeJSONValue
 import cn.ellerotta.ktproto.crypto.AuthKey
@@ -35,6 +38,9 @@ import kotlinx.coroutines.sync.withLock
 public class SessionBehaviour {
     /** change the salt of the key when the next session starts, so its first message gets `bad_server_salt` */
     @Volatile public var rotateSaltOnce: Boolean = false
+
+    /** answer the next valid `auth.bindTempAuthKey` with `ENCRYPTED_MESSAGE_INVALID`, as a dc that has not seen a new permanent key yet */
+    @Volatile public var rejectBindOnce: Boolean = false
 
     /** answer the first rpc with `bad_msg_notification` 16 (msg_id too low) */
     @Volatile public var badTimeOnce: Boolean = false
@@ -132,7 +138,7 @@ internal class ServerConnection(
 
     suspend fun onEncrypted(payload: ByteArray) {
         val keyId = EncryptedMessages.authKeyIdOf(payload)
-        val key = keyId?.let { server.authKeys[it] }
+        val key = keyId?.let { server.liveKey(it) }
         if (key == null) {
             server.events += "unknown auth key"
             sendTransportError(-404)
@@ -235,7 +241,7 @@ internal class ServerConnection(
             server.events += "duplicate request, cached answer"
             cached
         } else {
-            val answer = execute(reader)
+            val answer = execute(reader, messageId)
             val bytes = when (answer) {
                 is FakeAnswer.Result -> answer.value.toByteArray()
                 is FakeAnswer.Raw -> answer.bytes
@@ -267,13 +273,13 @@ internal class ServerConnection(
         }
     }
 
-    private suspend fun execute(reader: TlReader, layer: Int? = null, apiId: Int? = null): FakeAnswer {
+    private suspend fun execute(reader: TlReader, messageId: Long, layer: Int? = null, apiId: Int? = null): FakeAnswer {
         return when (reader.peekInt()) {
             InvokeWithLayer.CONSTRUCTOR_ID -> {
                 reader.readInt()
                 val newLayer = reader.readInt()
                 server.events += "invokeWithLayer $newLayer"
-                execute(reader, newLayer, apiId)
+                execute(reader, messageId, newLayer, apiId)
             }
             InitConnection.CONSTRUCTOR_ID -> {
                 reader.readInt()
@@ -286,25 +292,69 @@ internal class ServerConnection(
                 if (id != server.expectedApiId && server.expectedApiId != null) {
                     return FakeAnswer.Error(400, "API_ID_INVALID")
                 }
-                execute(reader, layer, id)
+                server.temporaryKeys[authKey?.id ?: 0L]?.takeIf { it.permanentKeyId != null }?.initialized = true
+                execute(reader, messageId, layer, id)
             }
             InvokeWithoutUpdates.CONSTRUCTOR_ID -> {
                 reader.readInt()
-                execute(reader, layer, apiId)
+                execute(reader, messageId, layer, apiId)
             }
             else -> {
                 val constructor = reader.peekInt()
                 server.executions.merge(constructor, 1, Int::plus)
+                val keyId = authKey?.id ?: 0L
+                val temporary = server.temporaryKeys[keyId]
+                if (constructor == BindTempAuthKey.CONSTRUCTOR_ID) return bind(BindTempAuthKey.decode(reader), messageId, keyId)
+                // https://core.telegram.org/api/pfs: an unbound temporary key may only bind, get the config and the nearest dc
+                if (temporary != null && temporary.permanentKeyId == null && constructor !in UNBOUND_METHODS) {
+                    server.events += "unbound temporary key used"
+                    return FakeAnswer.Error(401, "AUTH_KEY_PERM_EMPTY")
+                }
+                // the real test dcs answer this to an api call on a newly bound key without initConnection
+                if (temporary != null && !temporary.initialized && constructor !in UNBOUND_METHODS) {
+                    server.events += "connection not initialized"
+                    return FakeAnswer.Error(400, "CONNECTION_NOT_INITED")
+                }
                 val call = FakeCall(server, layer, apiId)
-                call.authKeyId = authKey?.id ?: 0L
+                // authorizations belong to the permanent key a temporary key is bound to
+                call.authKeyId = temporary?.permanentKeyId ?: keyId
                 server.rpc.dispatch(call, reader)
             }
         }
     }
 
+    /** `auth.bindTempAuthKey` with the checks of https://core.telegram.org/method/auth.bindTempAuthKey */
+    private fun bind(request: BindTempAuthKey, messageId: Long, keyId: Long): FakeAnswer {
+        fun reject(message: String, reason: String): FakeAnswer {
+            server.events += "bind rejected: $reason"
+            return FakeAnswer.Error(400, message)
+        }
+        val temporary = server.temporaryKeys[keyId] ?: return reject("TEMP_AUTH_KEY_EMPTY", "not a temporary key")
+        val permanent = server.authKeys[request.permAuthKeyId]?.takeIf { !server.temporaryKeys.containsKey(request.permAuthKeyId) }
+            ?: return reject("ENCRYPTED_MESSAGE_INVALID", "unknown permanent key")
+        bindingProblem(permanent, request, messageId, keyId, sessionId!!)?.let { return reject("ENCRYPTED_MESSAGE_INVALID", it) }
+        if (server.behaviour.rejectBindOnce) {
+            server.behaviour.rejectBindOnce = false
+            return reject("ENCRYPTED_MESSAGE_INVALID", "permanent key not replicated yet")
+        }
+        val now = System.currentTimeMillis() / 1000
+        if (request.expiresAt <= now || request.expiresAt > temporary.expiresAt + EXPIRES_AT_TOLERANCE) {
+            return reject("EXPIRES_AT_INVALID", "expires_at ${request.expiresAt}, key expires at ${temporary.expiresAt}")
+        }
+        val previous = temporary.permanentKeyId
+        if (previous != null && previous != request.permAuthKeyId) return reject("TEMP_AUTH_KEY_ALREADY_BOUND", "bound to another key")
+        temporary.permanentKeyId = request.permAuthKeyId
+        server.events += "bound temporary key"
+        val w = TlWriter()
+        w.writeBool(true)
+        return FakeAnswer.Raw(w.toByteArray())
+    }
+
     private companion object {
         const val MSG_CONTAINER = 0x73f1f8dc
         const val RPC_RESULT = 0xf35c6d01.toInt()
+        const val EXPIRES_AT_TOLERANCE = 5L
+        val UNBOUND_METHODS = setOf(BindTempAuthKey.CONSTRUCTOR_ID, GetConfig.CONSTRUCTOR_ID, GetNearestDc.CONSTRUCTOR_ID)
     }
 }
 

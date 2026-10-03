@@ -38,6 +38,8 @@ class StoredSaltTest {
         serverKeys = listOf(FakeServerKey.shared.publicKey),
         storage = storage,
         session = SessionConfig(reconnectDelayMillis = 100),
+        // with pfs every connection uses a fresh temporary key with its own salt; stored salts serve the permanent key
+        perfectForwardSecrecy = false,
     )
 
     private fun test(block: suspend (FakeCluster, File) -> Unit) = runBlocking {
@@ -97,14 +99,16 @@ class StoredSaltTest {
         cluster.dc(2).behaviour.rotateSaltOnce = true
         val second = TelegramClient(config(cluster, FileSessionStorage(file)))
         second.connect()
-        assertEquals(1, badSalts(cluster))
+        // every message sent with the stale salt before the answer came back is refused once
+        val refused = badSalts(cluster)
+        assertTrue(refused >= 1)
         val fresh = storedSalts(file) { it.current != old.current && it.future.isNotEmpty() }
         assertNotEquals(old.current, fresh.current)
         second.close()
 
         val third = TelegramClient(config(cluster, FileSessionStorage(file)))
         third.connect()
-        assertEquals(1, badSalts(cluster), "the salt learned from bad_server_salt was stored")
+        assertEquals(refused, badSalts(cluster), "the salt learned from bad_server_salt was stored")
         third.close()
     }
 

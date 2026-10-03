@@ -196,6 +196,23 @@ class PrimitivesTest {
     }
 
     @Test
+    fun mtproto1KeyDerivation() {
+        // reference values computed with python hashlib from the formulas on
+        // https://core.telegram.org/mtproto/description_v1 (the auth.bindTempAuthKey message)
+        val authKey = AuthKey(ByteArray(256) { (it * 7 + 3).toByte() })
+        val msgKey = ByteArray(16) { (it + 1).toByte() }
+        val (k0, iv0) = MtProtoKdf.aesKeyIvV1(authKey, msgKey, fromServer = false)
+        assertContentEquals(hex("60d99f7a55d2041e39bedc25e63c955c595090ec52c9518d2c51f7fe48baa8c4"), k0)
+        assertContentEquals(hex("d3f425a9cf070ec09bf054c5b7f01e5347008fa1f454fa1fce3cca8ae0a15035"), iv0)
+        val (k8, iv8) = MtProtoKdf.aesKeyIvV1(authKey, msgKey, fromServer = true)
+        assertContentEquals(hex("3f370314fdae645a76ae00127069df772fe160bf4b686c583b6cba0f7beeec10"), k8)
+        assertContentEquals(hex("e8b8ad0941504152760ff37d4cb1ec54132b53fad8fe7272ffe473899f59f950"), iv8)
+        // msg_key covers the message without its padding
+        val padded = ByteArray(80) { it.toByte() }
+        assertContentEquals(hex("6b4e21343423e434679009cbd3d24dcf"), MtProtoKdf.messageKeyV1(padded, 72))
+    }
+
+    @Test
     fun authKeyBasics() {
         val bytes = Random(1).nextBytes(256)
         val key = AuthKey(bytes)

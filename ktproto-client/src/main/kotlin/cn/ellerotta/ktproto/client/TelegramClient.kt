@@ -3,6 +3,7 @@ package cn.ellerotta.ktproto.client
 import cn.ellerotta.ktproto.api.LAYER
 import cn.ellerotta.ktproto.api.functions.InitConnection
 import cn.ellerotta.ktproto.api.functions.InvokeWithLayer
+import cn.ellerotta.ktproto.api.functions.auth.BindTempAuthKey
 import cn.ellerotta.ktproto.api.functions.auth.ExportAuthorization
 import cn.ellerotta.ktproto.api.functions.auth.ImportAuthorization
 import cn.ellerotta.ktproto.api.functions.auth.LogOut
@@ -13,6 +14,8 @@ import cn.ellerotta.ktproto.api.types.auth.Authorization
 import cn.ellerotta.ktproto.crypto.AuthKey
 import cn.ellerotta.ktproto.crypto.SecureRandomSource
 import cn.ellerotta.ktproto.session.AuthKeyExchange
+import cn.ellerotta.ktproto.session.AuthKeyUnknownException
+import cn.ellerotta.ktproto.session.ConnectionInit
 import cn.ellerotta.ktproto.session.DcAddress
 import cn.ellerotta.ktproto.session.FloodWaitException
 import cn.ellerotta.ktproto.session.MessageIdGenerator
@@ -24,6 +27,7 @@ import cn.ellerotta.ktproto.session.SessionClosedException
 import cn.ellerotta.ktproto.session.SessionEvent
 import cn.ellerotta.ktproto.session.ServerSalts
 import cn.ellerotta.ktproto.session.SessionState
+import cn.ellerotta.ktproto.session.TemporaryKeys
 import cn.ellerotta.ktproto.session.TransportErrorException
 import cn.ellerotta.ktproto.tl.TlFunction
 import cn.ellerotta.ktproto.transport.MtProtoTransport
@@ -124,30 +128,28 @@ public class TelegramClient(public val config: ClientConfig) {
     internal enum class Kind { Main, Download, Upload }
 
     private inner class DcSession(val dcId: Int, val kind: Kind, val session: MtProtoSession, val authKeyId: Long) {
-        @Volatile var initialized = false
-        val initLock = Mutex()
-
-        suspend fun <R> call(function: TlFunction<R>): R {
-            if (initialized) return session.invoke(function)
-            return initLock.withLock {
-                if (initialized) return@withLock session.invoke(function)
-                val wrapped = InvokeWithLayer(
-                    layer = LAYER,
-                    query = InitConnection(
-                        apiId = config.apiId,
-                        deviceModel = config.deviceModel,
-                        systemVersion = config.systemVersion,
-                        appVersion = config.appVersion,
-                        systemLangCode = config.systemLangCode,
-                        langPack = config.langPack,
-                        langCode = config.langCode,
-                        query = function,
-                    ),
-                )
-                session.invoke(wrapped).also { initialized = true }
-            }
-        }
+        suspend fun <R> call(function: TlFunction<R>): R = session.invoke(function)
     }
+
+    // the session wraps the first call after each new or newly bound key, as /api/invoking asks
+    private val connectionInit = object : ConnectionInit {
+        override fun <R> wrap(function: TlFunction<R>): TlFunction<R> = InvokeWithLayer(
+            layer = LAYER,
+            query = InitConnection(
+                apiId = config.apiId,
+                deviceModel = config.deviceModel,
+                systemVersion = config.systemVersion,
+                appVersion = config.appVersion,
+                systemLangCode = config.systemLangCode,
+                langPack = config.langPack,
+                langCode = config.langCode,
+                query = function,
+            ),
+        )
+    }
+
+    // creation time of the permanent keys made by this client, for the 60 s rule of /api/pfs
+    private val keyCreatedAt = HashMap<Int, Long>()
 
     /**
      * loads the stored session, makes sure the home dc has an auth key and fetches `help.getConfig`
@@ -179,8 +181,10 @@ public class TelegramClient(public val config: ClientConfig) {
         while (true) {
             val follow = dcId == null && kind == Kind.Main
             val user = stored.userId
+            var used: DcSession? = null
             try {
                 val session = sessionFor(target, kind)
+                used = session
                 if (target != homeDcId && stored.userId != null && target !in stored.authorizedDcs) importAuthorization(target, session)
                 val result = session.call(function)
                 afterCall(target, function, result)
@@ -200,7 +204,10 @@ public class TelegramClient(public val config: ClientConfig) {
                 if (e.code != 401 || !unauthorized(target, user, e) || ++reimports > 1) throw e
             } catch (e: TransportErrorException) {
                 if (e.code != 404 || ++keyResets > 1) throw e
-                resetKey(target)
+                resetKey(target, used?.authKeyId)
+            } catch (e: AuthKeyUnknownException) {
+                if (++keyResets > 1) throw e
+                resetKey(target, used?.authKeyId)
             } catch (e: SessionClosedException) {
                 if (stateFlow.value == ClientState.Closed || ++keyResets > 1) throw e
                 dropSessions(target)
@@ -342,9 +349,21 @@ public class TelegramClient(public val config: ClientConfig) {
                     stored = stored.copy(authKeys = stored.authKeys + (dcId to key.toByteArray()), salts = stored.salts + (dcId to salts))
                 }
                 persist()
+                lock.withLock { keyCreatedAt[dcId] = System.currentTimeMillis() }
+            }
+            val temporaryKeys = if (config.perfectForwardSecrecy) {
+                TemporaryKeys(
+                    config.serverKeys,
+                    handshakeDcId = { dialer.address.handshakeDcId },
+                    bind = { permAuthKeyId, nonce, expiresAt, encryptedMessage -> BindTempAuthKey(permAuthKeyId, nonce, expiresAt, encryptedMessage) },
+                    permanentKeyCreatedAtMillis = lock.withLock { keyCreatedAt[dcId] } ?: 0L,
+                )
+            } else {
+                null
             }
             val session = MtProtoSession(
-                key, salts.current, messageIds, random, connect, config.session, config.logger, initialFutureSalts = salts.future,
+                key, salts.current, messageIds, random, connect, config.session, config.logger,
+                initialFutureSalts = salts.future, temporaryKeys = temporaryKeys, connectionInit = connectionInit,
             )
             session.start()
             val dcSession = DcSession(dcId, kind, session, key.id)
@@ -360,7 +379,7 @@ public class TelegramClient(public val config: ClientConfig) {
             dcSession.session.sessionEvents.collect { event ->
                 when (event) {
                     is SessionEvent.NewSession -> if (dcSession.dcId == homeDcId) eventFlow.tryEmit(ClientEvent.UpdatesGap)
-                    SessionEvent.AuthKeyInvalid -> resetKey(dcSession.dcId)
+                    SessionEvent.AuthKeyInvalid -> resetKey(dcSession.dcId, dcSession.authKeyId)
                     is SessionEvent.SaltsChanged -> storeSalts(dcSession, event.salts)
                 }
             }
@@ -393,25 +412,37 @@ public class TelegramClient(public val config: ClientConfig) {
         if (changed) persist()
     }
 
-    private suspend fun resetKey(dcId: Int) {
-        dropSessions(dcId)
-        if (lock.withLock { dcId !in stored.authKeys }) return
-        log("auth key of dc $dcId rejected, creating a new one")
-        lock.withLock {
-            stored = stored.copy(
-                authKeys = stored.authKeys - dcId,
-                salts = stored.salts - dcId,
-                authorizedDcs = stored.authorizedDcs - dcId,
-                userId = if (dcId == stored.homeDcId) null else stored.userId,
-            )
+    /** drops the key [rejectedKeyId] of [dcId] (null: whatever key is stored); a key replaced meanwhile stays */
+    private suspend fun resetKey(dcId: Int, rejectedKeyId: Long?) {
+        val removed = lock.withLock {
+            val storedId = stored.authKeys[dcId]?.let { AuthKey(it).id }
+            if (storedId == null || (rejectedKeyId != null && storedId != rejectedKeyId)) {
+                null
+            } else {
+                stored = stored.copy(
+                    authKeys = stored.authKeys - dcId,
+                    salts = stored.salts - dcId,
+                    authorizedDcs = stored.authorizedDcs - dcId,
+                    userId = if (dcId == stored.homeDcId) null else stored.userId,
+                )
+                keyCreatedAt -= dcId
+                sessions.keys.filter { it.first == dcId && sessions[it]?.authKeyId == storedId }.mapNotNull { sessions.remove(it) }
+            }
         }
+        if (removed == null) {
+            // already replaced: only the sessions of the rejected key go
+            if (rejectedKeyId != null) dropSessions(dcId, rejectedKeyId)
+            return
+        }
+        removed.forEach { it.session.close() }
+        log("auth key of dc $dcId rejected, creating a new one")
         persist()
         eventFlow.tryEmit(ClientEvent.AuthKeyReset(dcId))
     }
 
-    private suspend fun dropSessions(dcId: Int) {
+    private suspend fun dropSessions(dcId: Int, authKeyId: Long? = null) {
         val removed = lock.withLock {
-            val keys = sessions.keys.filter { it.first == dcId }
+            val keys = sessions.keys.filter { it.first == dcId && (authKeyId == null || sessions[it]?.authKeyId == authKeyId) }
             keys.mapNotNull { sessions.remove(it) }
         }
         removed.forEach { it.session.close() }

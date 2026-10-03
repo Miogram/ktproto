@@ -1,22 +1,33 @@
 package cn.ellerotta.ktproto.integration
 
+import cn.ellerotta.ktproto.api.functions.auth.BindTempAuthKey
+import cn.ellerotta.ktproto.api.functions.users.GetUsers
+import cn.ellerotta.ktproto.api.types.InputUserSelf
+import cn.ellerotta.ktproto.crypto.AuthKey
 import cn.ellerotta.ktproto.crypto.SecureRandomSource
 import cn.ellerotta.ktproto.mtproto.functions.GetFutureSalts
 import cn.ellerotta.ktproto.mtproto.functions.Ping
 import cn.ellerotta.ktproto.session.AuthKeyExchange
+import cn.ellerotta.ktproto.session.AuthKeyUnknownException
 import cn.ellerotta.ktproto.session.DcAddress
 import cn.ellerotta.ktproto.session.MessageIdGenerator
 import cn.ellerotta.ktproto.session.MtProtoSession
+import cn.ellerotta.ktproto.session.ProtocolLogger
+import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.SessionConfig
 import cn.ellerotta.ktproto.session.TelegramServers
+import cn.ellerotta.ktproto.session.TemporaryKeys
 import cn.ellerotta.ktproto.transport.MtProtoTransport
 import cn.ellerotta.ktproto.transport.TcpConnection
 import cn.ellerotta.ktproto.transport.TransportOptions
 import cn.ellerotta.ktproto.transport.TransportProtocol
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 /** auth key exchange and mtproto rpcs against the telegram test servers, no api id needed */
@@ -77,5 +88,57 @@ class AuthKeyExchangeIT {
             println("future salts: ${salts.salts.size}, server time ${salts.now}")
         }
         session.close()
+    }
+
+    private fun pfsSession(dc: DcAddress, permanent: AuthKey, ids: MessageIdGenerator, log: MutableList<String>, nonceDelta: Long = 0L) = MtProtoSession(
+        permanent, 0L, ids, random,
+        connect = { MtProtoTransport.connect(dc.host, dc.port, TransportOptions(), TcpConnection.factory(), random) },
+        config = SessionConfig(fetchFutureSalts = false),
+        logger = ProtocolLogger { line -> log += line; printLogger.log(line) },
+        temporaryKeys = TemporaryKeys(
+            TelegramServers.testKeys(),
+            handshakeDcId = { dc.handshakeDcId },
+            bind = { permAuthKeyId, nonce, expiresAt, encryptedMessage -> BindTempAuthKey(permAuthKeyId, nonce + nonceDelta, expiresAt, encryptedMessage) },
+        ),
+    ).also { it.start() }
+
+    private suspend fun permanentKey(dc: DcAddress, ids: MessageIdGenerator): AuthKey = withTimeout(60_000) {
+        val transport = MtProtoTransport.connect(dc.host, dc.port, TransportOptions(), TcpConnection.factory(), random)
+        try {
+            AuthKeyExchange(transport, TelegramServers.testKeys(), dc.handshakeDcId, random, ids).run().authKey
+        } finally {
+            transport.close()
+        }
+    }
+
+    @Test
+    fun temporaryKeyIsBound() = runBlocking {
+        val dc = TelegramServers.testDcs().first { it.id == 2 }
+        val ids = MessageIdGenerator()
+        val permanent = permanentKey(dc, ids)
+        val log = CopyOnWriteArrayList<String>()
+        val session = pfsSession(dc, permanent, ids, log)
+        withTimeout(60_000) {
+            // an unbound temporary key would get AUTH_KEY_PERM_EMPTY; bound, the call reaches the (not logged in) account
+            val error = assertFailsWith<RpcException> { session.invoke(GetUsers(listOf(InputUserSelf))) }
+            println("users.getUsers on the bound temporary key: ${error.code} ${error.errorMessage}")
+            assertNotEquals("AUTH_KEY_PERM_EMPTY", error.errorMessage)
+        }
+        assertTrue(log.any { it.startsWith("temporary key ") && it.endsWith(" bound") })
+        session.close()
+    }
+
+    @Test
+    fun wrongBindingIsRejected() = runBlocking {
+        val dc = TelegramServers.testDcs().first { it.id == 2 }
+        val ids = MessageIdGenerator()
+        val permanent = permanentKey(dc, ids)
+        val log = CopyOnWriteArrayList<String>()
+        // the request carries another nonce than the encrypted binding message
+        val session = pfsSession(dc, permanent, ids, log, nonceDelta = 1L)
+        withTimeout(60_000) {
+            assertFailsWith<AuthKeyUnknownException> { session.invoke(GetUsers(listOf(InputUserSelf))) }
+        }
+        assertTrue(log.any { it.contains("ENCRYPTED_MESSAGE_INVALID") })
     }
 }

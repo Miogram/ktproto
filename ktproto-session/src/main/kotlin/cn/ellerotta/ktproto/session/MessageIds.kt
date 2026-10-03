@@ -38,6 +38,9 @@ public class MessageIdGenerator(private val clock: Clock = Clock.System) {
     /** server time in seconds, as the generator sees it */
     public fun serverTimeSeconds(): Long = (clock.nowMillis() + timeOffsetMillis) / 1000
 
+    /** local time of the generator's clock in milliseconds, without the server offset */
+    public fun localMillis(): Long = clock.nowMillis()
+
     /** sets the offset from a server unix time in seconds (for example `server_time`) */
     public fun syncWithServerTime(serverTimeSeconds: Long) {
         timeOffsetMillis = serverTimeSeconds * 1000 - clock.nowMillis()

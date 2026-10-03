@@ -6,6 +6,7 @@ import cn.ellerotta.ktproto.crypto.RandomSource
 import cn.ellerotta.ktproto.mtproto.functions.GetFutureSalts
 import cn.ellerotta.ktproto.mtproto.functions.PingDelayDisconnect
 import cn.ellerotta.ktproto.mtproto.types.BadMsgNotification
+import cn.ellerotta.ktproto.mtproto.types.BindAuthKeyInner
 import cn.ellerotta.ktproto.mtproto.types.BadServerSalt
 import cn.ellerotta.ktproto.mtproto.types.FutureSalt
 import cn.ellerotta.ktproto.mtproto.types.FutureSalts
@@ -61,6 +62,8 @@ public data class SessionConfig(
     val maxContainerMessages: Int = 100,
     /** log whole requests with their fields; off by default because they hold codes, hashes and tokens */
     val logRequestBodies: Boolean = false,
+    /** `expires_in` of temporary keys with perfect forward secrecy, see https://core.telegram.org/api/pfs */
+    val temporaryKeySeconds: Int = 86_400,
 )
 
 /** receives one line per protocol event; used for the live log of the sample app */
@@ -77,7 +80,7 @@ public sealed interface SessionEvent {
     /** the server created a new session; updates may have been lost (`new_session_created`) */
     public data class NewSession(val firstMessageId: Long) : SessionEvent
 
-    /** the server does not know the auth key any more (transport error -404) */
+    /** the server does not know the auth key any more (transport error -404, or the permanent key on binding) */
     public data object AuthKeyInvalid : SessionEvent
 
     /** the salts of the auth key changed; stored with the key so a restored session skips `bad_server_salt` */
@@ -90,7 +93,13 @@ public sealed interface SessionEvent {
  */
 public data class ServerSalts(val current: Long, val future: List<FutureSalt> = emptyList())
 
-/** an encrypted MTProto 2.0 session, see https://core.telegram.org/mtproto/description */
+/**
+ * an encrypted MTProto 2.0 session, see https://core.telegram.org/mtproto/description
+ *
+ * [authKey] is the permanent key. without [temporaryKeys] messages are encrypted with it; with
+ * them every connection gets a temporary key bound to it (perfect forward secrecy).
+ * [connectionInit] wraps the first api call after each new or newly bound key
+ */
 @InternalKtprotoApi
 public class MtProtoSession(
     private val authKey: AuthKey,
@@ -102,6 +111,8 @@ public class MtProtoSession(
     private val logger: ProtocolLogger? = null,
     private val clock: Clock = Clock.System,
     initialFutureSalts: List<FutureSalt> = emptyList(),
+    private val temporaryKeys: TemporaryKeys? = null,
+    private val connectionInit: ConnectionInit? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val events = Channel<Event>(Channel.UNLIMITED)
@@ -142,27 +153,51 @@ public class MtProtoSession(
     private var closed = false
     private var fetchedSalts = false
 
+    // the key messages are encrypted with: the permanent key, or with pfs the temporary one
+    private var key: AuthKey = authKey
+
+    @Volatile
+    private var temporaryKeyNeeded = temporaryKeys != null
+
+    @Volatile
+    private var temporaryExpiresAtMillis = 0L
+    private var bound = temporaryKeys == null
+    private var bindPending: Pending? = null
+    private var bindExpiresAt = 0
+    private var rebindAtMillis = 0L
+    private var initNeeded = connectionInit != null
+    private var initCarrier: Pending? = null
+    private val forceRenewMillis = minOf(FORCE_RENEW_MILLIS, config.temporaryKeySeconds * 100L)
+
     /** the salt currently used for outgoing messages */
     public val currentSalt: Long get() = serverSalt
 
     private class Pending(
-        val body: ByteArray,
+        var body: ByteArray,
         val description: String,
         val decode: (TlReader) -> Any?,
         val deferred: CompletableDeferred<Any?>,
         val contentRelated: Boolean = true,
+        // an api call, which may carry initConnection
+        val function: TlFunction<*>? = null,
+        // builds the body for a msg_id (the binding message must contain it)
+        val build: ((Long) -> ByteArray)? = null,
     ) {
         var messageId = 0L
         var seqNo = 0
         var sentAt = 0L
         var acked = false
+        var wrapped = false
+        var retried = false
     }
+
+    private class TemporaryKey(val result: AuthKeyResult, val expiresAt: Int)
 
     private sealed interface Event {
         class Send(val pending: Pending) : Event
         class Cancel(val pending: Pending) : Event
         class Incoming(val payload: ByteArray, val connection: Int) : Event
-        class Connected(val transport: MtProtoTransport, val connection: Int) : Event
+        class Connected(val transport: MtProtoTransport, val connection: Int, val temporaryKey: TemporaryKey?) : Event
         class Disconnected(val connection: Int, val cause: Throwable) : Event
         class Fatal(val cause: MtProtoException) : Event
         data object Tick : Event
@@ -192,7 +227,7 @@ public class MtProtoSession(
             config.logRequestBodies -> function.toString().take(MAX_LOG)
             else -> requestName(function.toString())
         }
-        val pending = Pending(function.toByteArray(), description, { function.decodeResult(it) }, deferred)
+        val pending = Pending(function.toByteArray(), description, { function.decodeResult(it) }, deferred, function = function)
         if (!events.trySend(Event.Send(pending)).isSuccess) throw SessionClosedException()
         try {
             @Suppress("UNCHECKED_CAST")
@@ -243,7 +278,23 @@ public class MtProtoSession(
                 continue
             }
             loopTransport = t
-            events.send(Event.Connected(t, id))
+            val temporary = if (temporaryKeys != null && (temporaryKeyNeeded || clock.nowMillis() >= temporaryExpiresAtMillis - forceRenewMillis)) {
+                try {
+                    createTemporaryKey(t, temporaryKeys).also { temporaryKeyNeeded = false }
+                } catch (e: CancellationException) {
+                    t.close()
+                    throw e
+                } catch (e: Exception) {
+                    log("temporary key exchange failed: ${e.message}")
+                    t.close()
+                    stateFlow.value = SessionState.Disconnected
+                    backoff = pause(backoff)
+                    continue
+                }
+            } else {
+                null
+            }
+            events.send(Event.Connected(t, id, temporary))
             try {
                 while (true) {
                     when (val packet = t.receive()) {
@@ -260,7 +311,11 @@ public class MtProtoSession(
                 throw e
             } catch (e: TransportErrorException) {
                 t.close()
-                if (e.code == 404) {
+                if (e.code == 404 && temporaryKeys != null) {
+                    // temporary keys live in the server's ram and may vanish at any time
+                    log("temporary key unknown to the server, creating a new one")
+                    temporaryKeyNeeded = true
+                } else if (e.code == 404) {
                     events.send(Event.Fatal(e))
                     return
                 }
@@ -278,6 +333,19 @@ public class MtProtoSession(
     private suspend fun pause(backoff: Long): Long {
         if (withTimeoutOrNull(backoff) { wake.receive() } != null) return config.reconnectDelayMillis
         return minOf(backoff * 2, config.maxReconnectDelayMillis)
+    }
+
+    /** runs the key exchange with `p_q_inner_data_temp_dc` on [t], see https://core.telegram.org/mtproto/auth_key */
+    private suspend fun createTemporaryKey(t: MtProtoTransport, keys: TemporaryKeys): TemporaryKey {
+        val expiresIn = config.temporaryKeySeconds
+        val startedAt = messageIds.localMillis()
+        val result = AuthKeyExchange(
+            t, keys.serverKeys, keys.handshakeDcId(), random, messageIds, expiresIn = expiresIn,
+            listener = { log("temporary key: $it") },
+        ).run()
+        // expires_at counts from the request, in server time
+        val expiresAt = (startedAt + messageIds.timeOffsetMillis) / 1000 + expiresIn
+        return TemporaryKey(result, expiresAt.toInt())
     }
 
     @Volatile
@@ -313,6 +381,7 @@ public class MtProtoSession(
                 sent.remove(event.pending.messageId)
                 outbox.remove(event.pending)
                 resendSameId.remove(event.pending)
+                if (event.pending === initCarrier) initLost()
             }
             is Event.Connected -> onConnected(event)
             is Event.Disconnected -> if (event.connection == connectionId) {
@@ -321,11 +390,7 @@ public class MtProtoSession(
                 stateFlow.value = SessionState.Disconnected
             }
             is Event.Incoming -> if (event.connection == connectionId) onPayload(event.payload)
-            is Event.Fatal -> {
-                log("fatal: ${event.cause.message}")
-                eventFlow.tryEmit(SessionEvent.AuthKeyInvalid)
-                shutdown(event.cause)
-            }
+            is Event.Fatal -> fatal(event.cause)
             Event.Tick -> onTick()
             Event.Close -> shutdown(SessionClosedException())
         }
@@ -338,11 +403,16 @@ public class MtProtoSession(
         lastReceivedAt = clock.nowMillis()
         lastPingAt = clock.nowMillis()
         stateFlow.value = SessionState.Connected
+        val temporary = event.temporaryKey
+        if (temporary != null) {
+            installTemporaryKey(temporary)
+        } else {
+            // everything sent on the previous connection may be lost: send it again
+            val unanswered = sent.values.sortedBy { it.messageId }
+            sent.clear()
+            unanswered.forEach { requeue(it, sameId = isFresh(it.messageId)) }
+        }
         log("connected (session ${sessionId.toULong().toString(16)})")
-        // everything sent on the previous connection may be lost: send it again
-        val unanswered = sent.values.sortedBy { it.messageId }
-        sent.clear()
-        unanswered.forEach { requeue(it, sameId = isFresh(it.messageId)) }
         if (config.fetchFutureSalts && !fetchedSalts) {
             fetchedSalts = true
             val request = GetFutureSalts(num = 32)
@@ -350,6 +420,86 @@ public class MtProtoSession(
                 Pending(request.toByteArray(), "get_future_salts", { r -> FutureSalts.decode(r).also { storeSalts(it) } }, CompletableDeferred()),
             )
         }
+    }
+
+    /** a new temporary key starts a new server session whose first message is the binding */
+    private fun installTemporaryKey(temporary: TemporaryKey) {
+        key = temporary.result.authKey
+        temporaryExpiresAtMillis = clock.nowMillis() + config.temporaryKeySeconds * 1000L
+        bindExpiresAt = temporary.expiresAt
+        serverSalt = temporary.result.serverSalt
+        futureSalts = emptyList()
+        fetchedSalts = false
+        sessionId = random.nextLong()
+        seqNo.reset()
+        received.clear()
+        containers.clear()
+        pendingAcks.clear()
+        bound = false
+        rebindAtMillis = 0L
+        initNeeded = connectionInit != null
+        initCarrier = null
+        val oldBind = bindPending
+        bindPending = null
+        outbox.remove(oldBind)
+        // nothing unanswered reached the new session: send it again after the binding, with new ids
+        val unanswered = (sent.values + resendSameId).filter { it !== oldBind }.sortedBy { it.messageId }
+        sent.clear()
+        resendSameId.clear()
+        unanswered.forEach { requeue(it, sameId = false) }
+        enqueueBind()
+        log("temporary key ${key.id.toULong().toString(16)} for permanent key ${authKey.id.toULong().toString(16)}, expires at $bindExpiresAt")
+    }
+
+    /** queues `auth.bindTempAuthKey`, see https://core.telegram.org/method/auth.bindTempAuthKey */
+    private fun enqueueBind() {
+        val keys = temporaryKeys ?: return
+        val temporary = key
+        val nonce = random.nextLong()
+        val expiresAt = bindExpiresAt
+        // the binding message repeats the msg_id and session of the request, so it is built when the msg_id is known
+        val pending = Pending(ByteArray(0), "auth.bindTempAuthKey", { it.readBool() }, CompletableDeferred(), build = { messageId ->
+            val inner = BindAuthKeyInner(nonce, temporary.id, authKey.id, sessionId, expiresAt)
+            keys.bind(authKey.id, nonce, expiresAt, BindingMessages.encrypt(authKey, inner, messageId, random)).toByteArray()
+        })
+        bindPending = pending
+        outbox.addFirst(pending)
+    }
+
+    private fun onBindResult(error: Throwable?, value: Any?) {
+        bindPending = null
+        when {
+            error == null && value == true -> {
+                bound = true
+                log("temporary key ${key.id.toULong().toString(16)} bound")
+            }
+            error is RpcException && error.errorMessage == "ENCRYPTED_MESSAGE_INVALID" -> {
+                val created = temporaryKeys?.permanentKeyCreatedAtMillis ?: 0L
+                if (created != 0L && clock.nowMillis() - created < NEW_KEY_MILLIS) {
+                    // a permanent key younger than 60 s may not have reached every server yet
+                    log("binding rejected for a new permanent key, binding again")
+                    rebindAtMillis = clock.nowMillis() + REBIND_DELAY_MILLIS
+                } else {
+                    fatal(AuthKeyUnknownException("the server does not know the permanent auth key (ENCRYPTED_MESSAGE_INVALID)"))
+                }
+            }
+            else -> {
+                log("binding failed (${error?.message ?: "false"}), creating a new temporary key")
+                renewTemporaryKey()
+            }
+        }
+    }
+
+    private fun renewTemporaryKey() {
+        if (temporaryKeyNeeded) return
+        temporaryKeyNeeded = true
+        transport?.close() // the connection loop reconnects with a new key exchange
+    }
+
+    private fun fatal(cause: MtProtoException) {
+        log("fatal: ${cause.message}")
+        eventFlow.tryEmit(SessionEvent.AuthKeyInvalid)
+        shutdown(cause)
     }
 
     private fun shutdown(cause: MtProtoException) {
@@ -369,6 +519,19 @@ public class MtProtoSession(
     private fun onTick() {
         val now = clock.nowMillis()
         val t = transport ?: return
+        if (rebindAtMillis != 0L && now >= rebindAtMillis) {
+            rebindAtMillis = 0L
+            enqueueBind()
+        }
+        if (temporaryKeys != null && bound && !temporaryKeyNeeded) {
+            val left = temporaryExpiresAtMillis - now
+            val idle = sent.values.none { it.function != null } && outbox.none { it.function != null }
+            if (left <= forceRenewMillis || (idle && left <= config.temporaryKeySeconds * 250L)) {
+                log("temporary key expires in ${left / 1000} s, creating a new one")
+                renewTemporaryKey()
+                return
+            }
+        }
         if (now - lastPingAt >= config.pingIntervalMillis) {
             lastPingAt = now
             val ping = PingDelayDisconnect(pingId = random.nextLong(), disconnectDelay = config.pingDisconnectDelaySeconds)
@@ -406,6 +569,7 @@ public class MtProtoSession(
     private suspend fun flush(forceAcks: Boolean) {
         val t = transport ?: return
         val now = clock.nowMillis()
+        if (!bound) return flushBind(t, now)
         while (outbox.isNotEmpty() || resendSameId.isNotEmpty() || pendingAcks.isNotEmpty()) {
             val hasPayload = outbox.isNotEmpty() || resendSameId.isNotEmpty()
             val acksDue = forceAcks || pendingAcks.size >= ACK_THRESHOLD ||
@@ -434,6 +598,7 @@ public class MtProtoSession(
                 val p = outbox.removeFirst()
                 p.messageId = messageIds.next()
                 p.seqNo = seqNo.next(p.contentRelated)
+                prepare(p)
                 p.sentAt = now
                 p.acked = false
                 sent[p.messageId] = p
@@ -460,15 +625,63 @@ public class MtProtoSession(
                 logLazy { "-> msg_container of ${batch.size} (msg ${containerId.toULong().toString(16)})" }
                 Triple(containerId, seqNo.next(contentRelated = false), w.toByteArray())
             }
-            val payload = EncryptedMessages.encrypt(authKey, pickSalt(), sessionId, messageId, seq, body, random, fromServer = false)
-            try {
-                t.send(payload)
-            } catch (e: Exception) {
-                log("send failed: ${e.message}")
-                t.close() // the connection loop reconnects and everything unanswered is re-sent
-                return
-            }
+            if (!send(t, messageId, seq, body)) return
         }
+    }
+
+    /** with pfs nothing but the binding may use an unbound temporary key; it goes alone */
+    private suspend fun flushBind(t: MtProtoTransport, now: Long) {
+        val p = bindPending ?: return
+        if (!resendSameId.remove(p)) {
+            if (!outbox.remove(p)) return
+            p.messageId = messageIds.next()
+            p.seqNo = seqNo.next(contentRelated = true)
+            prepare(p)
+        }
+        p.sentAt = now
+        p.acked = false
+        sent[p.messageId] = p
+        logLazy { "-> auth.bindTempAuthKey (msg ${p.messageId.toULong().toString(16)})" }
+        send(t, p.messageId, p.seqNo, p.body)
+    }
+
+    /** sets the body for the msg_id just assigned: the binding message, or initConnection around the first api call */
+    private fun prepare(p: Pending) {
+        val build = p.build
+        if (build != null) {
+            p.body = build(p.messageId)
+            return
+        }
+        val init = connectionInit ?: return
+        val function = p.function ?: return
+        val wrap = if (initNeeded) {
+            initNeeded = false
+            initCarrier = p
+            true
+        } else {
+            p === initCarrier
+        }
+        if (wrap != p.wrapped) {
+            p.body = if (wrap) init.wrap(function).toByteArray() else function.toByteArray()
+            p.wrapped = wrap
+        }
+    }
+
+    private fun initLost() {
+        initCarrier = null
+        initNeeded = true
+    }
+
+    private suspend fun send(t: MtProtoTransport, messageId: Long, seq: Int, body: ByteArray): Boolean {
+        val payload = EncryptedMessages.encrypt(key, pickSalt(), sessionId, messageId, seq, body, random, fromServer = false)
+        try {
+            t.send(payload)
+        } catch (e: Exception) {
+            log("send failed: ${e.message}")
+            t.close() // the connection loop reconnects and everything unanswered is re-sent
+            return false
+        }
+        return true
     }
 
     private fun pickSalt(): Long {
@@ -485,13 +698,15 @@ public class MtProtoSession(
     }
 
     private fun saltsChanged() {
+        // the salts of a temporary key die with it, only those of the permanent key are kept
+        if (temporaryKeys != null) return
         eventFlow.tryEmit(SessionEvent.SaltsChanged(ServerSalts(serverSalt, futureSalts)))
     }
 
 
     private fun onPayload(payload: ByteArray) {
         val message = try {
-            EncryptedMessages.decrypt(authKey, payload, fromServer = true)
+            EncryptedMessages.decrypt(key, payload, fromServer = true)
         } catch (e: InvalidMessageException) {
             // security guidelines: discard the message and reconnect
             log("discarding invalid message: ${e.message}")
@@ -619,23 +834,44 @@ public class MtProtoSession(
         val reader = try {
             raw.unwrapGzipPacked()
         } catch (e: TlDecodeException) {
-            pending.deferred.completeExceptionally(MtProtoException("cannot unpack result", e))
-            return
+            return finish(pending, MtProtoException("cannot unpack result", e), null)
         }
         if (reader.remaining >= 4 && reader.peekInt() == RpcError.CONSTRUCTOR_ID) {
             val error = RpcError.decode(reader)
             log("<- rpc_error ${error.errorCode} ${error.errorMessage} for ${pending.description}")
-            pending.deferred.completeExceptionally(RpcException.of(error.errorCode, error.errorMessage))
-            return
+            if (temporaryKeys != null && error.errorMessage == "AUTH_KEY_PERM_EMPTY" && !pending.retried && pending !== bindPending) {
+                // the server no longer has the binding: bind a new temporary key and send again once
+                pending.retried = true
+                requeue(pending, sameId = false)
+                renewTemporaryKey()
+                return
+            }
+            if (connectionInit != null && error.errorMessage == "CONNECTION_NOT_INITED" && !pending.retried && pending !== initCarrier) {
+                // a call overtook the one carrying initConnection: send it again, wrapped if init is still missing
+                pending.retried = true
+                if (initCarrier == null) initNeeded = true
+                requeue(pending, sameId = false)
+                return
+            }
+            return finish(pending, RpcException.of(error.errorCode, error.errorMessage), null)
         }
         try {
             val value = pending.decode(reader)
             logLazy { "<- result ${value.toString().take(MAX_LOG)}" }
-            pending.deferred.complete(value)
+            finish(pending, null, value)
         } catch (e: TlDecodeException) {
             log("<- undecodable result for ${pending.description}: ${e.message}")
-            pending.deferred.completeExceptionally(MtProtoException("cannot decode result: ${e.message}", e))
+            finish(pending, MtProtoException("cannot decode result: ${e.message}", e), null)
         }
+    }
+
+    private fun finish(pending: Pending, error: Throwable?, value: Any?) {
+        if (error == null) pending.deferred.complete(value) else pending.deferred.completeExceptionally(error)
+        if (pending === initCarrier) {
+            // initConnection counts once a wrapped call succeeded; otherwise the next call carries it
+            if (error == null) initCarrier = null else initLost()
+        }
+        if (pending === bindPending) onBindResult(error, value)
     }
 
     private fun complete(requestId: Long, value: Any?) {
@@ -677,7 +913,7 @@ public class MtProtoSession(
                 all.forEach { requeue(it, sameId = false) }
                 log("started new session ${sessionId.toULong().toString(16)}")
             }
-            else -> targets.forEach { it.deferred.completeExceptionally(BadMessageException(code)) }
+            else -> targets.forEach { finish(it, BadMessageException(code), null) }
         }
     }
 
@@ -717,6 +953,9 @@ public class MtProtoSession(
         const val FRESH_SECONDS = 250L
         const val SALT_MARGIN_SECONDS = 60L
         const val MAX_LOG = 300
+        const val FORCE_RENEW_MILLIS = 60_000L
+        const val NEW_KEY_MILLIS = 60_000L
+        const val REBIND_DELAY_MILLIS = 1_000L
     }
 }
 

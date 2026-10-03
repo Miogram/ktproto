@@ -146,10 +146,10 @@ class TelegramClientTest {
         assertEquals(user.id, saved.userId)
         assertTrue(saved.authKeys.containsKey(2))
 
-        val handshakes = cluster.dc(2).events.count { it == "req_pq_multi" }
+        val handshakes = cluster.dc(2).events.count { it.startsWith("dh_gen_ok") }
         val second = TelegramClient(config(cluster, FileSessionStorage(file)))
         second.connect()
-        assertEquals(handshakes, cluster.dc(2).events.count { it == "req_pq_multi" }, "no new key exchange")
+        assertEquals(handshakes, cluster.dc(2).events.count { it.startsWith("dh_gen_ok") }, "no new permanent key")
         assertEquals(user.id, second.userId)
         val users = second.invoke(GetUsers(listOf(InputUserSelf)))
         assertEquals(user.id, (users.single() as User).id)
@@ -161,7 +161,8 @@ class TelegramClientTest {
 
     @Test
     fun rejectedKeyIsReplaced() = test { cluster ->
-        val client = TelegramClient(config(cluster))
+        // without pfs the permanent key is used directly and its loss shows as transport error -404
+        val client = TelegramClient(config(cluster).copy(perfectForwardSecrecy = false))
         client.connect()
         cluster.dc(2).authKeys.clear()
         val reset = async { client.events.first { it is ClientEvent.AuthKeyReset } }

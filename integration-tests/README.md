@@ -12,7 +12,9 @@ the task is not part of `check`. tests that need an api id read it from the envi
 credentials
 
 - `AuthKeyExchangeIT`: key exchange on dc 1, 2 and 3; every transport, plain and obfuscated;
-  `ping` and `get_future_salts` over the encrypted session (no api id needed)
+  `ping` and `get_future_salts` over the encrypted session; a temporary key bound with
+  `auth.bindTempAuthKey` and used for a call, and a binding with a wrong nonce rejected with
+  `ENCRYPTED_MESSAGE_INVALID` (no api id needed)
 - `ClientIT.configGzipAndPhoneMigration`: `help.getConfig`, `help.getNearestDc`,
   `help.getCountriesList` (gzip_packed), and a real `PHONE_MIGRATE_3` handled by the client
 - `ClientIT.loginMessagesAndFiles`: test number login (`99966XYYYY`), sign up, send to saved

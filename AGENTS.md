@@ -155,10 +155,19 @@ every change updates, in the same commit:
   api ids (journal 0017); `ClientIT.loginMessagesAndFiles` is skipped for that reason. do not
   "fix" it by changing the code logic, it is a server side limit
 - the salts of each key are stored with it (`StoredSession` version 2, journal 0040); a restored
-  key starts with them. a `bad_server_salt` on start means the stored salts expired, not a bug.
+  key starts with them, but only without pfs: with pfs every connection starts with the salt of
+  a fresh temporary key. a `bad_server_salt` on start means the stored salts expired, not a bug.
   `StoredSession.decode` must keep reading every older version
 - `SESSION_PASSWORD_NEEDED` and `AUTH_KEY_PERM_EMPTY` are 401 but not logouts; only the errors in
   `TelegramClient.LOGOUT_ERRORS` from the home dc end the login (journal 0038)
+- perfect forward secrecy is on by default (ADR 0006, journal 0041): the permanent key never
+  encrypts a message. fake server tests that clear `authKeys` or count handshakes must expect
+  the temporary key exchanges (`temporary key <id>` events, `dh_gen_ok` only for permanent
+  keys); a lost permanent key shows as `ENCRYPTED_MESSAGE_INVALID` on binding, and a key this
+  client created less than 60 s ago is bound again instead of dropped, so such a test needs a
+  restored key or `perfectForwardSecrecy = false`
+- `initConnection` is added by the session (`ConnectionInit`) to the first api call after each
+  new or newly bound key; do not wrap calls in `TelegramClient` again
 - the protocol log prints request names only; full bodies need
   `SessionConfig(logRequestBodies = true)` and must never be on by default (they contain the
   api hash, login codes and tokens)
@@ -204,6 +213,9 @@ commit) before starting the next
 10. **kotlin multiplatform** (only if asked): the protocol modules are jvm only because crypto
     uses `javax.crypto` and transport uses `java.net`. it would need expect/actual for aes, sha,
     random and sockets. do not start this without a decision record
+11. **pfs follow-ups**: renew the temporary key on a second connection before the old one
+    expires (no reconnect), and store the creation time of permanent keys so the 60 s rule of
+    /api/pfs also holds right after a restart
 
 ## definition of done
 

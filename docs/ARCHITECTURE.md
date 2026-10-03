@@ -61,6 +61,22 @@ caller --invoke(fn)--> event channel --> session actor --encrypt--> transport --
 the actor is the only owner of msg_ids, seq_no, salts, pending requests and acks, so the
 session needs no locks; callers suspend on a `CompletableDeferred` per request
 
+with perfect forward secrecy ([ADR 0006](decisions/0006-perfect-forward-secrecy.md)) the
+connection loop runs a temporary key exchange on each new connection that needs a key and hands
+the key to the actor with the connection:
+
+```
+connection loop: connect --> p_q_inner_data_temp_dc exchange --Connected(transport, temporary key)--> actor
+actor: new session_id and seq_no --> auth.bindTempAuthKey alone (binding message built for its msg_id)
+       --> bound: queued calls flow, the first one wrapped in invokeWithLayer(initConnection(...))
+tick: renew before expiry --> close --> loop reconnects with a new key
+-404 / binding errors --> new temporary key;  ENCRYPTED_MESSAGE_INVALID --> AuthKeyInvalid, the client replaces the permanent key
+```
+
+`TelegramClient` creates and stores the permanent key per dc as before and gives each session
+(main, download, upload) a `TemporaryKeys` with the bind function from `ktproto-api` and a
+`ConnectionInit`; the session module itself does not depend on the api schema
+
 ## updates
 
 ```

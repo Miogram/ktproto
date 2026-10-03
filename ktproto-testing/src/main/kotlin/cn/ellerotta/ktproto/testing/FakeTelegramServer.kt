@@ -160,6 +160,35 @@ public class FakeTelegramServer(
     /** the current salt of the auth key [authKeyId], starting with the one of the key exchange */
     internal fun saltOf(authKeyId: Long): Long = salts.getOrPut(authKeyId) { random.nextLong() }
 
+    internal val temporaryKeys = ConcurrentHashMap<Long, TemporaryKeyState>()
+
+    /** the key [authKeyId] if the server knows it; an expired temporary key is forgotten */
+    internal fun liveKey(authKeyId: Long): AuthKey? {
+        val temporary = temporaryKeys[authKeyId]
+        if (temporary != null && System.currentTimeMillis() / 1000 >= temporary.expiresAt) {
+            events += "temporary key expired"
+            forget(authKeyId)
+            return null
+        }
+        return authKeys[authKeyId]
+    }
+
+    private fun forget(authKeyId: Long) {
+        temporaryKeys.remove(authKeyId)
+        authKeys.remove(authKeyId)
+        salts.remove(authKeyId)
+    }
+
+    /** temporary keys that are bound, mapped to their permanent key ids */
+    public fun boundKeys(): Map<Long, Long> = temporaryKeys.mapNotNull { (temporary, state) ->
+        state.permanentKeyId?.takeIf { authKeys.containsKey(temporary) }?.let { temporary to it }
+    }.toMap()
+
+    /** forgets every temporary key like a server restart: they live in ram only (https://core.telegram.org/api/pfs) */
+    public fun forgetTemporaryKeys() {
+        temporaryKeys.keys.toList().forEach { forget(it) }
+    }
+
     /** pushes [update] to every connection that has an encrypted session */
     public suspend fun push(update: TlObject) {
         connections.forEach { it.push(update) }
@@ -254,8 +283,14 @@ public class FakeTelegramServer(
                     val data = rsaUnpad(request.encryptedData, key.modulus, key.privateExponent)
                     val innerReader = TlReader(data)
                     val (newNonce, dc) = when (innerReader.peekInt()) {
-                        PQInnerDataDc.CONSTRUCTOR_ID -> PQInnerDataDc.decode(innerReader).let { it.newNonce to it.dc }
-                        PQInnerDataTempDc.CONSTRUCTOR_ID -> PQInnerDataTempDc.decode(innerReader).let { it.newNonce to it.dc }
+                        PQInnerDataDc.CONSTRUCTOR_ID -> PQInnerDataDc.decode(innerReader).let {
+                            state.expiresIn = null
+                            it.newNonce to it.dc
+                        }
+                        PQInnerDataTempDc.CONSTRUCTOR_ID -> PQInnerDataTempDc.decode(innerReader).let {
+                            state.expiresIn = it.expiresIn
+                            it.newNonce to it.dc
+                        }
                         else -> error("unexpected inner data")
                     }
                     val expected = if (connection.media) -address.handshakeDcId else address.handshakeDcId
@@ -303,7 +338,13 @@ public class FakeTelegramServer(
                     if (state.retried) require(inner.retryId != 0L) { "retry_id must be set after dh_gen_retry" }
                     authKeys[authKey.id] = authKey
                     salts[authKey.id] = MtProtoKdf.initialServerSalt(state.newNonce, state.serverNonce)
-                    events += "dh_gen_ok ${authKey.id}"
+                    val expiresIn = state.expiresIn
+                    if (expiresIn != null) {
+                        temporaryKeys[authKey.id] = TemporaryKeyState(System.currentTimeMillis() / 1000 + expiresIn)
+                        events += "temporary key ${authKey.id} for $expiresIn s"
+                    } else {
+                        events += "dh_gen_ok ${authKey.id}"
+                    }
                     connection.sendPlain(DhGenOk(state.nonce, state.serverNonce, MtProtoKdf.newNonceHash(state.newNonce, 1, authKey)))
                 }
                 else -> {
@@ -323,4 +364,5 @@ internal class HandshakeState {
     var pq: BigInteger = BigInteger.ZERO
     var a: BigInteger = BigInteger.ZERO
     var retried = false
+    var expiresIn: Int? = null
 }

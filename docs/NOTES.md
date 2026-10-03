@@ -70,7 +70,12 @@ see [decisions/](decisions/) for ADRs
 - the salts of each auth key are stored with it: the current salt and the future salts with
   their validity. a restored key starts with a future salt valid now, otherwise the stored
   current one; a stale salt costs one `bad_server_salt`, after which the new one is stored. the
-  salts are saved when they change, never per message
+  salts are saved when they change, never per message. with pfs they are not used: each
+  connection starts with the salt of its temporary key, which is never stored
+- perfect forward secrecy is on by default (ADR 0006): one temporary key per session and
+  connection, kept in memory only, 24 h lifetime, renewed before it expires. the creation time
+  of permanent keys is known only for keys created since the client started; a restored key
+  counts as older than 60 s, so `ENCRYPTED_MESSAGE_INVALID` right after a restart drops it
 
 ## publishing
 
@@ -154,6 +159,15 @@ done for every module before the first release
   encrypts the file like the session (aes-256-gcm, own keystore key `ktproto-peers-<name>`,
   file name as associated data) and keeps it in `noBackupFilesDir`; `FilePeerStorage` is the
   plaintext jvm variant. a file that does not decrypt loads as an empty cache
+- perfect forward secrecy (https://core.telegram.org/api/pfs): with the default
+  `perfectForwardSecrecy = true` the permanent key only binds temporary keys and never encrypts
+  a message, so a stolen session file does not decrypt recorded traffic of earlier connections.
+  the temporary key exchange runs every check of the permanent one. the binding message uses
+  mtproto 1.0 only as /method/auth.bindTempAuthKey prescribes (sha1 `msg_key`, sha1 key
+  derivation) and only for that message; incoming messages are still checked as mtproto 2.0.
+  the fake server verifies the binding like telegram (key ids, `msg_key` in constant time,
+  seq_no 0, the msg_id of the request, nonce, temporary key, session and `expires_at`) and
+  refuses api calls on unbound keys with `AUTH_KEY_PERM_EMPTY`
 
 ## blockers
 

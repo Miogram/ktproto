@@ -68,6 +68,30 @@ public object MtProtoKdf {
         return aesKey to aesIv
     }
 
+    /**
+     * `msg_key` of mtproto 1.0: the lower 128 bits of SHA1(plaintext without padding); only for the
+     * binding message of `auth.bindTempAuthKey`, see https://core.telegram.org/mtproto/description_v1
+     */
+    public fun messageKeyV1(plaintext: ByteArray, length: Int = plaintext.size): ByteArray {
+        val digest = java.security.MessageDigest.getInstance("SHA-1")
+        digest.update(plaintext, 0, length)
+        return digest.digest().copyOfRange(4, 20)
+    }
+
+    /** `aes_key` and `aes_iv` of mtproto 1.0 (sha1_a to sha1_d), see https://core.telegram.org/mtproto/description_v1 */
+    public fun aesKeyIvV1(authKey: AuthKey, msgKey: ByteArray, fromServer: Boolean): Pair<ByteArray, ByteArray> {
+        require(msgKey.size == 16) { "msg_key must be 16 bytes" }
+        val x = if (fromServer) 8 else 0
+        val key = authKey.rawBytes()
+        val a = sha1(msgKey, key.copyOfRange(x, x + 32))
+        val b = sha1(key.copyOfRange(32 + x, 48 + x), msgKey, key.copyOfRange(48 + x, 64 + x))
+        val c = sha1(key.copyOfRange(64 + x, 96 + x), msgKey)
+        val d = sha1(msgKey, key.copyOfRange(96 + x, 128 + x))
+        val aesKey = a.copyOfRange(0, 8) + b.copyOfRange(8, 20) + c.copyOfRange(4, 16)
+        val aesIv = a.copyOfRange(8, 20) + b.copyOfRange(0, 8) + c.copyOfRange(16, 20) + d.copyOfRange(0, 8)
+        return aesKey to aesIv
+    }
+
     /** temporary AES key and IV of the auth key exchange, see https://core.telegram.org/mtproto/auth_key */
     public fun handshakeKeyIv(newNonce: ByteArray, serverNonce: ByteArray): Pair<ByteArray, ByteArray> {
         val nnSn = sha1(newNonce, serverNonce)

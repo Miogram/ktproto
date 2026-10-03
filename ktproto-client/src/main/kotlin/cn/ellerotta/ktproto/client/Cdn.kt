@@ -17,6 +17,7 @@ import cn.ellerotta.ktproto.crypto.RsaPublicKey
 import cn.ellerotta.ktproto.crypto.SecureRandomSource
 import cn.ellerotta.ktproto.crypto.constantTimeEquals
 import cn.ellerotta.ktproto.session.AuthKeyExchange
+import cn.ellerotta.ktproto.session.ConnectionInit
 import cn.ellerotta.ktproto.session.DcAddress
 import cn.ellerotta.ktproto.session.MessageIdGenerator
 import cn.ellerotta.ktproto.session.MtProtoException
@@ -163,7 +164,7 @@ internal class CdnConnections(private val client: TelegramClient) : AutoCloseabl
         } finally {
             transport.close()
         }
-        val session = MtProtoSession(result.authKey, result.serverSalt, messageIds, random, dialer::dial, config.session, config.logger)
+        val session = MtProtoSession(result.authKey, result.serverSalt, messageIds, random, dialer::dial, config.session, config.logger, connectionInit = connectionInit)
         session.start()
         CdnSession(session).also { sessions[dcId] = it }
     }
@@ -188,31 +189,25 @@ internal class CdnConnections(private val client: TelegramClient) : AutoCloseabl
         sessions.clear()
     }
 
-    /** a cdn session; the first call carries `initConnection` without the device details of the app */
-    private inner class CdnSession(val session: MtProtoSession) {
-        @Volatile private var initialized = false
-        private val initLock = Mutex()
+    /** a cdn session; the session puts `initConnection` without the device details of the app on its first call */
+    private class CdnSession(val session: MtProtoSession) {
+        suspend fun <R> call(function: TlFunction<R>): R = session.invoke(function)
+    }
 
-        suspend fun <R> call(function: TlFunction<R>): R {
-            if (initialized) return session.invoke(function)
-            return initLock.withLock {
-                if (initialized) return@withLock session.invoke(function)
-                val wrapped = InvokeWithLayer(
-                    layer = LAYER,
-                    query = InitConnection(
-                        apiId = client.config.apiId,
-                        deviceModel = CDN_PLACEHOLDER,
-                        systemVersion = CDN_PLACEHOLDER,
-                        appVersion = client.config.appVersion,
-                        systemLangCode = "en",
-                        langPack = "",
-                        langCode = "en",
-                        query = function,
-                    ),
-                )
-                session.invoke(wrapped).also { initialized = true }
-            }
-        }
+    private val connectionInit = object : ConnectionInit {
+        override fun <R> wrap(function: TlFunction<R>): TlFunction<R> = InvokeWithLayer(
+            layer = LAYER,
+            query = InitConnection(
+                apiId = client.config.apiId,
+                deviceModel = CDN_PLACEHOLDER,
+                systemVersion = CDN_PLACEHOLDER,
+                appVersion = client.config.appVersion,
+                systemLangCode = "en",
+                langPack = "",
+                langCode = "en",
+                query = function,
+            ),
+        )
     }
 
     private companion object {

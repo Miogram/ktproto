@@ -1,0 +1,202 @@
+package cn.ellerotta.ktproto.session
+
+import cn.ellerotta.ktproto.api.LAYER
+import cn.ellerotta.ktproto.api.functions.InitConnection
+import cn.ellerotta.ktproto.api.functions.InvokeWithLayer
+import cn.ellerotta.ktproto.api.functions.auth.BindTempAuthKey
+import cn.ellerotta.ktproto.api.functions.users.GetUsers
+import cn.ellerotta.ktproto.api.types.InputUserSelf
+import cn.ellerotta.ktproto.api.types.User
+import cn.ellerotta.ktproto.crypto.AuthKey
+import cn.ellerotta.ktproto.crypto.SecureRandomSource
+import cn.ellerotta.ktproto.testing.FakeAnswer
+import cn.ellerotta.ktproto.testing.FakeTelegramServer
+import cn.ellerotta.ktproto.tl.TlFunction
+import cn.ellerotta.ktproto.tl.TlWriter
+import cn.ellerotta.ktproto.transport.MtProtoTransport
+import cn.ellerotta.ktproto.transport.TcpConnection
+import cn.ellerotta.ktproto.transport.TransportOptions
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+/** perfect forward secrecy: temporary keys bound to the permanent key, against the fake server */
+class TemporaryKeysTest {
+    private val random = SecureRandomSource()
+
+    /** a clock the test moves forward */
+    private class TestClock : Clock {
+        val now = AtomicLong(System.currentTimeMillis())
+
+        override fun nowMillis(): Long = now.get()
+    }
+
+    private val init = object : ConnectionInit {
+        override fun <R> wrap(function: TlFunction<R>): TlFunction<R> =
+            InvokeWithLayer(LAYER, InitConnection(apiId = 7, deviceModel = "test", systemVersion = "test", appVersion = "1", systemLangCode = "en", langPack = "", langCode = "en", query = function))
+    }
+
+    private class Setup(val server: FakeTelegramServer, val permanent: AuthKey, val callers: MutableList<Long>)
+
+    private suspend fun permanentKey(server: FakeTelegramServer): AuthKey {
+        val transport = MtProtoTransport.connect("127.0.0.1", server.port, TransportOptions(), TcpConnection.factory(), random)
+        try {
+            return AuthKeyExchange(transport, listOf(server.publicKey), server.address.handshakeDcId, random, MessageIdGenerator()).run().authKey
+        } finally {
+            transport.close()
+        }
+    }
+
+    private fun Setup.open(
+        clock: Clock = Clock.System,
+        createdAt: Long = 0L,
+        log: MutableList<String>? = null,
+    ): MtProtoSession {
+        val keys = TemporaryKeys(
+            listOf(server.publicKey),
+            handshakeDcId = { server.address.handshakeDcId },
+            bind = { permAuthKeyId, nonce, expiresAt, encryptedMessage -> BindTempAuthKey(permAuthKeyId, nonce, expiresAt, encryptedMessage) },
+            permanentKeyCreatedAtMillis = createdAt,
+        )
+        val connect = suspend { MtProtoTransport.connect("127.0.0.1", server.port, TransportOptions(), TcpConnection.factory(), random) }
+        val logger = log?.let { list -> ProtocolLogger { list += it } }
+        return MtProtoSession(
+            permanent, 0L, MessageIdGenerator(), random, connect,
+            SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100), logger, clock,
+            temporaryKeys = keys, connectionInit = init,
+        ).also { it.start() }
+    }
+
+    private fun test(block: suspend CoroutineScope.(Setup) -> Unit) = runBlocking {
+        FakeTelegramServer().use { server ->
+            val callers = CopyOnWriteArrayList<Long>()
+            // users.getUsers answers with the key the server attributes the call to
+            server.rpc.on(GetUsers.CONSTRUCTOR_ID) {
+                callers += authKeyId
+                val w = TlWriter()
+                w.writeVector(listOf(User(id = authKeyId))) { it.serialize(this) }
+                FakeAnswer.Raw(w.toByteArray())
+            }
+            withTimeout(60_000) { block(Setup(server, permanentKey(server), callers)) }
+        }
+    }
+
+    private suspend fun MtProtoSession.self(): Long = (invoke(GetUsers(listOf(InputUserSelf))).single() as User).id
+
+    private fun FakeTelegramServer.count(event: String) = events.count { it.startsWith(event) }
+
+    @Test
+    fun callsRunOnABoundTemporaryKey() = test { setup ->
+        val server = setup.server
+        val session = setup.open()
+        assertEquals(setup.permanent.id, session.self(), "the server attributes the call to the permanent key")
+        assertEquals(setup.permanent.id, session.self())
+        val bound = server.boundKeys()
+        assertEquals(1, bound.size)
+        assertEquals(setup.permanent.id, bound.values.single())
+        assertTrue(bound.keys.single() != setup.permanent.id)
+        assertEquals(1, server.count("temporary key"))
+        assertEquals(1, server.count("dh_gen_ok"), "only the permanent key of the test setup")
+        // the binding comes first, initConnection with the first call after it, once
+        val order = server.events.filter { it == "bound temporary key" || it.startsWith("initConnection") }
+        assertEquals(listOf("bound temporary key", "initConnection 7"), order)
+        assertTrue(server.events.none { it.startsWith("unbound temporary key") || it.startsWith("bind rejected") })
+        session.close()
+    }
+
+    @Test
+    fun lostTemporaryKeyIsReplacedAndInitConnectionResent() = test { setup ->
+        val server = setup.server
+        val session = setup.open()
+        session.self()
+        server.forgetTemporaryKeys()
+        val events = async(start = CoroutineStart.UNDISPATCHED) { runCatching { withTimeout(3_000) { session.sessionEvents.first { it is SessionEvent.AuthKeyInvalid } } } }
+        assertEquals(setup.permanent.id, session.self())
+        assertTrue(events.await().isFailure, "a lost temporary key is not a lost permanent key")
+        assertEquals(2, server.count("temporary key "))
+        assertEquals(1, server.count("dh_gen_ok"))
+        assertEquals(2, server.count("bound temporary key"))
+        assertEquals(2, server.count("initConnection"), "initConnection again after the new binding")
+        assertEquals(setOf(setup.permanent.id), setup.callers.toSet())
+        session.close()
+    }
+
+    @Test
+    fun temporaryKeyIsRenewedBeforeItExpires() = test { setup ->
+        val server = setup.server
+        val clock = TestClock()
+        val session = setup.open(clock)
+        session.self()
+        val first = server.boundKeys().keys.single()
+        // 19 of 24 hours later the idle session replaces its key
+        clock.now.addAndGet(19 * 3600 * 1000L)
+        withTimeout(10_000) { while (server.count("bound temporary key") < 2) delay(20) }
+        assertEquals(setup.permanent.id, session.self())
+        val keys = server.boundKeys()
+        assertEquals(2, keys.size)
+        assertTrue(first in keys)
+        assertEquals(setOf(setup.permanent.id), keys.values.toSet())
+        assertEquals(2, server.count("initConnection"))
+        // close to the end the key is replaced even with calls in flight
+        server.behaviour.answerDelayMillis = 1_000
+        val call = async { session.self() }
+        delay(200)
+        clock.now.addAndGet(24 * 3600 * 1000L)
+        assertEquals(setup.permanent.id, call.await())
+        assertEquals(3, server.count("bound temporary key"))
+        session.close()
+    }
+
+    @Test
+    fun bindingOfANewPermanentKeyIsRetried() = test { setup ->
+        val server = setup.server
+        server.behaviour.rejectBindOnce = true
+        val session = setup.open(createdAt = System.currentTimeMillis())
+        assertEquals(setup.permanent.id, session.self())
+        assertEquals(1, server.count("bind rejected"))
+        assertEquals(1, server.count("bound temporary key"))
+        assertEquals(1, server.count("temporary key "), "the same temporary key is bound again")
+        session.close()
+    }
+
+    @Test
+    fun unknownPermanentKeyIsFatal() = test { setup ->
+        val server = setup.server
+        server.authKeys.remove(setup.permanent.id)
+        val session = setup.open()
+        val event = async(start = CoroutineStart.UNDISPATCHED) { session.sessionEvents.first { it is SessionEvent.AuthKeyInvalid } }
+        assertFailsWith<AuthKeyUnknownException> { session.self() }
+        assertEquals(SessionEvent.AuthKeyInvalid, withTimeout(5_000) { event.await() })
+        assertEquals(SessionState.Closed, session.state.value)
+        assertTrue(server.events.contains("bind rejected: unknown permanent key"))
+        assertTrue(setup.callers.isEmpty())
+    }
+
+    @Test
+    fun saltsOfTemporaryKeysAreNotReported() = test { setup ->
+        val server = setup.server
+        server.behaviour.rotateSaltOnce = true
+        val session = setup.open()
+        val events = CopyOnWriteArrayList<SessionEvent>()
+        val collector = launchCollector(session, events)
+        session.self()
+        assertEquals(1, server.count("bad_server_salt"))
+        delay(200)
+        assertTrue(events.none { it is SessionEvent.SaltsChanged })
+        collector.cancel()
+        session.close()
+    }
+
+    private fun CoroutineScope.launchCollector(session: MtProtoSession, into: MutableList<SessionEvent>) =
+        async(start = CoroutineStart.UNDISPATCHED) { session.sessionEvents.collect { into += it } }
+}

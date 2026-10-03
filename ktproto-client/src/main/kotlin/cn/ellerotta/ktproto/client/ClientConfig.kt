@@ -16,6 +16,8 @@ import cn.ellerotta.ktproto.transport.TransportOptions
  * @property dcs addresses for the first connection; replaced by `help.getConfig` later
  * @property defaultDcId dc used when no session is stored
  * @property floodWaitThresholdSeconds flood waits up to this long are waited out and retried
+ * @property perfectForwardSecrecy encrypt with temporary keys bound to the stored permanent keys,
+ *   see https://core.telegram.org/api/pfs
  */
 public data class ClientConfig(
     val apiId: Int,
@@ -35,4 +37,5 @@ public data class ClientConfig(
     val floodWaitThresholdSeconds: Int = 10,
     val session: SessionConfig = SessionConfig(),
     val logger: ProtocolLogger? = null,
+    val perfectForwardSecrecy: Boolean = true,
 )

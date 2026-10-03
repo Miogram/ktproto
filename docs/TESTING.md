@@ -136,6 +136,12 @@ exits with status 1 if anything failed
 - `MessageIdsTest`: msg_id rules, clock going backwards, fraction encoding, time sync, seq_no
   rules, plain message codec (golden bytes of step 1), RPC error classification, handshake DC
   ids, built-in key fingerprints
+- `TemporaryKeysTest`: pfs against the fake server: calls run on a bound temporary key and
+  count as the permanent key, the binding goes first and initConnection follows once; a
+  temporary key the server forgot is replaced and initConnection sent again without touching the
+  permanent key; renewal with a test clock, idle at 19 of 24 hours and forced at expiry with a
+  call in flight; `ENCRYPTED_MESSAGE_INVALID` for a new permanent key bound again, for an old one
+  fatal (`AuthKeyUnknownException`); no `SaltsChanged` for temporary keys
 
 ### ktproto-testing (fake server)
 
@@ -143,6 +149,11 @@ exits with status 1 if anything failed
 
 - `FakeServerHandshakeTest`: full handshake over loopback TCP for every transport, plain and
   obfuscated; `dh_gen_retry`; `-444` on a wrong DC id
+- `FakeServerBindingTest`: `auth.bindTempAuthKey` with hand-made messages: a bound key acts for
+  its permanent key, `AUTH_KEY_PERM_EMPTY` before binding, `TEMP_AUTH_KEY_ALREADY_BOUND`,
+  `ENCRYPTED_MESSAGE_INVALID` for a wrong msg_id, nonce, session, temporary key, `expires_at`,
+  permanent key or `msg_key`, `EXPIRES_AT_INVALID`, `TEMP_AUTH_KEY_EMPTY` for a permanent key,
+  -404 for a forgotten temporary key
 - `FakeUpdatesTest`: the update boxes of `FakeCluster.updates` called without a client:
   `updates.getState`, a difference with messages and other updates, slices, `differenceTooLong`,
   channel differences, `channelDifferenceTooLong` and a wrong access hash
@@ -156,11 +167,15 @@ exits with status 1 if anything failed
   authorization, flood waits, restore from a session file, log out, a session ended elsewhere
   (`FakeCluster.revokeAuthorization`: one `AuthorizationChanged(null)`, user gone from the stored
   session, login again), an imported authorization revoked on its dc only (imported again) and
-  then everywhere (logged out), rejected key replacement,
+  then everywhere (logged out), rejected key replacement (without pfs),
   typed rpc errors, decoded updates, stored session encoding
+- `PerfectForwardSecrecyTest` against `FakeCluster`: the login belongs to the permanent key and
+  survives lost temporary keys, a phone migration and a download on another dc bind keys to that
+  dc's permanent key, an unknown permanent key is replaced (`AuthKeyReset`, new login)
 - `StoredSaltTest` against `FakeCluster`, whose servers keep one salt per auth key like telegram:
   a restored session sends its first rpc without `bad_server_salt`, a salt rotated while the app
-  was closed costs one `bad_server_salt` and is saved, version 1 session bytes still load
+  was closed costs `bad_server_salt` once per message sent with it and is saved, version 1
+  session bytes still load (all without pfs)
 - `EncryptedSessionStorageTest`: no plaintext auth key on disk, fresh iv per save, tampering,
   wrong key and a renamed file load as no session, plaintext migration, concurrent saves
 - `PasswordTest`: 2fa login against `FakeCluster(password = ...)`, which verifies the srp proof
