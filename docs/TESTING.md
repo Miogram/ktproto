@@ -211,7 +211,8 @@ exits with status 1 if anything failed
 - `DownloadTest` against `FakeCluster`, which enforces the offset and limit rules of
   `upload.getFile` like the server: a multi-mb file of odd size in 4 parallel parts emitted in
   order while the first part is retried, resume at an unaligned offset and without a size, the
-  file moving to another dc mid download; the media address used by downloads only, an
+  file moving to another dc mid download, 8 parallel parts on a fresh dc with one export and one
+  import; the media address used by downloads only, an
   unreachable media or ipv4 address falling back to the regular or ipv6 one, the address order,
   an expired file reference refreshed once for all parts, `FILE_REFERENCE_*` errors without a
   working refresh; against the fake cdn dc of `FakeCluster.enableCdn()` (its own rsa key,

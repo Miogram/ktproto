@@ -1,5 +1,6 @@
 package cn.ellerotta.ktproto.client
 
+import cn.ellerotta.ktproto.api.functions.auth.ExportAuthorization
 import cn.ellerotta.ktproto.api.functions.auth.ImportAuthorization
 import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
@@ -101,6 +102,14 @@ class DownloadTest {
         assertContentEquals(cluster.fileBytes, parts.joined())
         // the parts started after the move were answered FILE_MIGRATE_1 by dc 2 and fetched from dc 1
         assertTrue((cluster.dc(1).executions[GetFile.CONSTRUCTOR_ID] ?: 0) > 0)
+    }
+
+    @Test
+    fun parallelPartsOnAFreshDcImportTheAuthorizationOnce() = test(homeDc = 1) { cluster, client ->
+        val parts = client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong(), parallel = 8).toList()
+        assertContentEquals(cluster.fileBytes, parts.joined())
+        assertEquals(1, cluster.dc(1).executions[ExportAuthorization.CONSTRUCTOR_ID])
+        assertEquals(1, cluster.dc(2).executions[ImportAuthorization.CONSTRUCTOR_ID])
     }
 
     @Test

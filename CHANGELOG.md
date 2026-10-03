@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- parallel calls to a dc without the authorization each exported and imported it (8 pairs for a download with 8 parts); one transfer per dc runs at a time now
 - file parts failed on the first `-503 Timeout` (or any other unlisted error code) instead of retrying it like a 500, and on any `FLOOD_PREMIUM_WAIT_X` over the flood threshold, which the client must wait out; `FLOOD_WAIT_0` retried at once in a tight loop and now waits a second
 - upload sessions dialed the regular address of the dc, a second parallel connection to it; like download sessions they now use the `media_only` address first
 - future salts were fetched once per key: after a `bad_server_salt` dropped them, or once they ran out, every salt change cost another `bad_server_salt` and re-send. they are fetched again after `bad_server_salt` and when fewer than two are left

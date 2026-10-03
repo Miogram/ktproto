@@ -90,6 +90,7 @@ public class TelegramClient(public val config: ClientConfig) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lock = Mutex()
     private val dcLocks = HashMap<Int, Mutex>()
+    private val importLocks = HashMap<Int, Mutex>()
     private val sessions = HashMap<Pair<Int, Kind>, DcSession>()
     private var stored = StoredSession(homeDcId = config.defaultDcId, testMode = config.testMode, dcs = config.dcs)
     private var loaded = false
@@ -215,12 +216,17 @@ public class TelegramClient(public val config: ClientConfig) {
         }
     }
 
+    /** one export and import per dc at a time; calls that waited for it find the dc authorized */
     private suspend fun importAuthorization(dcId: Int, session: DcSession) {
-        log("exporting authorization to dc $dcId")
-        val exported = invoke(ExportAuthorization(dcId))
-        session.call(ImportAuthorization(exported.id, exported.bytes))
-        lock.withLock { stored = stored.copy(authorizedDcs = stored.authorizedDcs + dcId) }
-        persist()
+        val importLock = lock.withLock { importLocks.getOrPut(dcId) { Mutex() } }
+        importLock.withLock {
+            if (stored.userId == null || dcId in stored.authorizedDcs) return
+            log("exporting authorization to dc $dcId")
+            val exported = invoke(ExportAuthorization(dcId))
+            session.call(ImportAuthorization(exported.id, exported.bytes))
+            lock.withLock { stored = stored.copy(authorizedDcs = stored.authorizedDcs + dcId) }
+            persist()
+        }
     }
 
     /**
