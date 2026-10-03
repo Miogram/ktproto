@@ -13,6 +13,7 @@ for android (minSdk 31), built to be tree-shakeable
 - abridged, intermediate and padded intermediate transports over tcp, optional obfuscation
 - `TelegramClient`: coroutine based calls, dc migration, flood waits, authorization transfer,
   session storage, updates as a `Flow`, file downloads
+- qr code login (`qrLogin`): renewed tokens, dc migration, 2fa after the scan
 - file uploads (`uploadFile`): 512 kb parts in parallel on an upload session, md5 for small
   files, `saveBigFilePart` for big ones, retries per part
 - `UpdatesManager`: gap-free updates with pts, qts and seq checks, `updates.getDifference` and

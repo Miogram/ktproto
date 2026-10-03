@@ -178,9 +178,7 @@ commit) before starting the next
 
 ### p1
 
-4. **qr login helper**: `auth.exportLoginToken`, `updateLoginToken`, `auth.importLoginToken` on
-   `auth.loginTokenMigrateTo` (switches the home dc). check how the client changes the home dc
-   for migrations and reuse it
+4. **qr login: done** (`qrLogin`, journal 0032)
 5. **media dcs and cdn**: media-only addresses from `help.getConfig` are stored but unused;
    downloads use the regular address. use media dcs for downloads, then cdn (`upload.getCdnFile`,
    hash checks with `upload.getCdnFileHashes`, `cdn_redirect`)

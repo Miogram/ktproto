@@ -172,3 +172,13 @@ scripts/tree-shaking-report.py
 top-level api classes: 2589 generated, 76 kept
 dex size: release 286,148 bytes
 ```
+
+## M16. qr code login (done)
+
+```
+./gradlew :ktproto-client:test :ktproto-testing:test :ktproto-android:testDebugUnitTest :samples:r8-probe:assembleRelease
+ktproto-client (test)                tests 33  skipped 0  failed 0   (4 in QrLoginTest)
+ktproto-testing (test)               tests  6  skipped 0  failed 0
+ktproto-android (testDebugUnitTest)  tests  3  skipped 0  failed 0
+top-level api classes: 2589 generated, 76 kept, release dex 286,508 bytes
+```

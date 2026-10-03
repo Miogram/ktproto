@@ -141,6 +141,10 @@ exits with status 1 if anything failed
   wrong key and a renamed file load as no session, plaintext migration, concurrent saves
 - `PasswordTest`: 2fa login against `FakeCluster(password = ...)`, which verifies the srp proof
   like the server: `SESSION_PASSWORD_NEEDED`, hint, wrong password, login, account without password
+- `QrLoginTest` against `FakeCluster`, whose `acceptLoginToken` plays the scanning phone: a
+  token accepted on the same dc, one for an account on another dc (home dc moves, the token is
+  imported there), expired tokens replaced, and a cloud password checked after the scan on the
+  new dc
 - `UploadTest` against `FakeCluster`, which checks part numbers, sizes, the big file part count
   and the authorization like the server: a 3 part file with its md5, a 21 part big file in 6
   parallel workers with equal parts, parts failing once with `500 INTERNAL` retried, a file read

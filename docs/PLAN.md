@@ -139,3 +139,8 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 - [x] `uploadFile` over `UploadSource`: `upload.saveFilePart` with md5 up to 10 mb, `upload.saveBigFilePart` above
 - [x] parallel parts on a separate upload session, retries for 5xx, transport errors and short flood waits
 - [x] upload parts in `FakeCluster` with the server's size and part rules
+
+## M16. qr code login
+
+- [x] `qrLogin` flow: export, renew, `updateLoginToken`, migrate and import, success recorded like `auth.signIn`
+- [x] login tokens and a scanning phone in `FakeCluster`, with 2fa after the scan

@@ -3,6 +3,8 @@ package cn.ellerotta.ktproto.testing
 import cn.ellerotta.ktproto.api.functions.account.GetPassword
 import cn.ellerotta.ktproto.api.functions.auth.CheckPassword
 import cn.ellerotta.ktproto.api.functions.auth.ExportAuthorization
+import cn.ellerotta.ktproto.api.functions.auth.ExportLoginToken
+import cn.ellerotta.ktproto.api.functions.auth.ImportLoginToken
 import cn.ellerotta.ktproto.api.functions.auth.ImportAuthorization
 import cn.ellerotta.ktproto.api.functions.auth.LogOut
 import cn.ellerotta.ktproto.api.functions.auth.SendCode
@@ -15,11 +17,16 @@ import cn.ellerotta.ktproto.api.types.InputCheckPasswordSRP
 import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
 import cn.ellerotta.ktproto.api.types.PasswordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow
 import cn.ellerotta.ktproto.api.types.SecurePasswordKdfAlgoUnknown
+import cn.ellerotta.ktproto.api.types.UpdateLoginToken
+import cn.ellerotta.ktproto.api.types.UpdateShort
 import cn.ellerotta.ktproto.api.types.User
 import cn.ellerotta.ktproto.api.types.account.Password
 import cn.ellerotta.ktproto.api.types.auth.Authorization
 import cn.ellerotta.ktproto.api.types.auth.ExportedAuthorization
 import cn.ellerotta.ktproto.api.types.auth.LoggedOut
+import cn.ellerotta.ktproto.api.types.auth.LoginToken
+import cn.ellerotta.ktproto.api.types.auth.LoginTokenMigrateTo
+import cn.ellerotta.ktproto.api.types.auth.LoginTokenSuccess
 import cn.ellerotta.ktproto.api.types.auth.SentCode
 import cn.ellerotta.ktproto.api.types.auth.SentCodeTypeApp
 import cn.ellerotta.ktproto.api.types.storage.FilePartial
@@ -59,6 +66,42 @@ public class FakeCluster(
     private val authorizedKeys = ConcurrentHashMap<Long, Long>() // auth key id -> user id
     private val uploads = ConcurrentHashMap<Long, ConcurrentHashMap<Int, ByteArray>>()
     private val bigTotals = ConcurrentHashMap<Long, Int>()
+
+    private class LoginTokenState(val token: ByteArray, val authKeyId: Long) {
+        @Volatile var userId: Long? = null
+        @Volatile var userDc: Int = 0
+    }
+
+    private val loginTokens = java.util.concurrent.CopyOnWriteArrayList<LoginTokenState>()
+
+    /** lifetime of the tokens of `auth.exportLoginToken` */
+    @Volatile public var loginTokenSeconds: Int = 30
+
+    /** tokens handed out by `auth.exportLoginToken`, oldest first */
+    public fun loginTokens(): List<ByteArray> = loginTokens.map { it.token }
+
+    /**
+     * another logged in app scans [token]: it is accepted for user [userId] whose account lives
+     * on dc [userDc], and every connection gets `updateLoginToken`
+     */
+    public suspend fun acceptLoginToken(token: ByteArray, userId: Long, userDc: Int) {
+        val state = loginTokens.first { it.token.contentEquals(token) }
+        state.userDc = userDc
+        state.userId = userId
+        val now = (System.currentTimeMillis() / 1000).toInt()
+        servers.forEach { it.push(UpdateShort(UpdateLoginToken, now)) }
+    }
+
+    private fun FakeCall.completeLoginToken(state: LoginTokenState): FakeAnswer {
+        val userId = state.userId!!
+        loginTokens.remove(state)
+        if (password != null) {
+            waitingForPassword[authKeyId] = userId
+            return FakeAnswer.Error(401, "SESSION_PASSWORD_NEEDED")
+        }
+        authorizedKeys[authKeyId] = userId
+        return FakeAnswer.Result(LoginTokenSuccess(Authorization(user = fakeUser(userId, "99966"))))
+    }
 
     /** upload part numbers that fail once with `500 INTERNAL` */
     public val failUploadPartsOnce: MutableSet<Int> = ConcurrentHashMap.newKeySet()
@@ -189,6 +232,25 @@ public class FakeCluster(
         rpc.on(LogOut.CONSTRUCTOR_ID) {
             authorizedKeys.remove(authKeyId)
             FakeAnswer.Result(LoggedOut())
+        }
+        rpc.on(ExportLoginToken.CONSTRUCTOR_ID) {
+            val accepted = loginTokens.lastOrNull { it.authKeyId == authKeyId && it.userId != null }
+            when {
+                accepted == null -> {
+                    val token = Random.nextBytes(16)
+                    loginTokens += LoginTokenState(token, authKeyId)
+                    val expires = (System.currentTimeMillis() / 1000).toInt() + loginTokenSeconds
+                    FakeAnswer.Result(LoginToken(expires = expires, token = token))
+                }
+                accepted.userDc != server.dcId -> FakeAnswer.Result(LoginTokenMigrateTo(dcId = accepted.userDc, token = accepted.token))
+                else -> completeLoginToken(accepted)
+            }
+        }
+        rpc.on(ImportLoginToken.CONSTRUCTOR_ID) { request ->
+            val token = ImportLoginToken.decode(request).token
+            val state = loginTokens.firstOrNull { it.token.contentEquals(token) && it.userId != null && it.userDc == server.dcId }
+                ?: return@on FakeAnswer.Error(400, "AUTH_TOKEN_INVALID")
+            completeLoginToken(state)
         }
         rpc.on(SaveFilePart.CONSTRUCTOR_ID) { request ->
             val call = SaveFilePart.decode(request)

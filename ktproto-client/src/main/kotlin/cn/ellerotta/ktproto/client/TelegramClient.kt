@@ -205,18 +205,26 @@ public class TelegramClient(public val config: ClientConfig) {
 
     private suspend fun afterCall(dcId: Int, function: TlFunction<*>, result: Any?) {
         when {
-            result is Authorization -> {
-                val id = (result.user as? User)?.id
-                lock.withLock { stored = stored.copy(userId = id, authorizedDcs = setOf(dcId), homeDcId = dcId) }
-                persist()
-                eventFlow.tryEmit(ClientEvent.AuthorizationChanged(id))
-            }
+            result is Authorization -> authorized(dcId, result)
             function is LogOut -> {
                 lock.withLock { stored = stored.copy(userId = null, authorizedDcs = emptySet()) }
                 persist()
                 eventFlow.tryEmit(ClientEvent.AuthorizationChanged(null))
             }
         }
+    }
+
+    /** records a login on [dcId], which becomes the home dc; also used for authorizations wrapped in other results */
+    internal suspend fun authorized(dcId: Int, authorization: Authorization) {
+        val id = (authorization.user as? User)?.id
+        val moved = lock.withLock {
+            val moved = stored.homeDcId != dcId
+            stored = stored.copy(userId = id, authorizedDcs = setOf(dcId), homeDcId = dcId)
+            moved
+        }
+        persist()
+        if (moved) eventFlow.tryEmit(ClientEvent.HomeDcChanged(dcId))
+        eventFlow.tryEmit(ClientEvent.AuthorizationChanged(id))
     }
 
     private suspend fun ensureLoaded() {
@@ -237,7 +245,7 @@ public class TelegramClient(public val config: ClientConfig) {
         config.logger?.log(line)
     }
 
-    private suspend fun setHomeDc(dcId: Int) {
+    internal suspend fun setHomeDc(dcId: Int) {
         lock.withLock { stored = stored.copy(homeDcId = dcId) }
         persist()
         eventFlow.tryEmit(ClientEvent.HomeDcChanged(dcId))
