@@ -133,3 +133,9 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 - [x] catch up on start, on a new server session, on `updatesTooLong` and after 15 idle minutes
 - [x] saved update state (`FileUpdateStateStorage`, `androidUpdateStateStorage`)
 - [x] the proof-of-concept app consumes `UpdatesManager` instead of raw updates
+
+## M15. file uploads
+
+- [x] `uploadFile` over `UploadSource`: `upload.saveFilePart` with md5 up to 10 mb, `upload.saveBigFilePart` above
+- [x] parallel parts on a separate upload session, retries for 5xx, transport errors and short flood waits
+- [x] upload parts in `FakeCluster` with the server's size and part rules

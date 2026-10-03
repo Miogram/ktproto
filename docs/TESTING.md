@@ -141,6 +141,10 @@ exits with status 1 if anything failed
   wrong key and a renamed file load as no session, plaintext migration, concurrent saves
 - `PasswordTest`: 2fa login against `FakeCluster(password = ...)`, which verifies the srp proof
   like the server: `SESSION_PASSWORD_NEEDED`, hint, wrong password, login, account without password
+- `UploadTest` against `FakeCluster`, which checks part numbers, sizes, the big file part count
+  and the authorization like the server: a 3 part file with its md5, a 21 part big file in 6
+  parallel workers with equal parts, parts failing once with `500 INTERNAL` retried, a file read
+  in place, empty, unauthorized and too big uploads
 - `UpdatesManagerTest` against `FakeCluster.updates`: live updates once and in order (short,
   container, a repeated push dropped by pts and seq), a pts gap filled by `updates.getDifference`,
   a seq gap and `updatesTooLong`, rpc results (`updateShortSentMessage`,

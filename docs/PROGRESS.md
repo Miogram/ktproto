@@ -161,3 +161,14 @@ dex size: release 286,120 bytes, debug (no r8) 11,579,168 bytes
 ../ktproto-poc: ./gradlew :app:testSandboxDebugUnitTest
 LoginFlowTest 1/1, PasswordFlowTest 1/1, RepositoryFlowTest 2/2 (a message caught up by updates.getDifference)
 ```
+
+## M15. file uploads (done)
+
+```
+./gradlew :ktproto-client:test :ktproto-testing:test :samples:r8-probe:assembleRelease
+ktproto-client (test)    tests 29  skipped 0  failed 0   (4 in UploadTest)
+ktproto-testing (test)   tests  6  skipped 0  failed 0
+scripts/tree-shaking-report.py
+top-level api classes: 2589 generated, 76 kept
+dex size: release 286,148 bytes
+```

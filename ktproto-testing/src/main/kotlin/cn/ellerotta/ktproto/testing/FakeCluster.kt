@@ -8,6 +8,8 @@ import cn.ellerotta.ktproto.api.functions.auth.LogOut
 import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
 import cn.ellerotta.ktproto.api.functions.upload.GetFile
+import cn.ellerotta.ktproto.api.functions.upload.SaveBigFilePart
+import cn.ellerotta.ktproto.api.functions.upload.SaveFilePart
 import cn.ellerotta.ktproto.api.functions.users.GetUsers
 import cn.ellerotta.ktproto.api.types.InputCheckPasswordSRP
 import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
@@ -55,6 +57,26 @@ public class FakeCluster(
     public val fileBytes: ByteArray = Random(42).nextBytes(1_300_000)
 
     private val authorizedKeys = ConcurrentHashMap<Long, Long>() // auth key id -> user id
+    private val uploads = ConcurrentHashMap<Long, ConcurrentHashMap<Int, ByteArray>>()
+    private val bigTotals = ConcurrentHashMap<Long, Int>()
+
+    /** upload part numbers that fail once with `500 INTERNAL` */
+    public val failUploadPartsOnce: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+
+    /** the parts uploaded as [fileId], by part number */
+    public fun uploadedParts(fileId: Long): Map<Int, ByteArray> = uploads[fileId].orEmpty().toSortedMap()
+
+    /**
+     * the file uploaded as [fileId] in [parts] parts, or null if a part is missing or a part
+     * other than the last breaks the size rules (a multiple of 1 kb dividing 512 kb, all equal)
+     */
+    public fun uploadedFile(fileId: Long, parts: Int): ByteArray? {
+        val stored = uploads[fileId] ?: return null
+        if ((0 until parts).any { !stored.containsKey(it) } || stored.size != parts) return null
+        val sizes = (0 until parts - 1).map { stored.getValue(it).size }.toSet()
+        if (sizes.size > 1 || sizes.any { it % 1024 != 0 || UPLOAD_PART_MAX % it != 0 }) return null
+        return (0 until parts).fold(ByteArray(0)) { acc, part -> acc + stored.getValue(part) }
+    }
     private val exportTokens = ConcurrentHashMap<String, Long>()
     private val waitingForPassword = ConcurrentHashMap<Long, Long>() // auth key id -> user id
     private val srpSessions = ConcurrentHashMap<Long, BigInteger>() // srp_id -> b
@@ -168,6 +190,14 @@ public class FakeCluster(
             authorizedKeys.remove(authKeyId)
             FakeAnswer.Result(LoggedOut())
         }
+        rpc.on(SaveFilePart.CONSTRUCTOR_ID) { request ->
+            val call = SaveFilePart.decode(request)
+            savePart(call.fileId, call.filePart, null, call.bytes)
+        }
+        rpc.on(SaveBigFilePart.CONSTRUCTOR_ID) { request ->
+            val call = SaveBigFilePart.decode(request)
+            savePart(call.fileId, call.filePart, call.fileTotalParts, call.bytes)
+        }
         rpc.on(GetFile.CONSTRUCTOR_ID) { request ->
             val call = GetFile.decode(request)
             if (!authorizedKeys.containsKey(authKeyId)) return@on FakeAnswer.Error(401, "AUTH_KEY_UNREGISTERED")
@@ -181,6 +211,21 @@ public class FakeCluster(
             val end = minOf(start + call.limit, fileBytes.size)
             FakeAnswer.Result(File(type = FilePartial, mtime = 0, bytes = fileBytes.copyOfRange(start, end)))
         }
+    }
+
+    private fun FakeCall.savePart(fileId: Long, part: Int, total: Int?, bytes: ByteArray): FakeAnswer {
+        if (!authorizedKeys.containsKey(authKeyId)) return FakeAnswer.Error(401, "AUTH_KEY_UNREGISTERED")
+        if (part < 0 || part >= MAX_PARTS || (total != null && part >= total)) return FakeAnswer.Error(400, "FILE_PART_INVALID")
+        if (bytes.size > UPLOAD_PART_MAX) return FakeAnswer.Error(400, "FILE_PART_TOO_BIG")
+        if (bytes.isEmpty()) return FakeAnswer.Error(400, "FILE_PART_EMPTY")
+        if (total != null && bigTotals.putIfAbsent(fileId, total).let { it != null && it != total }) {
+            return FakeAnswer.Error(400, "FILE_PARTS_INVALID")
+        }
+        if (failUploadPartsOnce.remove(part)) return FakeAnswer.Error(500, "INTERNAL")
+        uploads.getOrPut(fileId) { ConcurrentHashMap() }[part] = bytes
+        val w = TlWriter()
+        w.writeBool(true)
+        return FakeAnswer.Raw(w.toByteArray())
     }
 
     private fun phoneDc(phone: String): Int? {
@@ -198,5 +243,7 @@ public class FakeCluster(
         public const val FILE_ID: Long = 777L
 
         private const val G = 3
+        private const val UPLOAD_PART_MAX = 512 * 1024
+        private const val MAX_PARTS = 4000
     }
 }

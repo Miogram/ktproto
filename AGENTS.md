@@ -171,11 +171,8 @@ commit) before starting the next
 
 1. **update gap recovery: done** (`UpdatesManager`, journal 0030, used by the app). left:
    channels that do not push need polling with the `timeout` of `updates.channelDifference`
-2. **file uploads.** there is no upload support. add `uploadFile(bytes or source, name)` with
-   `upload.saveFilePart` (< 10 mb) and `upload.saveBigFilePart`, 512 kb parts, parallel parts on
-   separate upload sessions like downloads, md5 for small files, progress as a `Flow`, and
-   `FILE_PART_X_MISSING` retries. done when: a fake server test uploads a big file in parts and
-   the app can send a photo
+2. **file uploads: done** (`uploadFile`, journal 0031). left: `FILE_PART_X_MISSING` when the
+   file is used is up to the caller (upload again)
 3. **unblock the real login test.** run `ClientIT.loginMessagesAndFiles` with a personal api id;
    if it passes, record it in PROGRESS and tick M8; if not, document the exact server answer
 

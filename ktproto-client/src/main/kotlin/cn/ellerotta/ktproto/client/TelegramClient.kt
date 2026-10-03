@@ -113,7 +113,7 @@ public class TelegramClient(public val config: ClientConfig) {
     /** called with every result of the home dc, used by [UpdatesManager] for results that move pts */
     internal val resultListeners = CopyOnWriteArrayList<(Any?) -> Unit>()
 
-    internal enum class Kind { Main, Download }
+    internal enum class Kind { Main, Download, Upload }
 
     private inner class DcSession(val dcId: Int, val kind: Kind, val session: MtProtoSession) {
         @Volatile var initialized = false
