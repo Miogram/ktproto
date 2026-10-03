@@ -56,6 +56,27 @@ class KotlinGeneratorTest {
     }
 
     @Test
+    fun constructorsWithAVectorFieldImplementItsInterface() {
+        val tl = """
+            userEmpty#1 id:long = User;
+            user#2 id:long = User;
+            ns.users#3 users:Vector<User> count:int = ns.Users;
+            maybe#4 flags:# users:flags.0?Vector<User> = Maybe;
+            ids#5 users:Vector<long> = Ids;
+        """.trimIndent()
+        val files = generate(tl).generate()
+        val iface = files.getValue("p/types/WithUsers.kt")
+        assertTrue("public interface WithUsers {" in iface)
+        assertTrue("public val users: kotlin.collections.List<p.types.TypeUser>" in iface)
+        val users = files.getValue("p/types/ns/Users.kt")
+        assertTrue(") : cn.ellerotta.ktproto.tl.TlObject, p.types.WithUsers {" in users)
+        assertTrue("override val users: kotlin.collections.List<p.types.TypeUser>," in users)
+        assertTrue("WithUsers" !in files.getValue("p/types/Maybe.kt"))
+        assertTrue("WithUsers" !in files.getValue("p/types/Ids.kt"))
+        assertTrue("p/types/WithChats.kt" !in files)
+    }
+
+    @Test
     fun samplesCoverEveryCombinator() {
         val samples = generate("a#1 = T;\nb#2 x:flags.0?T flags:# = T;\n---functions---\nf#3 t:T = T;").generateSamples()
         val index = samples.getValue("p/samples/AllSamples.kt")

@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- generated api constructors with a required `users`, `chats` or `messages` vector implement `WithUsers`, `WithChats` or `WithMessages`
 - `watchNetwork` in `ktproto-android`: reconnects at once when the default network changes to another network with internet; the library manifest declares `ACCESS_NETWORK_STATE`
 - `TelegramClient.reconnectNow` and `MtProtoSession.reconnectNow`: end a reconnect wait at once or drop the current connection, unanswered calls are sent again
 - `FakeCluster.revokeAuthorization`: ends an authorization server side, its keys answer 401 (`AUTH_KEY_UNREGISTERED`, `SESSION_REVOKED`, ...) until they log in again

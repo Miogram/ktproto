@@ -37,7 +37,10 @@ TL classes are generated at build time from `schema/*.tl` by the `ktproto.tl-sch
 - one class per constructor and per function, a sealed interface per multi-constructor type;
 - decoders are companion objects that only reference the constructors of their own type;
 - every function decodes its own result (`TlFunction.decodeResult`);
-- no global registry, no reflection, no static initializers with side effects
+- no global registry, no reflection, no static initializers with side effects;
+- constructors with a required `users:Vector<User>`, `chats:Vector<Chat>` or
+  `messages:Vector<Message>` field implement `WithUsers`, `WithChats` or `WithMessages`, so
+  code reads those fields from any result with one cast instead of a `when` over the schema
 
 calling one method therefore keeps only that method class and the closure of its result type
 
@@ -80,6 +83,6 @@ wherever the 401 shows up first
 
 ## tree-shaking result
 
-`samples/r8-probe` calls only `help.getNearestDc`. r8 keeps 76 of 2589 generated top-level api
-classes (128 of 5034 including companions); the dex shrinks from 11,480,080 to 282,392 bytes.
+`samples/r8-probe` calls only `help.getNearestDc`. r8 keeps 76 of 2592 generated top-level api
+classes (128 of 5037 including companions); the dex shrinks from 11,628,280 to 286,728 bytes.
 see [ADR 0004](decisions/0004-tree-shaking-proof.md) and `scripts/tree-shaking-report.py`

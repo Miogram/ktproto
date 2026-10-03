@@ -1,10 +1,17 @@
 package cn.ellerotta.ktproto.build.tl
 
+/**
+ * an interface implemented by every constructor with a required `field:Vector<elementType>`, so
+ * code can read the field from any result with one cast instead of a `when` over the schema
+ */
+data class FieldInterface(val name: String, val field: String, val elementType: String)
+
 /** generates Kotlin sources from a [TlSchema] */
 class KotlinGenerator(
     private val schema: TlSchema,
     private val basePackage: String,
     private val sourceName: String,
+    fieldInterfaces: List<FieldInterface> = DEFAULT_FIELD_INTERFACES,
 ) {
     private val runtimePackage = "cn.ellerotta.ktproto.tl"
 
@@ -21,6 +28,9 @@ class KotlinGenerator(
 
     /** names of skipped combinators with the reason */
     val skipped: Map<String, String>
+
+    /** field interfaces whose element type is generated */
+    private val fieldInterfaces: List<FieldInterface>
 
     init {
         val all = schema.constructors.filter { it.name !in builtinConstructors && it.result.nameOrNull() != "Object" }
@@ -50,8 +60,23 @@ class KotlinGenerator(
             reason == null
         }
         skipped = skippedMap
+        this.fieldInterfaces = fieldInterfaces.filter { it.elementType in constructorsByType }
         checkNameClashes()
     }
+
+    /** field interfaces [c] implements */
+    private fun fieldInterfacesOf(c: TlCombinator): List<FieldInterface> {
+        if (c.isFunction || c.typeParams.isNotEmpty()) return emptyList()
+        return fieldInterfaces.filter { fi -> c.params.any { p -> p.name == fi.field && p.condition == null && isVectorOf(p.type, fi.elementType) } }
+    }
+
+    private fun isVectorOf(type: TlTypeRef, element: String): Boolean {
+        val vector = type as? TlTypeRef.Named ?: return false
+        val arg = vector.args.singleOrNull() as? TlTypeRef.Named ?: return false
+        return vector.name == "Vector" && !vector.bare && arg.name == element && !arg.bare
+    }
+
+    private fun fieldInterfaceFq(fi: FieldInterface) = pkg("types", null) + "." + fi.name
 
     private fun TlTypeRef.nameOrNull(): String? = (this as? TlTypeRef.Named)?.name
 
@@ -138,6 +163,7 @@ class KotlinGenerator(
         supportedConstructors.forEach { add(constructorFq(it), it.name) }
         constructorsByType.filterValues { it.size > 1 }.keys.forEach { add(typeInterfaceFq(it), "type $it") }
         supportedFunctions.forEach { add(functionPackage(it) + "." + functionClass(it), it.name) }
+        fieldInterfaces.forEach { add(fieldInterfaceFq(it), "interface ${it.name}") }
     }
 
     // ---------------------------------------------------------------- types and expressions
@@ -380,6 +406,9 @@ class KotlinGenerator(
             append("}\n\n")
             return
         }
+        val implemented = fieldInterfacesOf(c)
+        val overridden = implemented.map { it.field }.toSet()
+        val allSupertypes = (listOf(supertypes) + implemented.map { fieldInterfaceFq(it) }).joinToString(", ")
         append("public class $className$typeArgs(\n")
         for (f in fs.filter { !it.isFlags }) {
             val t = propertyType(f, c)
@@ -388,9 +417,10 @@ class KotlinGenerator(
                 f.param.condition != null -> " = null"
                 else -> ""
             }
-            append("    public val ${f.name}: $t$default,\n")
+            val modifier = if (f.param.name in overridden) "override" else "public"
+            append("    $modifier val ${f.name}: $t$default,\n")
         }
-        append(") : $supertypes {\n")
+        append(") : $allSupertypes {\n")
         append("    override val constructorId: kotlin.Int get() = CONSTRUCTOR_ID\n\n")
         append("    override fun serializeBare(writer: TlWriter) {\n")
         serializeBody(c, fs, "        ")
@@ -462,6 +492,19 @@ class KotlinGenerator(
                 append("package $basePackage\n\n")
                 append("/** schema layer of the generated classes */\n")
                 append("public const val LAYER: Int = $layer\n")
+            }
+        }
+        for (fi in fieldInterfaces) {
+            val pkg = pkg("types", null)
+            val type = "kotlin.collections.List<${boxedFq(fi.elementType)}>"
+            files[path(pkg, fi.name)] = buildString {
+                append("// generated from $sourceName by the ktproto tl generator, do not edit\n")
+                append("package $pkg\n\n")
+                append("/** a constructor with a `${fi.field}:Vector<${fi.elementType}>` field */\n")
+                append("public interface ${fi.name} {\n")
+                append("    /** the `${fi.field}` field */\n")
+                append("    public val ${camel(fi.field)}: $type\n")
+                append("}\n")
             }
         }
         return files
@@ -608,5 +651,14 @@ class KotlinGenerator(
         index.append("\n")
         files[pkg.replace('.', '/') + "/AllSamples.kt"] = index.toString()
         return files
+    }
+
+    companion object {
+        /** `users`, `chats` and `messages` of api results, read by the client's peer cache */
+        val DEFAULT_FIELD_INTERFACES: List<FieldInterface> = listOf(
+            FieldInterface("WithUsers", "users", "User"),
+            FieldInterface("WithChats", "chats", "Chat"),
+            FieldInterface("WithMessages", "messages", "Message"),
+        )
     }
 }
