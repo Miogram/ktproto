@@ -130,9 +130,10 @@ done for every module before the first release
   can still use the key through the keystore. `setUnlockedDeviceRequired` is not set: it would
   stop background reconnects while the screen is locked
 - the peer cache holds access hashes (useless without the account's auth key), usernames and
-  phone numbers of contacts. `EncryptedPeerStorage` encrypts the file like the session
-  (aes-256-gcm, file name as associated data); `FilePeerStorage` is the plaintext jvm variant. a
-  file that does not decrypt loads as an empty cache
+  phone numbers of contacts. the phone numbers are personal data, so `androidPeerStorage`
+  encrypts the file like the session (aes-256-gcm, own keystore key `ktproto-peers-<name>`,
+  file name as associated data) and keeps it in `noBackupFilesDir`; `FilePeerStorage` is the
+  plaintext jvm variant. a file that does not decrypt loads as an empty cache
 
 ## blockers
 

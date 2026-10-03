@@ -6,9 +6,12 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import cn.ellerotta.ktproto.client.ClientConfig
+import cn.ellerotta.ktproto.client.EncryptedPeerStorage
 import cn.ellerotta.ktproto.client.EncryptedSessionStorage
+import cn.ellerotta.ktproto.client.FilePeerStorage
 import cn.ellerotta.ktproto.client.FileSessionStorage
 import cn.ellerotta.ktproto.client.FileUpdateStateStorage
+import cn.ellerotta.ktproto.client.PeerStorage
 import cn.ellerotta.ktproto.client.SessionStorage
 import cn.ellerotta.ktproto.client.UpdateStateStorage
 import java.io.File
@@ -42,6 +45,19 @@ public fun androidSessionStorage(context: Context, name: String = "default", enc
 public fun androidUpdateStateStorage(context: Context, name: String = "default"): UpdateStateStorage {
     val session = sessionFile(context.noBackupFilesDir, name)
     return FileUpdateStateStorage(File(session.parentFile, "$name.updates"))
+}
+
+/**
+ * peer cache file `ktproto/<name>.peers` next to the session, for
+ * [cn.ellerotta.ktproto.client.PeerCache]. it holds access hashes, usernames and phone numbers of
+ * the account's contacts, so [encrypted] files use aes-256-gcm under their own keystore key
+ */
+public fun androidPeerStorage(context: Context, name: String = "default", encrypted: Boolean = true): PeerStorage {
+    val session = sessionFile(context.noBackupFilesDir, name)
+    val file = File(session.parentFile, "$name.peers")
+    if (!encrypted) return FilePeerStorage(file)
+    val key by lazy { androidKeystoreKey("ktproto-peers-$name") }
+    return EncryptedPeerStorage(file) { key }
 }
 
 /**

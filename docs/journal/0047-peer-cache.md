@@ -20,6 +20,8 @@
   `EncryptedPeerStorage`; versioned `TlWriter` format, saved at most once a second and on
   `close`. the aes-gcm envelope of `EncryptedSessionStorage` moved into an internal
   `GcmEnvelope` shared by both, the session file format is unchanged
+- `androidPeerStorage(context, name, encrypted = true)`: `ktproto/<name>.peers` in
+  `noBackupFilesDir`, encrypted under keystore key `ktproto-peers-<name>`
 - `FakeCluster.updates`: `messages.getDialogs`, `messages.getHistory` that checks access hashes
   and message contexts like the server (`PEER_ID_INVALID`, `CHANNEL_INVALID`), `megagroup`,
   `groupMessage` (sender pushed as a min user), `minUser`; fake users now have a username and a
@@ -48,6 +50,12 @@ null answer is better than a call that fails with `PEER_ID_INVALID`
   6 tests, 0 failures each time (3.0 s, 2.8 s, 3.3 s)
 - the first run failed `logOutClearsThePeersAndTheirFile` with a 10 s timeout: the log out
   cleared the entries but did not schedule a save, so the file stayed. fixed before the commit
+- `scripts/check-all.sh --no-integration` (with `androidPeerStorage`): `tree shaking: ok`,
+  coverage total lines 90.0 % (2228/2475), branches 67.3 % (1120/1663), `ktproto-client` lines
+  87.1 %; 165 tests, 0 failed. `scripts/tree-shaking-report.py`: 76 of 2592 top-level api
+  classes kept (128 of 5037), the same as after journal 0046; release dex 286,880 bytes
+  (286,728 before: `mapping.txt` lists the new `GcmEnvelope` class of the session storage the
+  probe uses, and no `PeerCache`, `WithUsers`, `WithChats` or `WithMessages`)
 
 ## left
 

@@ -92,7 +92,7 @@ cd ../ktproto-poc && ./gradlew :app:testSandboxDebugUnitTest :app:assembleSandbo
 | `ktproto-api` | generated api schema (`schema/api.tl`, layer constant `LAYER`) |
 | `ktproto-session` | auth key exchange, the encrypted session actor (msg_id, seq_no, salts, acks, resends) |
 | `ktproto-client` | `TelegramClient`, `ClientConfig`, session storage (plain and encrypted), `updates()`, `UpdatesManager`, `PeerCache`, downloads, `checkPassword` |
-| `ktproto-android` | android library: `androidClientConfig`, keystore key, encrypted `androidSessionStorage`, `watchNetwork` |
+| `ktproto-android` | android library: `androidClientConfig`, keystore key, encrypted `androidSessionStorage` and `androidPeerStorage`, `watchNetwork` |
 | `ktproto-testing` | `FakeCluster` (fake dcs on loopback), `FakeTelegramServer` (`rpc.on`, `push`, `dropConnections`), `FakeUpdates` (update boxes, dialogs, history, min group members), fixtures |
 | `integration-tests` | `AuthKeyExchangeIT`, `ClientIT` against the real test dcs |
 | `samples/r8-probe` | app calling one method, proves tree shaking |

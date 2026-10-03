@@ -31,8 +31,8 @@ result type would keep the whole schema in every app (ADR 0002, AGENTS.md hard r
   logged in user, and clears itself (and its storage) on `ClientEvent.AuthorizationChanged`
   with null or a different user
 - storage is a byte blob (`PeerStorage`) in a versioned `TlWriter` format, saved at most once a
-  second and on `close`. `EncryptedPeerStorage` encrypts it with aes-256-gcm, because it holds
-  usernames and phone numbers of contacts
+  second and on `close`. on android `androidPeerStorage` encrypts it with aes-256-gcm under a
+  keystore key, because it holds usernames and phone numbers of contacts
 
 ## consequences
 

@@ -35,7 +35,7 @@ for android (minSdk 31), built to be tree-shakeable
 | `ktproto-api` | generated telegram api schema |
 | `ktproto-session` | auth key exchange, encrypted session |
 | `ktproto-client` | `TelegramClient`, storage, updates, peer cache, downloads |
-| `ktproto-android` | android library with device config, session storage and a network watcher |
+| `ktproto-android` | android library with device config, session and peer storage and a network watcher |
 | `ktproto-testing` | fake server and test fixtures |
 
 see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/PROTOCOL.md](docs/PROTOCOL.md)
