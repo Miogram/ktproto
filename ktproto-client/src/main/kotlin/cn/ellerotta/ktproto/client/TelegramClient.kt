@@ -288,32 +288,28 @@ public class TelegramClient(public val config: ClientConfig) {
     }
 
     private suspend fun updateDcs(config: Config) {
-        val obfuscated = this.config.transport.obfuscated
-        val addresses = config.dcOptions
-            .filter { !it.ipv6 && !it.cdn && (!it.tcpoOnly || obfuscated) }
-            .distinctBy { it.id to it.mediaOnly }
-            .map { DcAddress(it.id, it.ipAddress, it.port, test = this.config.testMode, media = it.mediaOnly) }
+        val addresses = dcAddresses(config.dcOptions, this.config.transport.obfuscated, this.config.testMode)
         if (addresses.isEmpty()) return
-        log("dc options: ${addresses.filter { !it.media }.joinToString { "dc${it.id} ${it.host}:${it.port}" }}")
+        log("dc options: ${addresses.filter { !it.media && !it.ipv6 }.joinToString { "dc${it.id} ${it.host}:${it.port}" }}")
         lock.withLock { stored = stored.copy(dcs = addresses) }
         persist()
     }
 
-    private fun address(dcId: Int): DcAddress =
-        stored.dcs.firstOrNull { it.id == dcId && !it.media }
-            ?: config.dcs.firstOrNull { it.id == dcId }
-            ?: throw MtProtoException("no address known for dc $dcId")
+    /** dials the addresses of [dcId], media-only ones first for downloads */
+    private fun dialer(dcId: Int, media: Boolean): Dialer {
+        val addresses = candidates(stored.dcs, dcId, media).ifEmpty { candidates(config.dcs, dcId, media) }
+        if (addresses.isEmpty()) throw MtProtoException("no address known for dc $dcId")
+        return Dialer(addresses, { MtProtoTransport.connect(it.host, it.port, config.transport, TcpConnection.factory(), random) }, ::log)
+    }
 
     private suspend fun sessionFor(dcId: Int, kind: Kind): DcSession {
         lock.withLock { sessions[dcId to kind]?.let { return it } }
         val dcLock = lock.withLock { dcLocks.getOrPut(dcId) { Mutex() } }
         return dcLock.withLock {
             lock.withLock { sessions[dcId to kind] }?.let { return@withLock it }
-            val address = address(dcId)
+            val dialer = dialer(dcId, media = kind == Kind.Download)
             val messageIds = MessageIdGenerator()
-            val connect: suspend () -> MtProtoTransport = {
-                MtProtoTransport.connect(address.host, address.port, config.transport, TcpConnection.factory(), random)
-            }
+            val connect: suspend () -> MtProtoTransport = dialer::dial
             val known = lock.withLock { stored.authKeys[dcId] }
             val key: AuthKey
             val salt: Long
@@ -321,8 +317,11 @@ public class TelegramClient(public val config: ClientConfig) {
                 key = AuthKey(known)
                 salt = 0L // the server answers with bad_server_salt and the right salt
             } else {
+                // the permanent key is created over a regular address, like the main connection
+                val regular = dialer(dcId, media = false)
+                val transport = regular.dial()
+                val address = regular.address
                 log("creating auth key for dc $dcId (${address.host}:${address.port})")
-                val transport = connect()
                 val result = try {
                     AuthKeyExchange(
                         transport, config.serverKeys, address.handshakeDcId, random, messageIds,

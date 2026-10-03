@@ -55,8 +55,12 @@ see [decisions/](decisions/) for ADRs
 - the client does not hard-code dc4/dc5 of the test servers: only dc1-3 are published as test
   dcs, but every address announced by `help.getConfig` (any dc id, media-only entries included)
   replaces the built-in list, and migrations to any dc id work
-- download sessions are separate sessions on the regular dc address; media-only endpoints are
-  stored but not used yet
+- download sessions are separate sessions that connect to the dc's `media_only` address when
+  `help.getConfig` announces one, and to the regular address when it does not or cannot be
+  reached. the permanent key is still created over a regular address with the positive dc id,
+  like the main connection; the media address uses the same key
+- ipv6 addresses are kept but only tried after every ipv4 address of the dc failed to connect;
+  there is no switch to prefer them. an address that worked is tried first on reconnects
 - the salt of a restored key is not stored; the first message gets `bad_server_salt`, which the
   session handles
 

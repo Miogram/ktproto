@@ -82,7 +82,8 @@ source: https://core.telegram.org/mtproto/auth_key. implementation: `AuthKeyExch
 
 the first salt is `new_nonce[0..8] xor server_nonce[0..8]`; `server_time` sets the time offset of
 the msg_id generator. the DC id sent in `p_q_inner_data_dc` is +10000 for test DCs and negative
-for media DCs
+for media DCs; permanent keys are created over the regular address, so the client sends the
+positive id
 
 ## message identifiers and sequence numbers
 
@@ -140,6 +141,7 @@ source: https://core.telegram.org/api/invoking, /api/datacenter, /api/errors, /a
 |-------|----------------|
 | layer | first call of each session is `invokeWithLayer(225, initConnection(api_id, device, ..., query))` |
 | dc migration | `PHONE/NETWORK/USER_MIGRATE_X` change the home dc, `FILE/STATS_MIGRATE_X` repeat on dc X |
+| dc addresses | `help.getConfig` options without cdn ones, `tcpo_only` only with obfuscation; each session tries ipv4 before ipv6 and download sessions the `media_only` address before the regular one, starting with the address that worked last (/api/datacenter) |
 | authorization transfer | `auth.exportAuthorization` on the home dc, `auth.importAuthorization` on the target |
 | flood wait | wait and retry up to the threshold (default 10 s), otherwise `FloodWaitException` |
 | files | `downloadFile`: `upload.getFile` with 512 kb parts at 512 kb offsets (offset and limit divisible by 4 kb, 1 mb divisible by limit, inside one 1 mb chunk); a start offset is rounded down and the first part cut; with a known size up to 8 parts in flight, emitted in order; `FILE_MIGRATE_X` moves every later part; 5xx, transport errors and short flood waits retried per part |

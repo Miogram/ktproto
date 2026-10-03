@@ -63,6 +63,7 @@ internal class ServerConnection(
     private val server: FakeTelegramServer,
     val transport: MtProtoTransport,
     private val random: RandomSource,
+    val media: Boolean = false,
 ) {
     val handshake = HandshakeState()
 

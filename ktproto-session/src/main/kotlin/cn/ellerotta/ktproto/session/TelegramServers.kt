@@ -2,13 +2,19 @@ package cn.ellerotta.ktproto.session
 
 import cn.ellerotta.ktproto.crypto.RsaPublicKey
 
-/** address of a Telegram data center */
+/**
+ * address of a Telegram data center
+ *
+ * @property media a `media_only` address, used by download sessions
+ * @property ipv6 an ipv6 address, tried only when the ipv4 ones fail
+ */
 public data class DcAddress(
     val id: Int,
     val host: String,
     val port: Int = 443,
     val test: Boolean = false,
     val media: Boolean = false,
+    val ipv6: Boolean = ':' in host,
 ) {
     /** dc id for `p_q_inner_data_dc`: +10000 on test servers, negative for media dcs */
     public val handshakeDcId: Int

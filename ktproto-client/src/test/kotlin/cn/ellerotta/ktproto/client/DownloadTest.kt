@@ -4,6 +4,7 @@ import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
 import cn.ellerotta.ktproto.api.functions.upload.GetFile
 import cn.ellerotta.ktproto.api.types.CodeSettings
+import cn.ellerotta.ktproto.api.types.DcOption
 import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
 import cn.ellerotta.ktproto.api.types.auth.SentCode
 import cn.ellerotta.ktproto.session.RpcException
@@ -98,6 +99,60 @@ class DownloadTest {
         // the parts started after the move were answered FILE_MIGRATE_1 by dc 2 and fetched from dc 1
         assertTrue((cluster.dc(1).executions[GetFile.CONSTRUCTOR_ID] ?: 0) > 0)
     }
+
+    @Test
+    fun downloadsUseTheMediaAddress() = test { cluster, client ->
+        val dc = cluster.dc(2)
+        dc.dcOptions = listOf(dc.option, dc.mediaOption)
+        client.connect()
+        assertTrue("media connection" !in dc.events)
+        val parts = client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).toList()
+        assertContentEquals(cluster.fileBytes, parts.joined())
+        // only the download session went to the media address
+        assertEquals(1, dc.events.count { it == "media connection" })
+    }
+
+    @Test
+    fun anUnreachableMediaAddressFallsBackToTheRegularOne() = test { cluster, client ->
+        val dc = cluster.dc(2)
+        dc.dcOptions = listOf(dc.option, DcOption(mediaOnly = true, id = 2, ipAddress = "127.0.0.1", port = closedPort()))
+        client.connect()
+        val parts = client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).toList()
+        assertContentEquals(cluster.fileBytes, parts.joined())
+    }
+
+    @Test
+    fun ipv6IsTriedWhenIpv4Fails() = test { cluster, client ->
+        val dc = cluster.dc(2)
+        // the fake listens on ipv4 loopback only; the client goes by the ipv6 flag of the option
+        dc.dcOptions = listOf(
+            DcOption(ipv6 = true, id = 2, ipAddress = "127.0.0.1", port = dc.port),
+            DcOption(id = 2, ipAddress = "127.0.0.1", port = closedPort()),
+        )
+        client.connect()
+        assertEquals(listOf(true, false), client.dcs.filter { it.id == 2 }.map { it.ipv6 })
+        val parts = client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).toList()
+        assertContentEquals(cluster.fileBytes, parts.joined())
+    }
+
+    @Test
+    fun addressesAreTriedIpv4FirstAndMediaFirstForDownloads() {
+        val options = listOf(
+            DcOption(ipv6 = true, id = 2, ipAddress = "::2", port = 1),
+            DcOption(ipv6 = true, mediaOnly = true, id = 2, ipAddress = "::3", port = 1),
+            DcOption(id = 2, ipAddress = "2.2.2.2", port = 1),
+            DcOption(mediaOnly = true, id = 2, ipAddress = "3.3.3.3", port = 1),
+            DcOption(cdn = true, id = 203, ipAddress = "4.4.4.4", port = 1),
+            DcOption(tcpoOnly = true, id = 2, ipAddress = "5.5.5.5", port = 1),
+        )
+        val known = dcAddresses(options, obfuscated = false, test = false)
+        assertEquals(listOf("3.3.3.3", "2.2.2.2", "::3", "::2"), candidates(known, 2, media = true).map { it.host })
+        assertEquals(listOf("2.2.2.2", "::2"), candidates(known, 2, media = false).map { it.host })
+        assertEquals(listOf("4.4.4.4"), dcAddresses(options, obfuscated = false, test = false, cdn = true).map { it.host })
+    }
+
+    private fun closedPort(): Int = java.net.ServerSocket(0).use { it.localPort }
+
 
     @Test
     fun theServerRejectsRangesThatBreakTheRules() = test { _, client ->

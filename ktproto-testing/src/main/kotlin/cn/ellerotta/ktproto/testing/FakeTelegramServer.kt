@@ -1,5 +1,6 @@
 package cn.ellerotta.ktproto.testing
 
+import cn.ellerotta.ktproto.api.types.DcOption
 import cn.ellerotta.ktproto.crypto.AesIge
 import cn.ellerotta.ktproto.crypto.AuthKey
 import cn.ellerotta.ktproto.crypto.DhChecks
@@ -82,6 +83,7 @@ public class FakeTelegramServer(
     private val random = SecureRandomSource()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val listener = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
+    private val mediaListener = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
 
     /** auth keys created by this server, by key id */
     public val authKeys: MutableMap<Long, AuthKey> = ConcurrentHashMap()
@@ -101,6 +103,19 @@ public class FakeTelegramServer(
 
     /** address for the client configuration */
     public val address: DcAddress get() = DcAddress(dcId, "127.0.0.1", port, test = test)
+
+    /** tcp port of the `media_only` address of this dc: same keys and sessions, its own listener */
+    public val mediaPort: Int get() = mediaListener.localPort
+
+    /** the regular address as a `dcOption` */
+    public val option: DcOption get() = DcOption(id = dcId, ipAddress = "127.0.0.1", port = port)
+
+    /** the media-only address as a `dcOption` */
+    public val mediaOption: DcOption get() = DcOption(mediaOnly = true, id = dcId, ipAddress = "127.0.0.1", port = mediaPort)
+
+    /** what `help.getConfig` announces for this dc; by default the regular address only */
+    @Volatile
+    public var dcOptions: List<DcOption> = listOf(option)
 
     private val connections = CopyOnWriteArrayList<ServerConnection>()
 
@@ -132,14 +147,20 @@ public class FakeTelegramServer(
     }
 
     init {
+        accept(listener, media = false)
+        accept(mediaListener, media = true)
+    }
+
+    private fun accept(socketListener: ServerSocket, media: Boolean) {
         scope.launch {
             while (isActive) {
                 val socket = try {
-                    listener.accept()
+                    socketListener.accept()
                 } catch (_: SocketException) {
                     break
                 }
-                launch { handle(socket) }
+                if (media) events += "media connection"
+                launch { handle(socket, media) }
             }
         }
     }
@@ -151,11 +172,12 @@ public class FakeTelegramServer(
 
     override fun close() {
         listener.close()
+        mediaListener.close()
         dropConnections()
         scope.cancel()
     }
 
-    private suspend fun handle(socket: java.net.Socket) {
+    private suspend fun handle(socket: java.net.Socket, media: Boolean) {
         val transport = try {
             MtProtoTransport.accept(TcpConnection.wrap(socket), random)
         } catch (e: Exception) {
@@ -163,7 +185,7 @@ public class FakeTelegramServer(
             socket.close()
             return
         }
-        val connection = ServerConnection(this, transport, random)
+        val connection = ServerConnection(this, transport, random, media)
         connections += connection
         try {
             while (true) {
@@ -217,7 +239,8 @@ public class FakeTelegramServer(
                         PQInnerDataTempDc.CONSTRUCTOR_ID -> PQInnerDataTempDc.decode(innerReader).let { it.newNonce to it.dc }
                         else -> error("unexpected inner data")
                     }
-                    if (dc != address.handshakeDcId) {
+                    val expected = if (connection.media) -address.handshakeDcId else address.handshakeDcId
+                    if (dc != expected) {
                         events += "wrong dc $dc"
                         connection.sendTransportError(-444)
                         return

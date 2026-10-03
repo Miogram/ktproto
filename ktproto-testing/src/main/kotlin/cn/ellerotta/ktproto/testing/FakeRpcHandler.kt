@@ -3,7 +3,6 @@ package cn.ellerotta.ktproto.testing
 import cn.ellerotta.ktproto.api.functions.help.GetConfig
 import cn.ellerotta.ktproto.api.functions.help.GetNearestDc
 import cn.ellerotta.ktproto.api.types.Config
-import cn.ellerotta.ktproto.api.types.DcOption
 import cn.ellerotta.ktproto.api.types.NearestDc
 import cn.ellerotta.ktproto.tl.TlObject
 import cn.ellerotta.ktproto.tl.TlReader
@@ -63,9 +62,7 @@ public class FakeRpcHandler {
             expires = (System.currentTimeMillis() / 1000).toInt() + 3600,
             testMode = server.test,
             thisDc = server.dcId,
-            dcOptions = (listOf(server) + server.otherDcs).map {
-                DcOption(id = it.dcId, ipAddress = "127.0.0.1", port = it.port)
-            },
+            dcOptions = (listOf(server) + server.otherDcs).flatMap { it.dcOptions },
             dcTxtDomainName = "fake",
             chatSizeMax = 200,
             megagroupSizeMax = 200000,
