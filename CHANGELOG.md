@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- the session kept the `msgs_state_info` and `msg_resend_req` it sent as unanswered and re-sent them every 20 s and on every reconnect, forever; each `msg_resend_req` made the server send the answer again
 - a clock more than 30 s fast caused a run of bad msg 17 (msg_id too high), one round trip each until real time caught up: the ids kept counting from those taken with the wrong time. a 17 now starts a new session with ids from the corrected time, and a session's ids no longer continue from those of its key exchange
 - the protocol log named the first call of a key without the `initConnection` wrapper the session adds to it
 - a session ended elsewhere (another device, `account.resetAuthorization`, deleted account) was never reported: a logout 401 from the home dc now clears the user and emits `AuthorizationChanged(null)` once; a 401 on a dc with an imported authorization imports it again

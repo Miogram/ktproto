@@ -17,7 +17,9 @@ import cn.ellerotta.ktproto.mtproto.types.BadMsgNotification
 import cn.ellerotta.ktproto.mtproto.types.BadServerSalt
 import cn.ellerotta.ktproto.mtproto.types.FutureSalt
 import cn.ellerotta.ktproto.mtproto.types.FutureSalts
+import cn.ellerotta.ktproto.mtproto.types.MsgResendReq
 import cn.ellerotta.ktproto.mtproto.types.MsgsAck
+import cn.ellerotta.ktproto.mtproto.types.MsgsStateInfo
 import cn.ellerotta.ktproto.mtproto.types.NewSessionCreated
 import cn.ellerotta.ktproto.mtproto.types.Pong
 import cn.ellerotta.ktproto.mtproto.types.RpcError
@@ -136,6 +138,12 @@ internal class ServerConnection(
         sendEncrypted(outgoing(update.toByteArray(), contentRelated = true, response = false))
     }
 
+    /** sends [message] as a message that is not content-related */
+    suspend fun pushService(message: TlObject) {
+        if (sessionId == null) return
+        sendEncrypted(outgoing(message.toByteArray(), contentRelated = false, response = false))
+    }
+
     suspend fun onEncrypted(payload: ByteArray) {
         val keyId = EncryptedMessages.authKeyIdOf(payload)
         val key = keyId?.let { server.liveKey(it) }
@@ -221,6 +229,18 @@ internal class ServerConnection(
                 }
                 server.events += "get_future_salts"
                 sendEncrypted(outgoing(FutureSalts(messageId, now, salts).toByteArray(), contentRelated = false, response = true))
+            }
+            MsgsStateInfo.CONSTRUCTOR_ID -> {
+                if (contentRelated) return badMessage(messageId, seqNo, 34)
+                server.events += "msgs_state_info"
+            }
+            MsgResendReq.CONSTRUCTOR_ID -> {
+                if (contentRelated) return badMessage(messageId, seqNo, 34)
+                val request = MsgResendReq.decode(reader)
+                server.events += "msg_resend_req"
+                // the fake keeps no sent messages: it answers that nothing is known about them
+                val info = MsgsStateInfo(messageId, ByteArray(request.msgIds.size) { 1 })
+                sendEncrypted(outgoing(info.toByteArray(), contentRelated = false, response = true))
             }
             else -> {
                 if (!contentRelated) return badMessage(messageId, seqNo, 35)

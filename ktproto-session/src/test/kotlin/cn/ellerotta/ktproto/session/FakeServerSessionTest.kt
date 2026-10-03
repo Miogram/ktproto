@@ -6,6 +6,8 @@ import cn.ellerotta.ktproto.api.functions.help.GetPremiumPromo
 import cn.ellerotta.ktproto.api.types.NearestDc
 import cn.ellerotta.ktproto.api.types.UpdatesTooLong
 import cn.ellerotta.ktproto.crypto.SecureRandomSource
+import cn.ellerotta.ktproto.mtproto.types.MsgDetailedInfo
+import cn.ellerotta.ktproto.mtproto.types.MsgsStateReq
 import cn.ellerotta.ktproto.testing.FakeAnswer
 import cn.ellerotta.ktproto.testing.FakeTelegramServer
 import cn.ellerotta.ktproto.tl.TlReader
@@ -128,6 +130,22 @@ class FakeServerSessionTest {
         assertEquals(1, server.events.count { it == "bad_msg_notification 17" })
         assertEquals(2, server.events.count { it == "new_session_created" })
         assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        session.close()
+    }
+
+    @Test
+    fun answersToServiceMessagesAreSentOnce() = test { server ->
+        val session = openSession(server, SessionConfig(fetchFutureSalts = false, resendAfterMillis = 300, reconnectDelayMillis = 100))
+        session.invoke(GetNearestDc)
+        // neither answer is acknowledged or answered with an rpc_result, so nothing would ever complete them
+        server.pushService(MsgsStateReq(listOf(1L)))
+        server.pushService(MsgDetailedInfo(msgId = 4L, answerMsgId = 5L, bytes = 100, status = 0))
+        withTimeout(5_000) { while (server.events.none { it == "msg_resend_req" } || server.events.none { it == "msgs_state_info" }) delay(20) }
+        delay(1_500)
+        server.dropConnections()
+        assertEquals(server.dcId, withTimeout(5_000) { session.invoke(GetNearestDc) }.thisDc)
+        assertEquals(1, server.events.count { it == "msgs_state_info" }, server.events.toString())
+        assertEquals(1, server.events.count { it == "msg_resend_req" }, server.events.toString())
         session.close()
     }
 

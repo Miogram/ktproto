@@ -182,6 +182,7 @@ public class MtProtoSession(
         val description: String,
         val decode: (TlReader) -> Any?,
         val deferred: CompletableDeferred<Any?>,
+        // not content-related: no ack and no answer completes it, so it is sent once and forgotten
         val contentRelated: Boolean = true,
         // an api call, which may carry initConnection
         val function: TlFunction<*>? = null,
@@ -607,7 +608,7 @@ public class MtProtoSession(
                 prepare(p)
                 p.sentAt = now
                 p.acked = false
-                sent[p.messageId] = p
+                if (p.contentRelated) sent[p.messageId] = p
                 batch += Outgoing(p.messageId, p.seqNo, p.body)
                 size += p.body.size
                 logLazy { "-> ${logName(p)} (msg ${p.messageId.toULong().toString(16)}, seq ${p.seqNo})" }

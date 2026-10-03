@@ -194,6 +194,11 @@ public class FakeTelegramServer(
         connections.forEach { it.push(update) }
     }
 
+    /** sends [message] as a service message that is not content-related, such as `msgs_state_req`, to every encrypted session */
+    public suspend fun pushService(message: TlObject) {
+        connections.forEach { it.pushService(message) }
+    }
+
     init {
         accept(listener, media = false)
         accept(mediaListener, media = true)
