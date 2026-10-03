@@ -134,10 +134,10 @@ https://core.telegram.org/mtproto/service_messages_about_messages
 | `msg_container` | sent when more than one message is queued, at most 100 messages and 1 mib with the headers, for new and re-sent messages alike (a single larger message goes alone); a request over 1 mib - 4 kib fails with `RequestTooLargeException` without being sent; received ones are unpacked recursively |
 | `rpc_result` | matched by `req_msg_id`; `gzip_packed` unpacked; `rpc_error` -> typed exception |
 | `msgs_ack` | sent for every content-related message; received ones mark requests delivered |
-| `bad_server_salt` | salt replaced, request re-sent with a new msg_id |
+| `bad_server_salt` | salt replaced, request re-sent with a new msg_id, future salts dropped and fetched again at once |
 | `bad_msg_notification` | 16 time sync + re-send; 17 time sync + new session (session_id, seq_no and msg_ids start over: the correct ids are lower than those already used) with everything unanswered re-sent; 20 re-send; 32/33 new session with everything unanswered re-sent; others fail |
 | `new_session_created` | salt replaced, requests older than `first_msg_id` re-sent except those inside a container from `first_msg_id` on (their ids are lower than the container's), `SessionEvent.NewSession` |
-| `future_salts` | stored, salt chosen by validity window; the current and future salts are saved with the auth key (`SessionEvent.SaltsChanged`, `StoredSession.salts`) and used by a restored key |
+| `future_salts` | asked for (`get_future_salts` 32) when fewer than two are valid, at most once a minute and never twice at a time; stored, salt chosen by validity window; the current and future salts are saved with the auth key (`SessionEvent.SaltsChanged`, `StoredSession.salts`) and used by a restored key |
 | `ping_delay_disconnect` / `pong` | keep-alive every 60 s with a 75 s disconnect delay |
 | `msg_detailed_info` | ack if the answer was received, `msg_resend_req` otherwise (sent once, not tracked: nothing acknowledges or answers it) |
 | `msgs_state_req` | answered with `msgs_state_info` (sent once, not tracked: it needs no acknowledgment) |

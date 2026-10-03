@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- future salts were fetched once per key: after a `bad_server_salt` dropped them, or once they ran out, every salt change cost another `bad_server_salt` and re-send. they are fetched again after `bad_server_salt` and when fewer than two are left
 - re-sent messages skipped the container size check, so two re-sent 512 kb upload parts went out in one container over 1 mib; a request over 1 mib - 4 kib now fails with `RequestTooLargeException` instead of being sent and re-sent after every reconnect
 - the session kept the `msgs_state_info` and `msg_resend_req` it sent as unanswered and re-sent them every 20 s and on every reconnect, forever; each `msg_resend_req` made the server send the answer again
 - a clock more than 30 s fast caused a run of bad msg 17 (msg_id too high), one round trip each until real time caught up: the ids kept counting from those taken with the wrong time. a 17 now starts a new session with ids from the corrected time, and a session's ids no longer continue from those of its key exchange

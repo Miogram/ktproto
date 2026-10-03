@@ -35,6 +35,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /** the encrypted session against the in-process server over real tcp */
 class FakeServerSessionTest {
@@ -47,6 +48,7 @@ class FakeServerSessionTest {
         log: MutableList<String>? = null,
         ids: MessageIdGenerator = MessageIdGenerator(),
         handshakeIds: MessageIdGenerator = ids,
+        clock: Clock = Clock.System,
         wrap: (suspend () -> MtProtoTransport) -> (suspend () -> MtProtoTransport) = { it },
     ): MtProtoSession {
         val connect = suspend { MtProtoTransport.connect("127.0.0.1", server.port, options, TcpConnection.factory(), random) }
@@ -57,7 +59,7 @@ class FakeServerSessionTest {
             handshake.close()
         }
         val logger = log?.let { list -> ProtocolLogger { synchronized(list) { list += it } } }
-        return MtProtoSession(key.authKey, key.serverSalt, ids, random, wrap(connect), config, logger).also { it.start() }
+        return MtProtoSession(key.authKey, key.serverSalt, ids, random, wrap(connect), config, logger, clock).also { it.start() }
     }
 
     private fun test(block: suspend CoroutineScope.(FakeTelegramServer) -> Unit) = runBlocking {
@@ -332,6 +334,32 @@ class FakeServerSessionTest {
         assertTrue(error.size > error.limit)
         assertEquals(null, server.executions[SaveFilePart.CONSTRUCTOR_ID])
         assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        session.close()
+    }
+
+    @Test
+    fun futureSaltsAreFetchedAgainAfterBadServerSalt() = test { server ->
+        val session = openSession(server, SessionConfig(fetchFutureSalts = true))
+        session.invoke(GetNearestDc)
+        withTimeout(5_000) { while (server.events.count { it == "get_future_salts" } < 1) delay(20) }
+        server.rotateSalts()
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        assertEquals(1, server.events.count { it == "bad_server_salt" })
+        withTimeout(5_000) { while (server.events.count { it == "get_future_salts" } < 2) delay(20) }
+        session.close()
+    }
+
+    @Test
+    fun futureSaltsAreFetchedAgainWhenFewAreLeft() = test { server ->
+        server.behaviour.futureSaltCount = 1
+        val clock = AtomicLong(System.currentTimeMillis())
+        val session = openSession(server, SessionConfig(fetchFutureSalts = true), clock = Clock { clock.get() })
+        session.invoke(GetNearestDc)
+        withTimeout(5_000) { while (server.events.count { it == "get_future_salts" } < 1) delay(20) }
+        delay(500)
+        assertEquals(1, server.events.count { it == "get_future_salts" }, "not again at once")
+        clock.addAndGet(61_000)
+        withTimeout(5_000) { while (server.events.count { it == "get_future_salts" } < 2) delay(20) }
         session.close()
     }
 }

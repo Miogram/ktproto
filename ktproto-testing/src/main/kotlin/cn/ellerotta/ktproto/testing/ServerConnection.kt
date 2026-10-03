@@ -64,6 +64,9 @@ public class SessionBehaviour {
 
     /** extra delay before each rpc answer */
     @Volatile public var answerDelayMillis: Long = 0
+
+    /** the most salts `get_future_salts` returns, each valid for 30 minutes after the one before */
+    @Volatile public var futureSaltCount: Int = 3
 }
 
 /** one client connection of the [FakeTelegramServer] */
@@ -225,7 +228,7 @@ internal class ServerConnection(
             GetFutureSalts.CONSTRUCTOR_ID -> {
                 val request = GetFutureSalts.decode(reader)
                 val now = (System.currentTimeMillis() / 1000).toInt()
-                val salts = List(minOf(request.num, 3)) { i ->
+                val salts = List(minOf(request.num, server.behaviour.futureSaltCount)) { i ->
                     FutureSalt(validSince = now - 60 + i * 1800, validUntil = now + (i + 1) * 1800, salt = if (i == 0) serverSalt else random.nextLong())
                 }
                 server.events += "get_future_salts"

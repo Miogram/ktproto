@@ -164,6 +164,11 @@ public class FakeTelegramServer(
     /** the current salt of the auth key [authKeyId], starting with the one of the key exchange */
     internal fun saltOf(authKeyId: Long): Long = salts.getOrPut(authKeyId) { random.nextLong() }
 
+    /** gives every auth key a new salt, as telegram does every 30 minutes; messages with the old one get `bad_server_salt` */
+    public fun rotateSalts() {
+        salts.keys.forEach { salts[it] = random.nextLong() }
+    }
+
     internal val temporaryKeys = ConcurrentHashMap<Long, TemporaryKeyState>()
 
     /** the key [authKeyId] if the server knows it; an expired temporary key is forgotten */

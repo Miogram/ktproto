@@ -156,7 +156,8 @@ public class MtProtoSession(
     private var lastPingAt = 0L
     private var lastReceivedAt = 0L
     private var closed = false
-    private var fetchedSalts = false
+    private var saltsRequest: Pending? = null
+    private var saltsRequestedAt = 0L
 
     // the key messages are encrypted with: the permanent key, or with pfs the temporary one
     private var key: AuthKey = authKey
@@ -425,13 +426,29 @@ public class MtProtoSession(
             unanswered.forEach { requeue(it, sameId = isFresh(it.messageId)) }
         }
         log("connected (session ${sessionId.toULong().toString(16)})")
-        if (config.fetchFutureSalts && !fetchedSalts) {
-            fetchedSalts = true
-            val request = GetFutureSalts(num = 32)
-            outbox.addFirst(
-                Pending(request.toByteArray(), "get_future_salts", { r -> FutureSalts.decode(r).also { storeSalts(it) } }, CompletableDeferred()),
-            )
+        fetchSaltsIfLow(force = false)
+    }
+
+    /**
+     * asks for future salts when fewer than two are left, at most once a minute, or at once with
+     * [force] (after `bad_server_salt`); never while a request for them is unanswered
+     */
+    private fun fetchSaltsIfLow(force: Boolean) {
+        if (!config.fetchFutureSalts) return
+        val previous = saltsRequest
+        if (previous != null && !previous.deferred.isCompleted) return
+        val now = clock.nowMillis()
+        if (!force) {
+            if (previous != null && now - saltsRequestedAt < SALTS_REFETCH_MILLIS) return
+            val serverNow = messageIds.serverTimeSeconds()
+            val left = futureSalts.count { serverNow < (it.validUntil.toLong() and 0xFFFFFFFFL) - SALT_MARGIN_SECONDS }
+            if (left >= MIN_FUTURE_SALTS) return
         }
+        val request = GetFutureSalts(num = 32)
+        val pending = Pending(request.toByteArray(), "get_future_salts", { r -> FutureSalts.decode(r).also { storeSalts(it) } }, CompletableDeferred())
+        saltsRequest = pending
+        saltsRequestedAt = now
+        outbox.addFirst(pending)
     }
 
     /** a new temporary key starts a new server session whose first message is the binding */
@@ -441,7 +458,7 @@ public class MtProtoSession(
         bindExpiresAt = temporary.expiresAt
         serverSalt = temporary.result.serverSalt
         futureSalts = emptyList()
-        fetchedSalts = false
+        saltsRequest = null
         sessionId = random.nextLong()
         seqNo.reset()
         messageIds.newSession()
@@ -545,6 +562,7 @@ public class MtProtoSession(
                 return
             }
         }
+        fetchSaltsIfLow(force = false)
         if (now - lastPingAt >= config.pingIntervalMillis) {
             lastPingAt = now
             val ping = PingDelayDisconnect(pingId = random.nextLong(), disconnectDelay = config.pingDisconnectDelaySeconds)
@@ -913,6 +931,8 @@ public class MtProtoSession(
         futureSalts = emptyList()
         saltsChanged()
         takeTargets(notification.badMsgId).forEach { requeue(it, sameId = false) }
+        // the future salts did not include the current one: ask again
+        fetchSaltsIfLow(force = true)
     }
 
     private fun onBadMessage(notificationId: Long, notification: BadMsgNotification) {
@@ -992,6 +1012,8 @@ public class MtProtoSession(
         const val DEAD_CONNECTION_GRACE_MILLIS = 15_000L
         const val FRESH_SECONDS = 250L
         const val SALT_MARGIN_SECONDS = 60L
+        const val MIN_FUTURE_SALTS = 2
+        const val SALTS_REFETCH_MILLIS = 60_000L
         const val MAX_LOG = 300
         const val FORCE_RENEW_MILLIS = 60_000L
         const val NEW_KEY_MILLIS = 60_000L

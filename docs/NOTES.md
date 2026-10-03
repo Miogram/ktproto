@@ -72,6 +72,9 @@ see [decisions/](decisions/) for ADRs
   current one; a stale salt costs one `bad_server_salt`, after which the new one is stored. the
   salts are saved when they change, never per message. with pfs they are not used: each
   connection starts with the salt of its temporary key, which is never stored
+- future salts are asked for when fewer than two are valid (at most once a minute) and right
+  after a `bad_server_salt`, so a long running session does not pay a `bad_server_salt` round
+  trip at every salt change; a restored key with enough stored salts asks for none at start
 - perfect forward secrecy is on by default (ADR 0006): one temporary key per session and
   connection, kept in memory only, 24 h lifetime, renewed before it expires. the creation time
   of permanent keys is known only for keys created since the client started; a restored key
