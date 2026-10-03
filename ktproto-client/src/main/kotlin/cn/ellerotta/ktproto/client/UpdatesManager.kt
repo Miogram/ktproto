@@ -58,6 +58,7 @@ import cn.ellerotta.ktproto.api.types.UpdateNewEncryptedMessage
 import cn.ellerotta.ktproto.api.types.UpdateNewMessage
 import cn.ellerotta.ktproto.api.types.UpdatePinnedChannelMessages
 import cn.ellerotta.ktproto.api.types.UpdatePinnedMessages
+import cn.ellerotta.ktproto.api.types.UpdatePtsChanged
 import cn.ellerotta.ktproto.api.types.UpdateReadHistoryInbox
 import cn.ellerotta.ktproto.api.types.UpdateReadHistoryOutbox
 import cn.ellerotta.ktproto.api.types.UpdateReadMessagesContents
@@ -583,6 +584,7 @@ public class UpdatesManager(
         for (update in others) {
             val info = ptsInfo(update)
             when {
+                update is UpdatePtsChanged -> ptsChanged()
                 // telegram's way to say which channels need catching up; forwarded if it cannot be fetched
                 update is UpdateChannelTooLong -> if (!channelTooLong(update)) accept(update, users, chats)
                 info != null && info.box > 0 -> check(Entry(update, info.box, info.pts, info.count, users, chats))
@@ -637,6 +639,13 @@ public class UpdatesManager(
             is ChannelDifferenceTooLong -> answer.timeout
         } ?: return
         if (id in polled) polled[id] = now() + seconds * 1000L
+    }
+
+    /** the common pts changed on telegram's side: it has to be fetched again (https://core.telegram.org/constructor/updatePtsChanged) */
+    private fun ptsChanged() {
+        needState = true
+        pending.remove(COMMON)
+        deadlines.remove(COMMON)
     }
 
     /**
@@ -747,6 +756,10 @@ public class UpdatesManager(
 
     private fun apply(updates: List<TypeUpdate>, users: List<TypeUser>, chats: List<TypeChat>) {
         for (update in updates) {
+            if (update is UpdatePtsChanged) {
+                ptsChanged()
+                continue
+            }
             if (update is UpdateChannelTooLong) {
                 channelTooLong(update)
                 accept(update, users, chats)

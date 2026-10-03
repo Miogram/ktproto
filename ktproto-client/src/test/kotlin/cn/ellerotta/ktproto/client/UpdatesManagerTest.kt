@@ -271,6 +271,18 @@ class UpdatesManagerTest {
     }
 
     @Test
+    fun ptsChangedFetchesTheState() = test { h ->
+        h.updates.message(7, "hello", container = true)
+        assertEquals(listOf("hello"), h.texts(1))
+        h.updates.ptsChanged()
+        withTimeout(5_000) { h.manager.state.first { it?.pts == h.updates.pts } }
+        assertEquals(2, h.updates.stateRequests.get())
+        h.updates.message(7, "after")
+        assertEquals(listOf("after"), h.texts(1))
+        assertEquals(emptyList(), h.updates.differenceRequests, "the new pts came from updates.getState")
+    }
+
+    @Test
     fun openChannelsArePolled() = test { h ->
         h.updates.channelMessage(200, "seen")
         assertEquals(listOf("seen"), h.texts(1))

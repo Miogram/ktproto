@@ -221,7 +221,8 @@ exits with status 1 if anything failed
   expired file token
 - `UpdatesManagerTest` against `FakeCluster.updates`: live updates once and in order (short,
   container, a repeated push dropped by pts and seq), a short message from a user never seen
-  fetched by `updates.getDifference` with the user and the next one applied as it is, a pts gap filled by `updates.getDifference`,
+  fetched by `updates.getDifference` with the user and the next one applied as it is,
+  `updatePtsChanged` (`FakeUpdates.ptsChanged`) followed by `updates.getState`, a pts gap filled by `updates.getDifference`,
   a seq gap and `updatesTooLong`, rpc results (`updateShortSentMessage`,
   `messages.affectedMessages`) moving pts without a difference, the `affectedMessages` of
   `channels.deleteMessages` moving the channel's pts (the fake answers it), a channel pts the

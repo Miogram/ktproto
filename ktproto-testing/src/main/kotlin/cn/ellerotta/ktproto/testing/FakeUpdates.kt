@@ -32,6 +32,7 @@ import cn.ellerotta.ktproto.api.types.UpdateDeleteChannelMessages
 import cn.ellerotta.ktproto.api.types.UpdateDeleteMessages
 import cn.ellerotta.ktproto.api.types.UpdateNewChannelMessage
 import cn.ellerotta.ktproto.api.types.UpdateNewMessage
+import cn.ellerotta.ktproto.api.types.UpdatePtsChanged
 import cn.ellerotta.ktproto.api.types.UpdateReadHistoryInbox
 import cn.ellerotta.ktproto.api.types.UpdateShort
 import cn.ellerotta.ktproto.api.types.UpdateShortMessage
@@ -210,6 +211,12 @@ public class FakeUpdates internal constructor(
     public suspend fun channelTooLong(channelId: Long, pts: Int? = channelPts(channelId), push: Boolean = true) {
         val update = UpdateChannelTooLong(channelId, pts)
         if (push) push(UpdateShort(update, now())) else synchronized(lock) { tooLongChannels += update }
+    }
+
+    /** moves the common pts forward by [by] and pushes `updatePtsChanged`, after which clients must call `updates.getState` */
+    public suspend fun ptsChanged(by: Int = 100) {
+        synchronized(lock) { pts += by }
+        push(UpdateShort(UpdatePtsChanged, now()))
     }
 
     /** asks clients to call `updates.getDifference` (`updatesTooLong`) */
