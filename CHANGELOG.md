@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `updateShortMessage` and `updateShortChatMessage` from a user or chat the client had never seen were emitted without the user or chat, so the app could not show or answer them; `UpdatesManager` now fetches them with `updates.getDifference`, which brings the peers
 - `updateChannelTooLong` from `updates.getDifference` for a channel `UpdatesManager` did not follow yet (after a login, a channel joined elsewhere) was dropped without a word; the channel now starts at the update's pts and is fetched, and the update reaches the app when it cannot be
 - one channel whose difference kept failing (`PERSISTENT_TIMESTAMP_OUTDATED`, a 400 such as `FROZEN_PARTICIPANT_MISSING`, a network error) stopped every other channel and delayed the common difference with its backoff; channels now retry on their own, behind the others, and client errors stop following that channel
 - `PERSISTENT_TIMESTAMP_INVALID` from `updates.getChannelDifference` made `UpdatesManager` call `updates.getState` and the same channel difference again without a pause, with a `Resync` each time; it now forgets that channel's pts and emits `ChannelResync` for it

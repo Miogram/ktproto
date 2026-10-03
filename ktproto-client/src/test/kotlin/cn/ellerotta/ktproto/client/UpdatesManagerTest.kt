@@ -15,6 +15,7 @@ import cn.ellerotta.ktproto.api.types.TypeUpdate
 import cn.ellerotta.ktproto.api.types.UpdateChannelTooLong
 import cn.ellerotta.ktproto.api.types.UpdateNewChannelMessage
 import cn.ellerotta.ktproto.api.types.UpdateNewMessage
+import cn.ellerotta.ktproto.api.types.User
 import cn.ellerotta.ktproto.api.types.auth.SentCode
 import cn.ellerotta.ktproto.session.SessionConfig
 import cn.ellerotta.ktproto.testing.FakeAnswer
@@ -119,9 +120,11 @@ class UpdatesManagerTest {
 
     @Test
     fun liveUpdatesArriveOnceAndInOrder() = test { h ->
+        // the container brings user 7, so the short message after it names a known user
+        h.updates.message(7, "hello", container = true)
         h.updates.message(7, "short")
         h.updates.message(7, "container", container = true)
-        assertEquals(listOf("short", "container"), h.texts(2))
+        assertEquals(listOf("hello", "short", "container"), h.texts(3))
         // the same push again is a duplicate by pts and by seq
         h.updates.push(h.updates.last!!)
         h.updates.message(7, "next")
@@ -160,6 +163,8 @@ class UpdatesManagerTest {
 
     @Test
     fun rpcResultsMoveTheStateWithoutAGap() = test { h ->
+        h.updates.message(7, "hello", container = true)
+        assertEquals(listOf("hello"), h.texts(1))
         val peer = InputPeerUser(7, 21)
         h.client.invoke(SendMessage(peer = peer, message = "hi", randomId = Random.nextLong()))
         h.client.invoke(ReadHistory(peer, maxId = 10))
@@ -251,6 +256,21 @@ class UpdatesManagerTest {
     }
 
     @Test
+    fun aShortMessageFromAnUnknownUserIsFetchedWithTheUser() = test { h ->
+        // https://core.telegram.org/api/updates#recovering-gaps: an incomplete update needs the difference
+        h.updates.message(8, "from a stranger")
+        val batch = withTimeout(10_000) { h.next() as UpdateEvent.Batch }
+        assertEquals(listOf("from a stranger"), batch.updates.mapNotNull(::textOf))
+        assertEquals(listOf(8L), batch.users.map { (it as User).id })
+        assertEquals(1, h.updates.differenceRequests.size)
+        // now the user is known: the next short message is applied as it is
+        h.updates.message(8, "again")
+        assertEquals(listOf("again"), h.texts(1))
+        h.quiet(800)
+        assertEquals(1, h.updates.differenceRequests.size)
+    }
+
+    @Test
     fun openChannelsArePolled() = test { h ->
         h.updates.channelMessage(200, "seen")
         assertEquals(listOf("seen"), h.texts(1))
@@ -295,7 +315,7 @@ class UpdatesManagerTest {
                 client.connect()
                 client.login()
                 val first = start(cluster, client, FileUpdateStateStorage(file))
-                first.updates.message(7, "seen")
+                first.updates.message(7, "seen", container = true)
                 assertEquals(listOf("seen"), first.texts(1))
                 first.stop()
                 val saved = assertNotNull(FileUpdateStateStorage(file).load())

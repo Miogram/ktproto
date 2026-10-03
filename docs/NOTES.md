@@ -105,6 +105,10 @@ see [decisions/](decisions/) for ADRs
   until it gave one), `closeChannel` stops
 - the update state file holds only counters and channel ids and access hashes, so it is not
   encrypted; it is saved at most once a second and on `close`
+- `UpdatesManager` keeps the ids of the users and chats it saw in updates, differences and
+  results with `users` or `chats` (up to 100,000 each, then it starts over; not saved). a short
+  message naming another peer goes through `updates.getDifference`, which brings the peer: after
+  a restart that costs one difference for the first short message of each peer
 - channel differences fail one channel at a time: each channel has its own retry time and
   backoff and goes to the end of the queue, a client error (400, 403, 406) drops the channel
   until its next update, and the common difference never waits for a channel

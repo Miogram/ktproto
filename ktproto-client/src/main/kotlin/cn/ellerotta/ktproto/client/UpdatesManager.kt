@@ -27,6 +27,7 @@ import cn.ellerotta.ktproto.api.types.TypeChat
 import cn.ellerotta.ktproto.api.types.TypeInputChannel
 import cn.ellerotta.ktproto.api.types.TypeInputPeer
 import cn.ellerotta.ktproto.api.types.TypeMessage
+import cn.ellerotta.ktproto.api.types.TypePeer
 import cn.ellerotta.ktproto.api.types.TypeUpdate
 import cn.ellerotta.ktproto.api.types.TypeUpdates
 import cn.ellerotta.ktproto.api.types.TypeUser
@@ -68,6 +69,8 @@ import cn.ellerotta.ktproto.api.types.UpdateWebPage
 import cn.ellerotta.ktproto.api.types.Updates
 import cn.ellerotta.ktproto.api.types.UpdatesCombined
 import cn.ellerotta.ktproto.api.types.UpdatesTooLong
+import cn.ellerotta.ktproto.api.types.WithChats
+import cn.ellerotta.ktproto.api.types.WithUsers
 import cn.ellerotta.ktproto.api.types.messages.AffectedFoundMessages
 import cn.ellerotta.ktproto.api.types.messages.AffectedHistory
 import cn.ellerotta.ktproto.api.types.messages.AffectedMessages
@@ -161,6 +164,8 @@ public class UpdatesManager(
         class Login(val userId: Long?) : Input
         class Remember(val channelId: Long, val accessHash: Long?, val pts: Int?) : Input
         class Poll(val channelId: Long, val open: Boolean) : Input
+        // users and chats of a result, so short updates naming them are complete
+        class Seen(val users: List<TypeUser>, val chats: List<TypeChat>) : Input
     }
 
     private class Entry(val update: TypeUpdate?, val box: Long, val pts: Int, val count: Int, val users: List<TypeUser>, val chats: List<TypeChat>)
@@ -173,6 +178,8 @@ public class UpdatesManager(
     private val listener: (TlFunction<*>, Any?) -> Unit = { function, result ->
         if (result is TypeUpdates || result is AffectedMessages || result is AffectedHistory || result is AffectedFoundMessages) {
             inbox.trySend(Input.Result(result, affectedChannel(function)))
+        } else if (result is WithUsers || result is WithChats) {
+            inbox.trySend(Input.Seen((result as? WithUsers)?.users.orEmpty(), (result as? WithChats)?.chats.orEmpty()))
         }
     }
     private var scope: CoroutineScope? = null
@@ -208,6 +215,9 @@ public class UpdatesManager(
     private var dirty = false
     private var lastSave = 0L
     private val outUpdates = mutableListOf<TypeUpdate>()
+    // ids of the users and chats seen with updates and results
+    private val seenUsers = HashSet<Long>()
+    private val seenChats = HashSet<Long>()
     private val outUsers = LinkedHashMap<Long, TypeUser>()
     private val outChats = LinkedHashMap<Long, TypeChat>()
 
@@ -342,6 +352,7 @@ public class UpdatesManager(
                 stateFlow.value = null
             }
             is Input.Poll -> if (input.open) polled[input.channelId] = now() else polled.remove(input.channelId)
+            is Input.Seen -> see(input.users, input.chats)
             is Input.Remember -> {
                 input.accessHash?.let { accessHashes[input.channelId] = it }
                 val current = channels[input.channelId]
@@ -363,6 +374,8 @@ public class UpdatesManager(
         date = 0
         seq = 0
         channels.clear()
+        seenUsers.clear()
+        seenChats.clear()
         pending.clear()
         pendingSeq.clear()
         deadlines.clear()
@@ -650,8 +663,8 @@ public class UpdatesManager(
         when (updates) {
             UpdatesTooLong -> needDifference = true
             is UpdateShort -> apply(listOf(updates.update), emptyList(), emptyList())
-            is UpdateShortMessage -> apply(listOf(UpdateNewMessage(messageOf(updates), updates.pts, updates.ptsCount)), emptyList(), emptyList())
-            is UpdateShortChatMessage -> apply(listOf(UpdateNewMessage(messageOf(updates), updates.pts, updates.ptsCount)), emptyList(), emptyList())
+            is UpdateShortMessage -> short(messageOf(updates), updates.pts, updates.ptsCount)
+            is UpdateShortChatMessage -> short(messageOf(updates), updates.pts, updates.ptsCount)
             is UpdateShortSentMessage -> check(Entry(null, COMMON, updates.pts, updates.ptsCount, emptyList(), emptyList()))
             is Updates -> container(Container(updates.updates, updates.users, updates.chats, updates.date, updates.seq, updates.seq))
             is UpdatesCombined -> container(Container(updates.updates, updates.users, updates.chats, updates.date, updates.seqStart, updates.seq))
@@ -669,8 +682,35 @@ public class UpdatesManager(
         }
     }
 
+    /**
+     * a short message is applied only if every user and chat it names was seen before; otherwise it
+     * is incomplete and the difference brings it with them (https://core.telegram.org/api/updates#recovering-gaps)
+     */
+    private fun short(message: Message, pts: Int, count: Int) {
+        val peers = listOfNotNull(message.fromId, message.peerId, message.fwdFrom?.fromId, message.viaBotId?.let(::PeerUser))
+        if (peers.all(::seen)) {
+            apply(listOf(UpdateNewMessage(message, pts, count)), emptyList(), emptyList())
+        } else {
+            needDifference = true
+        }
+    }
+
+    private fun seen(peer: TypePeer): Boolean = when (peer) {
+        is PeerUser -> peer.userId == client.userId || peer.userId in seenUsers
+        is PeerChat -> peer.chatId in seenChats
+        is PeerChannel -> peer.channelId in seenChats
+    }
+
+    private fun see(users: List<TypeUser>, chats: List<TypeChat>) {
+        if (seenUsers.size + users.size > MAX_SEEN) seenUsers.clear()
+        if (seenChats.size + chats.size > MAX_SEEN) seenChats.clear()
+        users.forEach { user -> userId(user)?.let(seenUsers::add) }
+        chats.forEach { chat -> seenChats += chatId(chat) }
+    }
+
     private fun container(container: Container) {
         remember(container.chats)
+        see(container.users, container.chats)
         if (container.seq == 0) {
             apply(container.updates, container.users, container.chats)
             return
@@ -779,6 +819,7 @@ public class UpdatesManager(
     }
 
     private fun accept(update: TypeUpdate, users: List<TypeUser>, chats: List<TypeChat>) {
+        see(users, chats)
         outUpdates += update
         users.forEach { user -> userId(user)?.let { outUsers[it] = user } }
         chats.forEach { chat -> outChats[chatId(chat)] = chat }
@@ -836,6 +877,7 @@ public class UpdatesManager(
         private const val SAVE_INTERVAL = 1_000L
         private const val MAX_ROUNDS = 100
         private const val MAX_EARLY = 1_000
+        private const val MAX_SEEN = 100_000
         private val PERSISTENT_TIMESTAMP_BROKEN = setOf("PERSISTENT_TIMESTAMP_INVALID", "PERSISTENT_TIMESTAMP_EMPTY")
         // client errors of getChannelDifference that the same call will get again: CHANNEL_PRIVATE, CHANNEL_INVALID, ...
         private val CHANNEL_REFUSED = setOf(400, 403, 406)
