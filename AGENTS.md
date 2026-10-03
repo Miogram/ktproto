@@ -91,9 +91,9 @@ cd ../ktproto-poc && ./gradlew :app:testSandboxDebugUnitTest :app:assembleSandbo
 | `ktproto-mtproto` | generated service schema (`schema/mtproto.tl`) |
 | `ktproto-api` | generated api schema (`schema/api.tl`, layer constant `LAYER`) |
 | `ktproto-session` | auth key exchange, the encrypted session actor (msg_id, seq_no, salts, acks, resends) |
-| `ktproto-client` | `TelegramClient`, `ClientConfig`, session storage (plain and encrypted), `updates()`, downloads, `checkPassword` |
+| `ktproto-client` | `TelegramClient`, `ClientConfig`, session storage (plain and encrypted), `updates()`, `UpdatesManager`, `PeerCache`, downloads, `checkPassword` |
 | `ktproto-android` | android library: `androidClientConfig`, keystore key, encrypted `androidSessionStorage`, `watchNetwork` |
-| `ktproto-testing` | `FakeCluster` (fake dcs on loopback), `FakeTelegramServer` (`rpc.on`, `push`, `dropConnections`), fixtures |
+| `ktproto-testing` | `FakeCluster` (fake dcs on loopback), `FakeTelegramServer` (`rpc.on`, `push`, `dropConnections`), `FakeUpdates` (update boxes, dialogs, history, min group members), fixtures |
 | `integration-tests` | `AuthKeyExchangeIT`, `ClientIT` against the real test dcs |
 | `samples/r8-probe` | app calling one method, proves tree shaking |
 | `build-logic` | convention plugins and the tl parser and generator (`cn/ellerotta/ktproto/build/tl`) |
@@ -163,6 +163,10 @@ every change updates, in the same commit:
 - `Configuration.setVisible(boolean)` deprecation comes from a third-party plugin; ignore it
 - the session file format is `KTPE` + version + iv + gcm ciphertext with the file name as
   associated data; changing it needs a migration path like the plaintext one
+- access hashes come from `PeerCache` (`inputPeer`, `inputUser`, `inputChannel`); never build
+  `InputPeerUser(id, accessHash ?: 0)` by hand: min users and channels need
+  `input*FromMessage` (https://core.telegram.org/api/min), the cache returns null instead of a
+  hash that telegram rejects
 
 ## next steps
 

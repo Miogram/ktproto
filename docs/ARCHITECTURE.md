@@ -81,6 +81,24 @@ logged in) and then emits `AuthorizationChanged(null)`; the manager clears its s
 event and treats other 401s like any failed call, so a session ended elsewhere is reported once
 wherever the 401 shows up first
 
+## peers
+
+```
+TelegramClient.invoke results --WithUsers / WithChats / WithMessages--+
+UpdatesManager.events (Batch, ChannelResync) or updates() -------------+--> PeerCache --> inputPeer / inputUser / inputChannel
+ClientEvent.AuthorizationChanged --------------------------------------+        |
+                                                                                +--> PeerStorage (owner, hashes, usernames, phones, contexts)
+```
+
+`PeerCache` is optional and lives outside `TelegramClient` for the same reason as
+`UpdatesManager`. it reads the `users`, `chats` and `messages` of any result through the
+generated field interfaces, so it never names the result types (see
+[ADR 0005](decisions/0005-peer-cache.md)). one lock guards its maps, lookups are plain
+functions. a min user or channel never replaces a full access hash; without a full hash the
+lookup builds `input*FromMessage` from the message the peer was seen in, or returns null. the
+entries belong to one account: they are dropped when the user logs out or another user logs in,
+and saved at most once a second and on `close`
+
 ## tree-shaking result
 
 `samples/r8-probe` calls only `help.getNearestDc`. r8 keeps 76 of 2592 generated top-level api

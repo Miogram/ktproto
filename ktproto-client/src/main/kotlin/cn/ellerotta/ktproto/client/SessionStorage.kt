@@ -125,20 +125,21 @@ public class EncryptedSessionStorage(
     private val key: () -> SecretKey,
 ) : SessionStorage {
     private val writer = AtomicFile(file)
+    private val envelope = GcmEnvelope(file.name, key)
 
     override suspend fun load(): StoredSession? = withContext(Dispatchers.IO) {
         val bytes = writer.read() ?: return@withContext null
-        if (!bytes.startsWith(MAGIC)) {
+        if (!envelope.isSealed(bytes)) {
             val plain = try {
                 StoredSession.decode(bytes)
             } catch (_: TlDecodeException) {
                 return@withContext null
             }
-            writer.write(encrypt(plain.encode()))
+            writer.write(envelope.seal(plain.encode()))
             return@withContext plain
         }
         try {
-            StoredSession.decode(decrypt(bytes))
+            StoredSession.decode(envelope.open(bytes))
         } catch (_: GeneralSecurityException) {
             null
         } catch (_: TlDecodeException) {
@@ -146,13 +147,21 @@ public class EncryptedSessionStorage(
         }
     }
 
-    override suspend fun save(session: StoredSession): Unit = writer.write(encrypt(session.encode()))
+    override suspend fun save(session: StoredSession): Unit = writer.write(envelope.seal(session.encode()))
 
     override suspend fun clear(): Unit = writer.delete()
+}
 
-    private fun aad(): ByteArray = MAGIC + FORMAT + file.name.encodeToByteArray()
+/**
+ * aes-256-gcm under [key]: `KTPE`, a format version, the 12 byte iv and the ciphertext with its
+ * tag; [fileName] is authenticated too, so a file copied over another one does not open
+ */
+internal class GcmEnvelope(private val fileName: String, private val key: () -> SecretKey) {
+    fun isSealed(bytes: ByteArray): Boolean = bytes.size >= MAGIC.size && MAGIC.indices.all { bytes[it] == MAGIC[it] }
 
-    private fun encrypt(plain: ByteArray): ByteArray {
+    private fun aad(): ByteArray = MAGIC + FORMAT + fileName.encodeToByteArray()
+
+    fun seal(plain: ByteArray): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         // keystore keys insist on generating the iv themselves
         cipher.init(Cipher.ENCRYPT_MODE, key())
@@ -162,18 +171,17 @@ public class EncryptedSessionStorage(
         return MAGIC + FORMAT + iv + cipher.doFinal(plain)
     }
 
-    private fun decrypt(bytes: ByteArray): ByteArray {
+    /** the plaintext, or [GeneralSecurityException] for a foreign, tampered or undecryptable file */
+    fun open(bytes: ByteArray): ByteArray {
         val header = MAGIC.size + 1
-        if (bytes.size < header + IV_SIZE + TAG_BITS / 8 || bytes[MAGIC.size] != FORMAT[0]) {
-            throw GeneralSecurityException("unsupported session file")
+        if (!isSealed(bytes) || bytes.size < header + IV_SIZE + TAG_BITS / 8 || bytes[MAGIC.size] != FORMAT[0]) {
+            throw GeneralSecurityException("unsupported encrypted file")
         }
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, bytes, header, IV_SIZE))
         cipher.updateAAD(aad())
         return cipher.doFinal(bytes, header + IV_SIZE, bytes.size - header - IV_SIZE)
     }
-
-    private fun ByteArray.startsWith(prefix: ByteArray) = size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }
 
     private companion object {
         const val TRANSFORMATION = "AES/GCM/NoPadding"

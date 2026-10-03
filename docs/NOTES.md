@@ -87,6 +87,24 @@ see [decisions/](decisions/) for ADRs
 - the list of updates with pts or qts is written by hand; `UpdatesManagerTest` compares it with
   `schema/api.tl`, so a new layer that adds one fails the test
 
+## peers
+
+- `PeerCache` follows the merge rules of https://core.telegram.org/constructor/user: the
+  virtual `min_access_hash` is `min && (phone unset || phone non-empty)`, and such a hash only
+  replaces a missing or min one. the same rule is applied to `min` channels, whose access hash
+  the `channel` page does not describe separately. min constructors do not change usernames or
+  phones of a full entry
+- a min access hash is kept but never handed out; `inputPeerPhotoFileLocation` with it is up to
+  the app. a min peer gets `input*FromMessage` from the newest message it sent or that was
+  forwarded from it, if that chat has a full hash (or is a basic group or the own user);
+  mentions through `messageEntityMentionName` are not used. without a context the lookup is
+  null, never a guessed hash or 0
+- basic groups need no hash: `inputPeer(PeerChat(id))` is always `inputPeerChat`
+- the cache stores its owner's user id. a client that is not loaded yet (before `connect`)
+  reports no user, so the saved entries are served until the client says another user is
+  logged in; a different user gets nothing and the first result or login event of that user
+  replaces the entries
+
 ## security review
 
 done for every module before the first release
@@ -111,6 +129,10 @@ done for every module before the first release
   (strongbox when available). a stolen file without the device is useless, root on the device
   can still use the key through the keystore. `setUnlockedDeviceRequired` is not set: it would
   stop background reconnects while the screen is locked
+- the peer cache holds access hashes (useless without the account's auth key), usernames and
+  phone numbers of contacts. `EncryptedPeerStorage` encrypts the file like the session
+  (aes-256-gcm, file name as associated data); `FilePeerStorage` is the plaintext jvm variant. a
+  file that does not decrypt loads as an empty cache
 
 ## blockers
 

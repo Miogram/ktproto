@@ -18,6 +18,9 @@ for android (minSdk 31), built to be tree-shakeable
   files, `saveBigFilePart` for big ones, retries per part
 - `UpdatesManager`: gap-free updates with pts, qts and seq checks, `updates.getDifference` and
   `updates.getChannelDifference`, a saved update state that catches up after a restart
+- `PeerCache`: access hashes of every user and channel the account sees, saved across
+  restarts, with the [min](https://core.telegram.org/api/min) rules (`input*FromMessage`
+  instead of unusable hashes), lookups by id, username and phone
 - in-process fake telegram server for offline tests, integration tests against the telegram
   test servers
 
@@ -31,7 +34,7 @@ for android (minSdk 31), built to be tree-shakeable
 | `ktproto-mtproto` | generated mtproto service schema |
 | `ktproto-api` | generated telegram api schema |
 | `ktproto-session` | auth key exchange, encrypted session |
-| `ktproto-client` | `TelegramClient`, storage, updates, downloads |
+| `ktproto-client` | `TelegramClient`, storage, updates, peer cache, downloads |
 | `ktproto-android` | android library with device config, session storage and a network watcher |
 | `ktproto-testing` | fake server and test fixtures |
 
@@ -81,8 +84,13 @@ val auth = try {
 client.invoke(SendMessage(peer = InputPeerSelf, message = "hello", randomId = Random.nextLong()))
 
 val updates = UpdatesManager(client, FileUpdateStateStorage(File("account.updates")))
+val peers = PeerCache(client, FilePeerStorage(File("account.peers")), updates)
+peers.start()                                                        // before updates.start()
 scope.launch { updates.events.collect { event -> println(event) } }   // Batch, Resync, ChannelResync
 updates.start()
+
+val peer = peers.inputPeer(dialog.peer) ?: return                    // null: no usable access hash
+client.invoke(GetHistory(peer, offsetId = 0, offsetDate = 0, addOffset = 0, limit = 50, maxId = 0, minId = 0, hash = 0))
 ```
 
 when the session is ended elsewhere (another device, deleted account) the next call fails with a

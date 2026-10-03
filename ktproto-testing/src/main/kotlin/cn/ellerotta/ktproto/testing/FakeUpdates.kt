@@ -1,5 +1,7 @@
 package cn.ellerotta.ktproto.testing
 
+import cn.ellerotta.ktproto.api.functions.messages.GetDialogs
+import cn.ellerotta.ktproto.api.functions.messages.GetHistory
 import cn.ellerotta.ktproto.api.functions.messages.ReadHistory
 import cn.ellerotta.ktproto.api.functions.messages.SendMessage
 import cn.ellerotta.ktproto.api.functions.updates.GetChannelDifference
@@ -9,9 +11,12 @@ import cn.ellerotta.ktproto.api.types.Channel
 import cn.ellerotta.ktproto.api.types.ChatPhotoEmpty
 import cn.ellerotta.ktproto.api.types.Dialog
 import cn.ellerotta.ktproto.api.types.InputChannel
+import cn.ellerotta.ktproto.api.types.InputPeerChannel
+import cn.ellerotta.ktproto.api.types.InputPeerChannelFromMessage
 import cn.ellerotta.ktproto.api.types.InputPeerChat
 import cn.ellerotta.ktproto.api.types.InputPeerSelf
 import cn.ellerotta.ktproto.api.types.InputPeerUser
+import cn.ellerotta.ktproto.api.types.InputPeerUserFromMessage
 import cn.ellerotta.ktproto.api.types.Message
 import cn.ellerotta.ktproto.api.types.PeerChannel
 import cn.ellerotta.ktproto.api.types.PeerChat
@@ -33,6 +38,8 @@ import cn.ellerotta.ktproto.api.types.Updates
 import cn.ellerotta.ktproto.api.types.UpdatesTooLong
 import cn.ellerotta.ktproto.api.types.User
 import cn.ellerotta.ktproto.api.types.messages.AffectedMessages
+import cn.ellerotta.ktproto.api.types.messages.Dialogs
+import cn.ellerotta.ktproto.api.types.messages.Messages
 import cn.ellerotta.ktproto.api.types.updates.ChannelDifference
 import cn.ellerotta.ktproto.api.types.updates.ChannelDifferenceEmpty
 import cn.ellerotta.ktproto.api.types.updates.ChannelDifferenceTooLong
@@ -57,7 +64,7 @@ public class FakeUpdates internal constructor(
 ) {
     private class Event(val pts: Int, val count: Int, val update: TypeUpdate, val message: Message?)
 
-    private class FakeChannel(val id: Long, val accessHash: Long, val title: String) {
+    private class FakeChannel(val id: Long, val accessHash: Long, val title: String, val megagroup: Boolean = false) {
         var pts = 1
         val events = mutableListOf<Event>()
     }
@@ -93,8 +100,14 @@ public class FakeUpdates internal constructor(
 
     private fun now() = (System.currentTimeMillis() / 1000).toInt()
 
-    /** a user the fake messages come from */
-    public fun user(id: Long): User = User(id = id, accessHash = id * 3, firstName = "User", lastName = "$id")
+    /** a user the fake messages come from, as a contact with a username and a phone number */
+    public fun user(id: Long): User = User(id = id, accessHash = id * 3, firstName = "User", lastName = "$id", username = "user$id", phone = "4470000$id", contact = true)
+
+    /**
+     * user [id] as a [min](https://core.telegram.org/api/min) constructor, the way group members
+     * arrive: its access hash only works for profile photos, the server rejects it everywhere else
+     */
+    public fun minUser(id: Long): User = User(min = true, id = id, accessHash = id * 5, firstName = "User")
 
     /** creates channel [id], known to clients through the `chats` of its updates */
     public fun channel(id: Long, title: String = "Channel $id"): Channel = synchronized(lock) {
@@ -104,8 +117,10 @@ public class FakeUpdates internal constructor(
     /** pts of channel [id] */
     public fun channelPts(id: Long): Int = synchronized(lock) { channels.getValue(id).pts }
 
-    private fun channelOf(channel: FakeChannel) =
-        Channel(id = channel.id, accessHash = channel.accessHash, title = channel.title, photo = ChatPhotoEmpty, date = 0, broadcast = true)
+    private fun channelOf(channel: FakeChannel) = Channel(
+        id = channel.id, accessHash = channel.accessHash, title = channel.title, photo = ChatPhotoEmpty, date = 0,
+        broadcast = !channel.megagroup, megagroup = channel.megagroup,
+    )
 
     /**
      * a new private message from [fromId]; pushed as `updateShortMessage`, or as an `updates`
@@ -148,6 +163,28 @@ public class FakeUpdates internal constructor(
             val message = Message(id = channel.pts, peerId = PeerChannel(channelId), date = now(), message = text, post = true)
             channel.events += Event(channel.pts, 1, UpdateNewChannelMessage(message, channel.pts, 1), message)
             message to Updates(listOf(UpdateNewChannelMessage(message, channel.pts, 1)), emptyList(), listOf(channelOf(channel)), message.date, 0)
+        }
+        last = pushed
+        if (push) push(pushed)
+        return message
+    }
+
+    /** creates supergroup [id] (a megagroup channel) */
+    public fun megagroup(id: Long, title: String = "Group $id"): Channel = synchronized(lock) {
+        channels.getOrPut(id) { FakeChannel(id, id * 11, title, megagroup = true) }.let(::channelOf)
+    }
+
+    /**
+     * a message from user [fromId] in supergroup [channelId] (created on demand); pushed with the
+     * group in `chats` and the sender as a [minUser], like telegram does for members
+     */
+    public suspend fun groupMessage(channelId: Long, fromId: Long, text: String, push: Boolean = true): Message {
+        val (message, pushed) = synchronized(lock) {
+            val channel = channels.getOrPut(channelId) { FakeChannel(channelId, channelId * 11, "Group $channelId", megagroup = true) }
+            channel.pts += 1
+            val message = Message(id = channel.pts, fromId = PeerUser(fromId), peerId = PeerChannel(channelId), date = now(), message = text)
+            channel.events += Event(channel.pts, 1, UpdateNewChannelMessage(message, channel.pts, 1), message)
+            message to Updates(listOf(UpdateNewChannelMessage(message, channel.pts, 1)), listOf(minUser(fromId)), listOf(channelOf(channel)), message.date, 0)
         }
         last = pushed
         if (push) push(pushed)
@@ -203,6 +240,60 @@ public class FakeUpdates internal constructor(
             }
             FakeAnswer.Result(affected)
         }
+        rpc.on(GetDialogs.CONSTRUCTOR_ID) { FakeAnswer.Result(synchronized(lock) { dialogs() }) }
+        rpc.on(GetHistory.CONSTRUCTOR_ID) { request -> synchronized(lock) { history(GetHistory.decode(request)) } }
+    }
+
+    /** every chat with its newest message: private chats with full users, channels and groups with min senders */
+    private fun dialogs(): Dialogs {
+        val newest = LinkedHashMap<TypePeer, Message>()
+        events.mapNotNull { it.message }.filter { (it.peerId as? PeerUser)?.userId != 0L }.forEach { newest[it.peerId] = it }
+        channels.values.forEach { channel -> channel.events.lastOrNull()?.message?.let { newest[PeerChannel(channel.id)] = it } }
+        val dialogs = newest.map { (peer, message) ->
+            Dialog(
+                peer = peer, topMessage = message.id, readInboxMaxId = 0, readOutboxMaxId = 0, unreadCount = 0,
+                unreadMentionsCount = 0, unreadReactionsCount = 0, unreadPollVotesCount = 0, notifySettings = PeerNotifySettings(),
+                pts = (peer as? PeerChannel)?.let { channels.getValue(it.channelId).pts },
+            )
+        }
+        val privateUsers = newest.keys.mapNotNull { (it as? PeerUser)?.userId }.toSet()
+        val senders = newest.values.mapNotNull { (it.fromId as? PeerUser)?.userId }.filter { it !in privateUsers }.toSet()
+        val users = privateUsers.map(::user) + senders.map(::minUser)
+        return Dialogs(dialogs, newest.values.toList(), channels.values.map(::channelOf), users)
+    }
+
+    /** the messages of a chat, newest first; the peer must carry a valid access hash or message context */
+    private fun history(request: GetHistory): FakeAnswer {
+        val chat = chatOf(request.peer) ?: return FakeAnswer.Error(400, if (isChannel(request.peer)) "CHANNEL_INVALID" else "PEER_ID_INVALID")
+        val messages = messagesIn(chat).takeLast(request.limit).reversed()
+        val users = messages.mapNotNull { (it.fromId as? PeerUser)?.userId }.distinct().map(::user)
+        val chats = (chat as? PeerChannel)?.let { listOf(channelOf(channels.getValue(it.channelId))) }.orEmpty()
+        return FakeAnswer.Result(Messages(messages, emptyList(), chats, users))
+    }
+
+    private fun isChannel(peer: TypeInputPeer) = peer is InputPeerChannel || peer is InputPeerChannelFromMessage
+
+    /** the chat [peer] stands for, or null if its access hash or message context is not valid */
+    private fun chatOf(peer: TypeInputPeer): TypePeer? = when (peer) {
+        is InputPeerSelf -> PeerUser(0)
+        is InputPeerChat -> PeerChat(peer.chatId)
+        is InputPeerUser -> PeerUser(peer.userId).takeIf { peer.accessHash == peer.userId * 3 }
+        is InputPeerChannel -> PeerChannel(peer.channelId).takeIf { channels[peer.channelId]?.accessHash == peer.accessHash }
+        is InputPeerUserFromMessage -> PeerUser(peer.userId).takeIf { seen(peer.peer, peer.msgId, it) }
+        is InputPeerChannelFromMessage -> PeerChannel(peer.channelId).takeIf { seen(peer.peer, peer.msgId, it) && peer.channelId in channels }
+        else -> null
+    }
+
+    /** true if message [msgId] of chat [where] was sent or forwarded by [who], see https://core.telegram.org/api/min */
+    private fun seen(where: TypeInputPeer, msgId: Int, who: TypePeer): Boolean {
+        val chat = chatOf(where) ?: return false
+        val message = messagesIn(chat).firstOrNull { it.id == msgId } ?: return false
+        return message.fromId == who || message.fwdFrom?.fromId == who
+    }
+
+    private fun messagesIn(chat: TypePeer): List<Message> = when (chat) {
+        is PeerChannel -> channels[chat.channelId]?.events.orEmpty().mapNotNull { it.message }
+        else -> events.mapNotNull { it.message }.filter { it.peerId == chat }
     }
 
     private fun peerOf(peer: TypeInputPeer): TypePeer = when (peer) {
