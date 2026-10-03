@@ -225,15 +225,21 @@ public class MtProtoSession(
         }
     }
 
-    /** sends [function] and suspends until its result arrives */
+    /**
+     * sends [function] and suspends until its result arrives; a request over about 1 mb fails with
+     * [RequestTooLargeException] without being sent
+     */
     public suspend fun <R> invoke(function: TlFunction<R>): R {
+        val body = function.toByteArray()
+        // sent anyway, it would be sent again after every reconnect
+        if (body.size > MAX_REQUEST_BYTES) throw RequestTooLargeException(body.size, MAX_REQUEST_BYTES)
         val deferred = CompletableDeferred<Any?>()
         val description = when {
             logger == null -> ""
             config.logRequestBodies -> function.toString().take(MAX_LOG)
             else -> requestName(function.toString())
         }
-        val pending = Pending(function.toByteArray(), description, { function.decodeResult(it) }, deferred, function = function)
+        val pending = Pending(body, description, { function.decodeResult(it) }, deferred, function = function)
         if (!events.trySend(Event.Send(pending)).isSuccess) throw SessionClosedException()
         try {
             @Suppress("UNCHECKED_CAST")
@@ -583,25 +589,26 @@ public class MtProtoSession(
                 (pendingAcks.isNotEmpty() && now - firstAckPendingAt >= config.ackDelayMillis)
             if (!hasPayload && !acksDue) return
             val batch = ArrayList<Outgoing>()
-            var size = 0
+            // the bytes of the container: its header and msg_id, seqno and length before each message
+            var size = CONTAINER_HEADER_BYTES
+            fun fits(body: ByteArray) = batch.isEmpty() ||
+                (batch.size < config.maxContainerMessages && size + ITEM_HEADER_BYTES + body.size <= MAX_CONTAINER_BYTES)
             if (pendingAcks.isNotEmpty()) {
                 val ids = pendingAcks.take(MAX_IDS)
                 pendingAcks.subList(0, ids.size).clear()
                 val ack = MsgsAck(ids).toByteArray()
                 batch += Outgoing(messageIds.next(), seqNo.next(contentRelated = false), ack)
-                size += ack.size
+                size += ITEM_HEADER_BYTES + ack.size
                 logLazy { "-> msgs_ack ${ids.size}" }
             }
-            while (resendSameId.isNotEmpty() && batch.size < config.maxContainerMessages && size < MAX_CONTAINER_BYTES) {
+            while (resendSameId.isNotEmpty() && fits(resendSameId.first().body)) {
                 val p = resendSameId.removeFirst()
                 batch += Outgoing(p.messageId, p.seqNo, p.body)
-                size += p.body.size
+                size += ITEM_HEADER_BYTES + p.body.size
                 p.sentAt = now
                 sent[p.messageId] = p
             }
-            while (outbox.isNotEmpty() && batch.size < config.maxContainerMessages &&
-                (batch.isEmpty() || size + outbox.first().body.size < MAX_CONTAINER_BYTES)
-            ) {
+            while (outbox.isNotEmpty() && fits(outbox.first().body)) {
                 val p = outbox.removeFirst()
                 p.messageId = messageIds.next()
                 p.seqNo = seqNo.next(p.contentRelated)
@@ -610,14 +617,14 @@ public class MtProtoSession(
                 p.acked = false
                 if (p.contentRelated) sent[p.messageId] = p
                 batch += Outgoing(p.messageId, p.seqNo, p.body)
-                size += p.body.size
+                size += ITEM_HEADER_BYTES + p.body.size
                 logLazy { "-> ${logName(p)} (msg ${p.messageId.toULong().toString(16)}, seq ${p.seqNo})" }
             }
             val single = batch.singleOrNull()
             val (messageId, seq, body) = if (single != null) {
                 Triple(single.messageId, single.seqNo, single.body)
             } else {
-                val w = TlWriter(size + 16 * batch.size + 8)
+                val w = TlWriter(size)
                 w.writeInt(MSG_CONTAINER)
                 w.writeInt(batch.size)
                 for (o in batch) {
@@ -975,6 +982,10 @@ public class MtProtoSession(
         const val MAX_IDS = 8192
         const val ACK_THRESHOLD = 16
         const val MAX_CONTAINER_BYTES = 1 shl 20
+        const val CONTAINER_HEADER_BYTES = 8
+        const val ITEM_HEADER_BYTES = 16
+        // room for the initConnection wrapper and a container around the request
+        const val MAX_REQUEST_BYTES = MAX_CONTAINER_BYTES - 4096
         const val MAX_CONTAINER_SIZE = 1024
         const val MAX_TRACKED_CONTAINERS = 1000
         const val TICK_MILLIS = 250L

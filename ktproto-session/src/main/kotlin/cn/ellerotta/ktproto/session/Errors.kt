@@ -16,6 +16,10 @@ public class TransportErrorException(public val code: Int) : MtProtoException("t
 public class SessionClosedException(message: String = "session closed", cause: Throwable? = null) :
     MtProtoException(message, cause)
 
+/** a serialized request of [size] bytes is over the [limit] of one message; it was not sent */
+public class RequestTooLargeException(public val size: Int, public val limit: Int) :
+    MtProtoException("request of $size bytes is over the limit of $limit bytes")
+
 /**
  * the server rejected a message with `bad_msg_notification` and the session could not recover by itself
  * see https://core.telegram.org/mtproto/service_messages_about_messages

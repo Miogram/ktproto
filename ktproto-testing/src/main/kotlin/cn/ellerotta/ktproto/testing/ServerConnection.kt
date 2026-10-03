@@ -158,6 +158,7 @@ internal class ServerConnection(
             server.events += "invalid client message: ${e.message}"
             return
         }
+        server.largestMessageBytes.accumulateAndGet(message.body.size) { a, b -> maxOf(a, b) }
         authKey = key
         if (sessionId != message.sessionId) {
             sessionId = message.sessionId

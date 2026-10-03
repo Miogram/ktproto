@@ -131,7 +131,9 @@ exits with status 1 if anything failed
   30 concurrent calls batched in containers and acknowledged, `bad_server_salt`, bad msg 16 and
   32, bad msg 17 from a clock 2 minutes fast (one new session, no loop; none at all after a key
   exchange that took the server time), `msgs_state_info` and `msg_resend_req` sent once (not
-  again after 20 s or a reconnect), gzip results, containerized answers with acks, rpc errors, a lost answer re-sent after a
+  again after 20 s or a reconnect), four 512 kb file parts re-sent after `reconnectNow` without a
+  message over 1 mib (`largestMessageBytes`), a request over the size limit refused unsent, gzip
+  results, containerized answers with acks, rpc errors, a lost answer re-sent after a
   reconnect without executing twice, `reconnectNow` ending a 60 s backoff at once and replacing a
   connection that stopped answering (the request completes on the new one), pushed updates,
   pings and future salts, close, unknown key
@@ -152,6 +154,7 @@ exits with status 1 if anything failed
 
 - `FakeServerHandshakeTest`: full handshake over loopback TCP for every transport, plain and
   obfuscated; `dh_gen_retry`; `-444` on a wrong DC id
+- the fake server records the largest client message it decrypted (`largestMessageBytes`)
 - the fake server logs `msgs_state_info` and answers `msg_resend_req` with `msgs_state_info`
   (it keeps no sent messages); `FakeTelegramServer.pushService` sends service messages such as
   `msgs_state_req` or `msg_detailed_info`

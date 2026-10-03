@@ -47,6 +47,7 @@ import java.security.interfaces.RSAPrivateKey
 import java.security.interfaces.RSAPublicKey
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 /** RSA key pair of the fake server */
 public class FakeServerKey private constructor(
@@ -150,6 +151,9 @@ public class FakeTelegramServer(
 
     /** message ids the client acknowledged */
     public val receivedAcks: MutableList<Long> = CopyOnWriteArrayList()
+
+    /** size in bytes of the largest decrypted client message body (a container counts whole) */
+    public val largestMessageBytes: AtomicInteger = AtomicInteger()
 
     internal val answerCache = ConcurrentHashMap<String, ByteArray>()
     internal val salts = ConcurrentHashMap<Long, Long>()

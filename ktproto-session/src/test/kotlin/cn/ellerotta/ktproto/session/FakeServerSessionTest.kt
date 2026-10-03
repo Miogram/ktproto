@@ -3,6 +3,7 @@ package cn.ellerotta.ktproto.session
 import cn.ellerotta.ktproto.api.functions.help.GetConfig
 import cn.ellerotta.ktproto.api.functions.help.GetNearestDc
 import cn.ellerotta.ktproto.api.functions.help.GetPremiumPromo
+import cn.ellerotta.ktproto.api.functions.upload.SaveFilePart
 import cn.ellerotta.ktproto.api.types.NearestDc
 import cn.ellerotta.ktproto.api.types.UpdatesTooLong
 import cn.ellerotta.ktproto.crypto.SecureRandomSource
@@ -11,6 +12,7 @@ import cn.ellerotta.ktproto.mtproto.types.MsgsStateReq
 import cn.ellerotta.ktproto.testing.FakeAnswer
 import cn.ellerotta.ktproto.testing.FakeTelegramServer
 import cn.ellerotta.ktproto.tl.TlReader
+import cn.ellerotta.ktproto.tl.TlWriter
 import cn.ellerotta.ktproto.transport.MtProtoTransport
 import cn.ellerotta.ktproto.transport.TcpConnection
 import cn.ellerotta.ktproto.transport.TransportClosedException
@@ -293,6 +295,43 @@ class FakeServerSessionTest {
         val result = session.invoke(GetNearestDc)
         assertEquals(NearestDc("ZZ", 9, 8), result)
         assertContentEquals("ZZ".toByteArray(), result.country.toByteArray())
+        session.close()
+    }
+
+    @Test
+    fun resentFilePartsStayWithinTheContainerBudget() = test { server ->
+        val calls = AtomicInteger()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        // the first part reaches the server, which stops answering on that connection
+        server.rpc.on(SaveFilePart.CONSTRUCTOR_ID) {
+            if (calls.incrementAndGet() == 1) {
+                entered.complete(Unit)
+                release.await()
+            }
+            val w = TlWriter()
+            w.writeBool(true)
+            FakeAnswer.Raw(w.toByteArray())
+        }
+        val session = openSession(server)
+        val parts = List(4) { part -> async { session.invoke(SaveFilePart(1L, part, ByteArray(512 * 1024))) } }
+        withTimeout(5_000) { entered.await() }
+        delay(300)
+        // all four parts are re-sent with their msg_ids on the new connection
+        session.reconnectNow()
+        assertEquals(listOf(true, true, true, true), withTimeout(10_000) { parts.awaitAll() })
+        assertTrue(server.largestMessageBytes.get() <= 1 shl 20, "largest message ${server.largestMessageBytes.get()} bytes")
+        release.complete(Unit)
+        session.close()
+    }
+
+    @Test
+    fun requestOverTheSizeLimitIsRefused() = test { server ->
+        val session = openSession(server)
+        val error = assertFailsWith<RequestTooLargeException> { session.invoke(SaveFilePart(1L, 0, ByteArray(1_100_000))) }
+        assertTrue(error.size > error.limit)
+        assertEquals(null, server.executions[SaveFilePart.CONSTRUCTOR_ID])
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
         session.close()
     }
 }

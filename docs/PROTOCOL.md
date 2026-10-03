@@ -131,7 +131,7 @@ https://core.telegram.org/mtproto/service_messages_about_messages
 
 | message | handling in `MtProtoSession` |
 |---------|------------------------------|
-| `msg_container` | sent when more than one message is queued; received ones are unpacked recursively |
+| `msg_container` | sent when more than one message is queued, at most 100 messages and 1 mib with the headers, for new and re-sent messages alike (a single larger message goes alone); a request over 1 mib - 4 kib fails with `RequestTooLargeException` without being sent; received ones are unpacked recursively |
 | `rpc_result` | matched by `req_msg_id`; `gzip_packed` unpacked; `rpc_error` -> typed exception |
 | `msgs_ack` | sent for every content-related message; received ones mark requests delivered |
 | `bad_server_salt` | salt replaced, request re-sent with a new msg_id |
