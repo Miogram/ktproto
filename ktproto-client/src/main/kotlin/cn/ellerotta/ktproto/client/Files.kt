@@ -20,7 +20,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 
 /**
  * one downloaded part of a file
@@ -46,7 +48,12 @@ public const val DOWNLOAD_PART_SIZE: Int = 512 * 1024
  * the first part is cut to begin exactly at [offset]. failed parts are retried up to [retries]
  * times (network errors, 5xx, short flood waits)
  *
- * see https://core.telegram.org/api/files#downloading-files
+ * `FILE_REFERENCE_*` errors call [refresh], which returns the location with a fresh
+ * `file_reference` (the app fetches the message, photo or document again); the parts continue
+ * from where they were. without [refresh] the error fails the download
+ *
+ * see https://core.telegram.org/api/files#downloading-files and
+ * https://core.telegram.org/api/file-references
  */
 public fun TelegramClient.downloadFile(
     location: TypeInputFileLocation,
@@ -55,12 +62,13 @@ public fun TelegramClient.downloadFile(
     offset: Long = 0,
     parallel: Int = 4,
     retries: Int = 3,
+    refresh: (suspend () -> TypeInputFileLocation)? = null,
 ): Flow<FilePart> = flow {
     require(offset >= 0) { "offset must not be negative" }
     require(size == null || size >= 0) { "size must not be negative" }
     require(parallel in 1..MAX_PARALLEL_DOWNLOADS) { "parallel must be 1..$MAX_PARALLEL_DOWNLOADS" }
     if (size != null && offset >= size) return@flow
-    val download = Download(this@downloadFile, location, dcId ?: homeDcId, retries)
+    val download = Download(this@downloadFile, location, dcId ?: homeDcId, retries, refresh)
     val first = offset - offset % DOWNLOAD_PART_SIZE
     coroutineScope {
         // a failed part surfaces only when its turn to be emitted comes, after every earlier part
@@ -100,19 +108,27 @@ public fun TelegramClient.downloadProfilePhoto(peer: TypeInputPeer, photoId: Lon
 /** at most this many parts of one file are in flight */
 public const val MAX_PARALLEL_DOWNLOADS: Int = 8
 
-/** state shared by the parts of one download: the dc that has the file */
+/** state shared by the parts of one download: the dc that has the file and the current location */
 private class Download(
     private val client: TelegramClient,
-    private val location: TypeInputFileLocation,
+    location: TypeInputFileLocation,
     @Volatile private var dc: Int,
     private val retries: Int,
+    private val refresh: (suspend () -> TypeInputFileLocation)?,
 ) {
+    private class Reference(val location: TypeInputFileLocation, val generation: Int)
+
+    @Volatile private var reference = Reference(location, 0)
+    private val refreshLock = Mutex()
+
     suspend fun part(offset: Long): ByteArray {
         var failures = 0
         var migrations = 0
+        var refreshes = 0
         while (true) {
+            val used = reference
             try {
-                val request = GetFile(location = location, offset = offset, limit = DOWNLOAD_PART_SIZE)
+                val request = GetFile(location = used.location, offset = offset, limit = DOWNLOAD_PART_SIZE)
                 return when (val result = client.invokeOn(dc, request, TelegramClient.Kind.Download)) {
                     is File -> result.bytes
                     is FileCdnRedirect -> throw MtProtoException("unexpected cdn redirect")
@@ -121,12 +137,27 @@ private class Download(
                 if (e.kind != "FILE" || ++migrations > MAX_FILE_MIGRATIONS) throw e
                 dc = e.dcId
             } catch (e: RpcException) {
-                client.backOff(e, ++failures, retries)
+                if (!e.errorMessage.startsWith("FILE_REFERENCE_")) {
+                    client.backOff(e, ++failures, retries)
+                } else {
+                    if (refresh == null || ++refreshes > MAX_REFRESHES_PER_PART) throw e
+                    refreshFrom(used, refresh)
+                }
             } catch (e: TransportErrorException) {
                 client.backOff(e, ++failures, retries)
             }
         }
     }
+
+    /** refreshes the location once for all parts that failed with the reference of [used] */
+    private suspend fun refreshFrom(used: Reference, refresh: suspend () -> TypeInputFileLocation) {
+        refreshLock.withLock {
+            if (reference.generation == used.generation) reference = Reference(refresh(), used.generation + 1)
+        }
+    }
 }
 
 private const val MAX_FILE_MIGRATIONS = 5
+
+/** a part may refresh the file reference twice: once for itself, once when another part refreshed it at the same time */
+private const val MAX_REFRESHES_PER_PART = 2

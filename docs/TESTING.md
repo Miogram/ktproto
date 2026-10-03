@@ -177,7 +177,9 @@ exits with status 1 if anything failed
   `upload.getFile` like the server: a multi-mb file of odd size in 4 parallel parts emitted in
   order while the first part is retried, resume at an unaligned offset and without a size, the
   file moving to another dc mid download; the media address used by downloads only, an
-  unreachable media or ipv4 address falling back to the regular or ipv6 one, the address order
+  unreachable media or ipv4 address falling back to the regular or ipv6 one, the address order,
+  an expired file reference refreshed once for all parts, `FILE_REFERENCE_*` errors without a
+  working refresh
 - `UpdatesManagerTest` against `FakeCluster.updates`: live updates once and in order (short,
   container, a repeated push dropped by pts and seq), a pts gap filled by `updates.getDifference`,
   a seq gap and `updatesTooLong`, rpc results (`updateShortSentMessage`,

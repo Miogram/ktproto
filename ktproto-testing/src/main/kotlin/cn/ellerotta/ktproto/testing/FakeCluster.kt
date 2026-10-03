@@ -77,6 +77,18 @@ public class FakeCluster(
     /** offsets of the `upload.getFile` calls that returned data, in the order they were answered */
     public val downloadedOffsets: MutableList<Long> = java.util.concurrent.CopyOnWriteArrayList()
 
+    /** the valid `file_reference` of the fake document, empty until [expireFileReference] */
+    @Volatile public var fileReference: ByteArray = ByteArray(0)
+        private set
+
+    private val expiredReferences = java.util.concurrent.CopyOnWriteArrayList<ByteArray>()
+
+    /** lets the current file reference expire, like the server does after a while; later calls with it get `FILE_REFERENCE_EXPIRED` */
+    public fun expireFileReference() {
+        expiredReferences += fileReference
+        fileReference = Random.nextBytes(16)
+    }
+
     private val uploads = ConcurrentHashMap<Long, ConcurrentHashMap<Int, ByteArray>>()
     private val bigTotals = ConcurrentHashMap<Long, Int>()
 
@@ -299,6 +311,10 @@ public class FakeCluster(
             val location = call.location as? InputDocumentFileLocation ?: return@on FakeAnswer.Error(400, "LOCATION_INVALID")
             if (location.id != FILE_ID) return@on FakeAnswer.Error(400, "FILE_ID_INVALID")
             if (server.dcId != fileDcId) return@on FakeAnswer.Error(303, "FILE_MIGRATE_$fileDcId")
+            if (!location.fileReference.contentEquals(fileReference)) {
+                val expired = expiredReferences.any { it.contentEquals(location.fileReference) }
+                return@on FakeAnswer.Error(400, if (expired) "FILE_REFERENCE_EXPIRED" else "FILE_REFERENCE_INVALID")
+            }
             fileRangeError(call.offset, call.limit, call.precise)?.let { return@on FakeAnswer.Error(400, it) }
             if (failDownloadOffsetsOnce.remove(call.offset)) return@on FakeAnswer.Error(500, "INTERNAL")
             val start = minOf(call.offset, fileBytes.size.toLong()).toInt()

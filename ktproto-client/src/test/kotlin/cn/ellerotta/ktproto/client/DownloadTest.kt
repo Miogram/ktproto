@@ -101,6 +101,45 @@ class DownloadTest {
     }
 
     @Test
+    fun expiredFileReferencesAreRefreshedOnce() = test { cluster, client ->
+        var refreshes = 0
+        var expired = false
+        val parts = client.downloadFile(
+            location,
+            dcId = 2,
+            size = cluster.fileBytes.size.toLong(),
+            refresh = {
+                refreshes++
+                InputDocumentFileLocation(FakeCluster.FILE_ID, 1, cluster.fileReference, "")
+            },
+        ).onEach {
+            if (!expired) {
+                expired = true
+                cluster.expireFileReference()
+            }
+        }.toList()
+        assertContentEquals(cluster.fileBytes, parts.joined())
+        // the parts in flight met FILE_REFERENCE_EXPIRED together and shared one refresh
+        assertEquals(1, refreshes)
+    }
+
+    @Test
+    fun fileReferenceErrorsFailWithoutAWorkingRefresh() = test { cluster, client ->
+        val size = cluster.fileBytes.size.toLong()
+        cluster.expireFileReference()
+        val expired = assertFailsWith<RpcException> { client.downloadFile(location, dcId = 2, size = size).toList() }
+        assertEquals("FILE_REFERENCE_EXPIRED", expired.errorMessage)
+        var refreshes = 0
+        val stale = InputDocumentFileLocation(FakeCluster.FILE_ID, 1, byteArrayOf(1, 2, 3), "")
+        val invalid = assertFailsWith<RpcException> {
+            client.downloadFile(location, dcId = 2, size = size, parallel = 1, refresh = { refreshes++; stale }).toList()
+        }
+        assertEquals("FILE_REFERENCE_INVALID", invalid.errorMessage)
+        assertEquals(2, refreshes)
+    }
+
+
+    @Test
     fun downloadsUseTheMediaAddress() = test { cluster, client ->
         val dc = cluster.dc(2)
         dc.dcOptions = listOf(dc.option, dc.mediaOption)

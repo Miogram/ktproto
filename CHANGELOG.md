@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- file reference refresh: `downloadFile(refresh = ...)` asks the app for a fresh location on `FILE_REFERENCE_*` errors, once for all parts in flight, and continues at the same offset; expirable file references in `FakeCluster`
 - media dcs and ipv6: download sessions connect to the dc's `media_only` address when `help.getConfig` announces one, ipv6 addresses are kept and tried when the ipv4 ones fail (`DcAddress.ipv6`); `FakeTelegramServer` has a media address and announces `dcOptions`
 - parallel downloads: `downloadFile` takes `offset` (resume, seek), `parallel` and `retries`; parts stay in file order, `FILE_MIGRATE_X` moves every part, transient errors are retried per part; `FakeCluster` enforces the `upload.getFile` offset and limit rules
 - `androidPeerStorage`: the peer cache in `noBackupFilesDir`, encrypted with aes-256-gcm under its own keystore key
