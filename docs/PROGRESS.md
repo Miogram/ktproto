@@ -182,3 +182,16 @@ ktproto-testing (test)               tests  6  skipped 0  failed 0
 ktproto-android (testDebugUnitTest)  tests  3  skipped 0  failed 0
 top-level api classes: 2589 generated, 76 kept, release dex 286,508 bytes
 ```
+
+## M17. publishing (maven local done)
+
+```
+./gradlew publishToMavenLocal
+BUILD SUCCESSFUL in 2m 33s
+~/.m2/repository/cn/ellerotta/ktproto: ktproto-android (aar, sources, pom, module), ktproto-api,
+ktproto-client, ktproto-core, ktproto-crypto, ktproto-mtproto, ktproto-session, ktproto-testing,
+ktproto-transport (jar, sources, pom, module)
+
+./gradlew -p samples/maven-consumer run
+consumer ok: dc 2, user 2234
+```

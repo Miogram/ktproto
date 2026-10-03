@@ -182,9 +182,8 @@ commit) before starting the next
 5. **media dcs and cdn**: media-only addresses from `help.getConfig` are stored but unused;
    downloads use the regular address. use media dcs for downloads, then cdn (`upload.getCdnFile`,
    hash checks with `upload.getCdnFileHashes`, `cdn_redirect`)
-6. **publish**: the coordinates `cn.ellerotta.ktproto:ktproto-android:0.1.0` exist, publishing does
-   not. add `maven-publish` to the convention plugins (sources and kdoc jars, pom metadata, an
-   aar for `ktproto-android`), publish to `mavenLocal` first, document it in README
+6. **publish: done for maven local** (journal 0033, `scripts/check-published.sh`). maven central
+   needs a license decision from the owner, signing and javadoc jars
 7. **branch coverage**: lines are about 93 %, branches about 72 %. raise branch coverage in
    `ktproto-session` and `ktproto-client` error paths (bad_msg_notification codes, migrations,
    flood waits). raise the kover bound only after the numbers are there

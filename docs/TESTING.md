@@ -17,6 +17,16 @@ unit tests, lint-free compilation with warnings as errors), the aggregated cover
 its 80 % line bound, the r8 probe and tree-shaking report, the integration tests, and prints the
 coverage and test summaries. ci (`.github/workflows/ci.yml`) runs the same script
 
+## published artifacts
+
+```
+scripts/check-published.sh
+```
+
+publishes every `ktproto-*` module to maven local, then builds and runs
+`samples/maven-consumer`, a separate gradle build that resolves ktproto from maven local only,
+logs in on `FakeCluster` and prints `consumer ok: dc 2, user <id>`
+
 ## coverage
 
 ```

@@ -144,3 +144,9 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 
 - [x] `qrLogin` flow: export, renew, `updateLoginToken`, migrate and import, success recorded like `auth.signIn`
 - [x] login tokens and a scanning phone in `FakeCluster`, with 2fa after the scan
+
+## M17. publishing
+
+- [x] `maven-publish` in the convention plugins, sources jars, the release aar
+- [x] a separate consumer build against maven local (`samples/maven-consumer`, `scripts/check-published.sh`)
+- [ ] maven central: license, signing, javadoc jars

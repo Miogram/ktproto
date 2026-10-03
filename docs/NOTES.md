@@ -60,6 +60,16 @@ see [decisions/](decisions/) for ADRs
 - the salt of a restored key is not stored; the first message gets `bad_server_salt`, which the
   session handles
 
+## publishing
+
+- `maven-publish` lives in the convention plugins: `ktproto.kotlin-library` publishes the java
+  component with a sources jar for modules named `ktproto-*`, `ktproto.android-library`
+  publishes the release variant of the aar with sources. coordinates come from
+  `gradle.properties` (`group`, `version`)
+- the generated tl sources are part of the `ktproto-api` and `ktproto-mtproto` sources jars
+- maven central would also need a license (the repository has none yet, so the pom has no
+  `licenses`), signing and javadoc jars; until then the artifacts go to maven local only
+
 ## updates
 
 - updates rebuilt from a difference (`new_messages`, `new_encrypted_messages`) are emitted as

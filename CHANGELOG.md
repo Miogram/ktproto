@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- maven publishing: every `ktproto-*` module publishes to maven local (jar or aar, sources, pom); `samples/maven-consumer` and `scripts/check-published.sh` prove a separate build can use them
 - qr code login: `qrLogin` flow with `tg://login` tokens, renewal, `auth.loginTokenMigrateTo` with a home dc move, 2fa after the scan; login tokens and a scanning phone (`acceptLoginToken`) in `FakeCluster`
 - file uploads: `uploadFile` with `UploadSource` (bytes or a file) and `Upload` progress, `upload.saveFilePart` with md5 up to 10 mb and `upload.saveBigFilePart` above, parallel parts on a separate upload session, retries; upload parts in `FakeCluster` with the server checks
 - `UpdatesManager` in `ktproto-client`: pts, qts and seq checks for pushed updates and rpc results, duplicates dropped, gaps filled with `updates.getDifference` and `updates.getChannelDifference`, catch up on start, new session, `updatesTooLong` and after 15 idle minutes; `UpdateState` with `FileUpdateStateStorage` and `androidUpdateStateStorage`

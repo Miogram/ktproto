@@ -48,7 +48,11 @@ scripts/check-all.sh            # everything: coverage, r8 proof, integration te
 
 ## install
 
-ktproto is not published to a repository yet. use it as an included build:
+every `ktproto-*` module publishes to maven local (`./gradlew publishToMavenLocal`, jar or aar,
+sources jar, pom); add `mavenLocal()` to the repositories and depend on
+`cn.ellerotta.ktproto:ktproto-android:0.1.0` (or `ktproto-client` on the jvm,
+`ktproto-testing` for the fake dcs). `scripts/check-published.sh` builds
+`samples/maven-consumer` against the published artifacts only. or use it as an included build:
 
 ```kotlin
 // settings.gradle.kts of your app
