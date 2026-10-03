@@ -151,9 +151,9 @@ every change updates, in the same commit:
   the schema wins (NOTES, "spec discrepancies")
 - the test dc addresses and test rsa key are not on core.telegram.org; they come from tdlib and
   are documented in NOTES
-- login with `99966XYYYY` test numbers answers `PHONE_CODE_INVALID` with the published sample
-  api ids (journal 0017); `ClientIT.loginMessagesAndFiles` is skipped for that reason. do not
-  "fix" it by changing the code logic, it is a server side limit
+- telegram does not let accounts log in on the test servers (journal 0017, NOTES "blockers");
+  `ClientIT.loginMessagesAndFiles` is skipped for that reason. do not "fix" it by changing the
+  code logic, it is a server side limit. logged-in paths are proven against `FakeCluster`
 - the salts of each key are stored with it (`StoredSession` version 2, journal 0040); a restored
   key starts with them, but only without pfs: with pfs every connection starts with the salt of
   a fresh temporary key. a `bad_server_salt` on start means the stored salts expired, not a bug.
@@ -190,8 +190,8 @@ commit) before starting the next
    polling in journal 0036)
 2. **file uploads: done** (`uploadFile`, journal 0031). left: `FILE_PART_X_MISSING` when the
    file is used is up to the caller (upload again)
-3. **unblock the real login test.** run `ClientIT.loginMessagesAndFiles` with a personal api id;
-   if it passes, record it in PROGRESS and tick M8; if not, document the exact server answer
+3. **real login test: blocked by telegram** (no login on the test servers, NOTES "blockers").
+   logged-in behaviour is checked against `FakeCluster` and the spec pages instead
 
 ### p1
 

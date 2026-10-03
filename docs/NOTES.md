@@ -171,13 +171,16 @@ done for every module before the first release
 
 ## blockers
 
-### test number login rejected with the published sample api ids
+### no login on the test servers
 
 `auth.signIn` on the test servers answers `PHONE_CODE_INVALID` for `99966XYYYY` numbers with
 the documented code (dc number repeated), for every dc, both code lengths and both published
-sample api ids (tdesktop test-only id, tdlib example id). everything else works on the real
-servers, including `auth.sendCode` and `PHONE_MIGRATE_X`. see journal 0017. the login test is
-skipped with the server message until it runs with a personal api id
+sample api ids (tdesktop test-only id, tdlib example id); see journal 0017. as of 2026-10
+telegram does not let accounts log in on the test servers at all, a personal api id included.
+everything without a login still works there (key exchange, temporary key binding,
+`auth.sendCode`, `PHONE_MIGRATE_X`). logged-in behaviour (updates, downloads, uploads, cdn,
+logout elsewhere) is covered by `FakeCluster` only and checked against the spec pages;
+`ClientIT.loginMessagesAndFiles` stays skipped
 
 ### test dcs 4 and 5
 
