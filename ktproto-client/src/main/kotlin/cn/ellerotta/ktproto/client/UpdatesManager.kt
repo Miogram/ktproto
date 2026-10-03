@@ -570,7 +570,8 @@ public class UpdatesManager(
         for (update in others) {
             val info = ptsInfo(update)
             when {
-                update is UpdateChannelTooLong -> behind(update.channelId)
+                // telegram's way to say which channels need catching up; forwarded if it cannot be fetched
+                update is UpdateChannelTooLong -> if (!channelTooLong(update)) accept(update, users, chats)
                 info != null && info.box > 0 -> check(Entry(update, info.box, info.pts, info.count, users, chats))
                 else -> accept(update, users, chats)
             }
@@ -623,6 +624,22 @@ public class UpdatesManager(
             is ChannelDifferenceTooLong -> answer.timeout
         } ?: return
         if (id in polled) polled[id] = now() + seconds * 1000L
+    }
+
+    /**
+     * queues the channel of [update] for `updates.getChannelDifference`; a channel without a pts
+     * starts at the update's pts (https://core.telegram.org/api/updates#fetching-state). false if
+     * it cannot be fetched: no pts or no access hash
+     */
+    private fun channelTooLong(update: UpdateChannelTooLong): Boolean {
+        val id = update.channelId
+        val hash = channels[id]?.accessHash ?: accessHashes[id] ?: return false
+        if (id !in channels) {
+            channels[id] = ChannelUpdateState(update.pts ?: return false, hash)
+            dirty = true
+        }
+        channelsBehind += id
+        return true
     }
 
     private fun behind(channelId: Long) {
@@ -691,7 +708,7 @@ public class UpdatesManager(
     private fun apply(updates: List<TypeUpdate>, users: List<TypeUser>, chats: List<TypeChat>) {
         for (update in updates) {
             if (update is UpdateChannelTooLong) {
-                behind(update.channelId)
+                channelTooLong(update)
                 accept(update, users, chats)
                 continue
             }

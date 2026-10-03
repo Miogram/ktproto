@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `updateChannelTooLong` from `updates.getDifference` for a channel `UpdatesManager` did not follow yet (after a login, a channel joined elsewhere) was dropped without a word; the channel now starts at the update's pts and is fetched, and the update reaches the app when it cannot be
 - one channel whose difference kept failing (`PERSISTENT_TIMESTAMP_OUTDATED`, a 400 such as `FROZEN_PARTICIPANT_MISSING`, a network error) stopped every other channel and delayed the common difference with its backoff; channels now retry on their own, behind the others, and client errors stop following that channel
 - `PERSISTENT_TIMESTAMP_INVALID` from `updates.getChannelDifference` made `UpdatesManager` call `updates.getState` and the same channel difference again without a pause, with a `Resync` each time; it now forgets that channel's pts and emits `ChannelResync` for it
 - `UpdatesManager` applied the pts of `messages.affected*` results of calls on a channel (`channels.deleteMessages`, `messages.readMentions` on a channel, ...) to the common box: a fake gap there and a missed one in the channel; they now move the channel's box

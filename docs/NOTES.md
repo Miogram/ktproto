@@ -96,7 +96,8 @@ see [decisions/](decisions/) for ADRs
   `updateNewMessage`, `updateNewChannelMessage` or `updateNewEncryptedMessage` with pts 0, so an
   app handles one shape; short updates (`updateShortMessage`, `updateShortChatMessage`) become
   `updateNewMessage` with a full `message`
-- a channel's pts starts with the first update seen for it, its access hash comes from the
+- a channel's pts starts with the first update seen for it (also `updateChannelTooLong` with a
+  pts, which getDifference sends for channels to catch up on), its access hash comes from the
   `chats` of updates; apps can add channels from their dialogs with `rememberChannel`. a gap in a
   channel without an access hash cannot be filled and is dropped
 - big channels do not push every post: `openChannel` polls a channel with

@@ -76,6 +76,7 @@ public class FakeUpdates internal constructor(
     private val lock = Any()
     private val events = mutableListOf<Event>()
     private val channels = HashMap<Long, FakeChannel>()
+    private val tooLongChannels = mutableListOf<UpdateChannelTooLong>()
     private var nextMessageId = 1
 
     /** pts of the common box */
@@ -201,10 +202,14 @@ public class FakeUpdates internal constructor(
         return message
     }
 
-    /** tells clients to fetch channel [channelId] themselves (`updateChannelTooLong`) */
-    public suspend fun channelTooLong(channelId: Long) {
-        val pts = channelPts(channelId)
-        push(UpdateShort(UpdateChannelTooLong(channelId, pts), now()))
+    /**
+     * tells clients to fetch channel [channelId] themselves from [pts] (`updateChannelTooLong`):
+     * pushed, or with `push = false` in the `other_updates` of the next `updates.getDifference`
+     * together with the channel, as telegram does for channels that need catching up
+     */
+    public suspend fun channelTooLong(channelId: Long, pts: Int? = channelPts(channelId), push: Boolean = true) {
+        val update = UpdateChannelTooLong(channelId, pts)
+        if (push) push(UpdateShort(update, now())) else synchronized(lock) { tooLongChannels += update }
     }
 
     /** asks clients to call `updates.getDifference` (`updatesTooLong`) */
@@ -334,7 +339,7 @@ public class FakeUpdates internal constructor(
         differenceRequests += request.pts
         val missing = events.filter { it.pts > request.pts }
         when {
-            missing.isEmpty() -> DifferenceEmpty(date = now(), seq = seq)
+            missing.isEmpty() && tooLongChannels.isEmpty() -> DifferenceEmpty(date = now(), seq = seq)
             pts - request.pts > tooLongAfter -> DifferenceTooLong(pts)
             else -> {
                 val slice = missing.take(sliceSize)
@@ -342,7 +347,10 @@ public class FakeUpdates internal constructor(
                 val others = slice.filter { it.message == null }.map { it.update }
                 val users = messages.mapNotNull { (it.fromId as? PeerUser)?.userId }.distinct().map(::user)
                 if (slice.size == missing.size) {
-                    Difference(messages, emptyList(), others, emptyList(), users, state())
+                    val tooLong = tooLongChannels.toList()
+                    tooLongChannels.clear()
+                    val chats = tooLong.mapNotNull { channels[it.channelId] }.map(::channelOf)
+                    Difference(messages, emptyList(), others + tooLong, chats, users, state())
                 } else {
                     val intermediate = State(pts = slice.last().pts, qts = qts, date = now(), seq = seq, unreadCount = 0)
                     DifferenceSlice(messages, emptyList(), others, emptyList(), users, intermediate)

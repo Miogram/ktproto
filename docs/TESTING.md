@@ -227,7 +227,9 @@ exits with status 1 if anything failed
   fake refuses with `PERSISTENT_TIMESTAMP_INVALID` resetting that channel only (`ChannelResync`,
   one request, no `updates.getState`), a channel failing with `PERSISTENT_TIMESTAMP_OUTDATED` not
   holding back another channel or the common difference and fetched once it recovers, a channel
-  refused with a 400 no longer fetched (`FakeUpdates.channelErrors`), channel pts with
+  refused with a 400 no longer fetched (`FakeUpdates.channelErrors`), `updateChannelTooLong` in a
+  difference starting an unknown channel at its pts and passed on when it has none
+  (`channelTooLong(push = false)`), channel pts with
   `updates.getChannelDifference` after a gap and `updateChannelTooLong`, slices and
   `differenceTooLong` (`Resync`), polling an open channel and stopping after `closeChannel`, the idle timeout, a restart that catches up from a state file,
   log out clearing the state, a session ended elsewhere seen by its own `getDifference` (the
