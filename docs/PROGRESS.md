@@ -208,3 +208,25 @@ tests TOTAL 163  skipped 1 (server-blocked login)  failed 0
 the first run failed in `ktproto-session`: `concurrentCallsAreBatchedAndAnswered` saw 33
 executions for 30 calls, `unknownAuthKeyIsFatal` timed out now and then. both fixed (journal
 0037); six `--rerun`s of `:ktproto-session:test` passed afterwards
+
+## remote logout, reconnects, peer cache, downloads, salts, pfs (2026-10-04)
+
+journals 0038 to 0047
+
+```
+scripts/check-all.sh --no-integration
+coverage TOTAL lines 91.6% (2676/2920)  branches 68.2% (1367/2003)
+tests TOTAL 206  skipped 0  failed 0
+
+scripts/tree-shaking-report.py
+top-level api classes: 2592 generated, 77 kept (+ auth.bindTempAuthKey)
+dex size: release 314,976 bytes, debug (no r8) 11,782,112 bytes
+
+./gradlew :integration-tests:integrationTest --rerun
+AuthKeyExchangeIT > temporaryKeyIsBound() PASSED
+AuthKeyExchangeIT > wrongBindingIsRejected() PASSED
+AuthKeyExchangeIT > keyExchangeOnEveryTestDc() PASSED
+AuthKeyExchangeIT > keyExchangeOverEveryTransport() PASSED
+AuthKeyExchangeIT > encryptedSessionRpcs() PASSED
+ClientIT (both) SKIPPED: no api id configured on this machine
+```
