@@ -120,6 +120,18 @@ https://core.telegram.org/mtproto/service_messages_about_messages
 | `msgs_state_req` | answered with `msgs_state_info` |
 | `msg_resend_req` | requested messages re-sent |
 
+## reconnects
+
+source: https://core.telegram.org/mtproto/service_messages#deferred-connection-closure--ping
+
+- a lost connection is opened again after 1 s, doubling up to 30 s until data arrives again;
+  requests without an answer are sent again on the new connection (same msg_id while it is
+  younger than 250 s, so the server answers from its cache instead of running them twice)
+- no data for the ping interval plus 15 s closes the connection
+- `MtProtoSession.reconnectNow` (`TelegramClient.reconnectNow`) ends a reconnect wait at once and
+  resets the backoff, or drops the current connection; a connection opened while it was called
+  is dropped as well, it may run over the network that went away
+
 ## client
 
 source: https://core.telegram.org/api/invoking, /api/datacenter, /api/errors, /api/files

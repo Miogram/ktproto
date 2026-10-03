@@ -11,6 +11,7 @@ import cn.ellerotta.ktproto.testing.FakeTelegramServer
 import cn.ellerotta.ktproto.tl.TlReader
 import cn.ellerotta.ktproto.transport.MtProtoTransport
 import cn.ellerotta.ktproto.transport.TcpConnection
+import cn.ellerotta.ktproto.transport.TransportClosedException
 import cn.ellerotta.ktproto.transport.TransportOptions
 import cn.ellerotta.ktproto.transport.TransportProtocol
 import kotlin.test.Test
@@ -18,6 +19,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -27,6 +29,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /** the encrypted session against the in-process server over real tcp */
 class FakeServerSessionTest {
@@ -37,6 +41,7 @@ class FakeServerSessionTest {
         config: SessionConfig = SessionConfig(fetchFutureSalts = false),
         options: TransportOptions = TransportOptions(),
         log: MutableList<String>? = null,
+        wrap: (suspend () -> MtProtoTransport) -> (suspend () -> MtProtoTransport) = { it },
     ): MtProtoSession {
         val ids = MessageIdGenerator()
         val connect = suspend { MtProtoTransport.connect("127.0.0.1", server.port, options, TcpConnection.factory(), random) }
@@ -47,7 +52,7 @@ class FakeServerSessionTest {
             handshake.close()
         }
         val logger = log?.let { list -> ProtocolLogger { synchronized(list) { list += it } } }
-        return MtProtoSession(key.authKey, key.serverSalt, ids, random, connect, config, logger).also { it.start() }
+        return MtProtoSession(key.authKey, key.serverSalt, ids, random, wrap(connect), config, logger).also { it.start() }
     }
 
     private fun test(block: suspend CoroutineScope.(FakeTelegramServer) -> Unit) = runBlocking {
@@ -139,6 +144,55 @@ class FakeServerSessionTest {
         // the request was executed once; the second delivery came from the server answer cache
         assertEquals(1, server.executions[GetNearestDc.CONSTRUCTOR_ID])
         assertTrue(server.events.contains("duplicate request, cached answer"))
+        session.close()
+    }
+
+    @Test
+    fun reconnectNowSkipsTheBackoff() = test { server ->
+        val down = AtomicBoolean(true)
+        val attempts = AtomicInteger()
+        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 60_000, maxReconnectDelayMillis = 60_000)
+        val session = openSession(server, config) { connect ->
+            {
+                attempts.incrementAndGet()
+                if (down.get()) throw TransportClosedException("network unreachable")
+                connect()
+            }
+        }
+        withTimeout(5_000) { session.state.first { it == SessionState.Disconnected } }
+        val call = async { session.invoke(GetNearestDc) }
+        delay(300)
+        assertEquals(1, attempts.get(), "waiting out a 60 s backoff")
+        down.set(false)
+        session.reconnectNow()
+        assertEquals(server.dcId, withTimeout(5_000) { call.await() }.thisDc)
+        assertEquals(2, attempts.get())
+        session.close()
+    }
+
+    @Test
+    fun reconnectNowReplacesAHalfDeadConnection() = test { server ->
+        val executions = AtomicInteger()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        // the first request reaches the server, which never answers on that connection
+        server.rpc.on(GetNearestDc.CONSTRUCTOR_ID) {
+            if (executions.incrementAndGet() == 1) {
+                entered.complete(Unit)
+                release.await()
+            }
+            FakeAnswer.Result(NearestDc("NL", server.dcId, server.dcId))
+        }
+        val connects = AtomicInteger()
+        val session = openSession(server) { connect -> { connects.incrementAndGet(); connect() } }
+        val call = async { session.invoke(GetNearestDc) }
+        withTimeout(5_000) { entered.await() }
+        session.reconnectNow()
+        // re-sent on the new connection long before the 20 s re-send timer
+        assertEquals(server.dcId, withTimeout(5_000) { call.await() }.thisDc)
+        assertEquals(2, connects.get())
+        assertEquals(2, executions.get())
+        release.complete(Unit)
         session.close()
     }
 

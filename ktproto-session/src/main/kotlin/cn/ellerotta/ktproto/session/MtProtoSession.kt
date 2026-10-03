@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** tunables of an [MtProtoSession] */
 public data class SessionConfig(
@@ -197,6 +198,18 @@ public class MtProtoSession(
         events.trySend(Event.Close)
     }
 
+    /**
+     * reconnects at once, e.g. after the network changed: a reconnect wait ends and its backoff
+     * starts over, a current connection is dropped; unanswered requests are sent again
+     */
+    public fun reconnectNow() {
+        wake.trySend(Unit)
+        loopTransport?.let {
+            log("reconnecting now")
+            it.close()
+        }
+    }
+
 
     private suspend fun runConnectionLoop() {
         var backoff = config.reconnectDelayMillis
@@ -210,10 +223,16 @@ public class MtProtoSession(
             } catch (e: Exception) {
                 log("connect failed: ${e.message}")
                 stateFlow.value = SessionState.Disconnected
-                delay(backoff)
-                backoff = minOf(backoff * 2, config.maxReconnectDelayMillis)
+                backoff = pause(backoff)
                 continue
             }
+            if (wake.tryReceive().isSuccess) {
+                // reconnectNow during connect: this connection may use the network that went away
+                t.close()
+                backoff = config.reconnectDelayMillis
+                continue
+            }
+            loopTransport = t
             events.send(Event.Connected(t, id))
             try {
                 while (true) {
@@ -240,13 +259,24 @@ public class MtProtoSession(
                 t.close()
                 events.send(Event.Disconnected(id, e))
             }
-            delay(backoff)
-            backoff = minOf(backoff * 2, config.maxReconnectDelayMillis)
+            loopTransport = null
+            backoff = pause(backoff)
         }
+    }
+
+    /** waits [backoff] or until [reconnectNow]; returns the next backoff */
+    private suspend fun pause(backoff: Long): Long {
+        if (withTimeoutOrNull(backoff) { wake.receive() } != null) return config.reconnectDelayMillis
+        return minOf(backoff * 2, config.maxReconnectDelayMillis)
     }
 
     @Volatile
     private var connectionIdCounter = 0
+
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+
+    @Volatile
+    private var loopTransport: MtProtoTransport? = null
 
 
     private suspend fun runActor() {

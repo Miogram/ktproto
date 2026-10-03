@@ -130,7 +130,9 @@ exits with status 1 if anything failed
 - `FakeServerSessionTest`: the session against the fake server over tcp: every transport,
   30 concurrent calls batched in containers and acknowledged, `bad_server_salt`, bad msg 16 and
   32, gzip results, containerized answers with acks, rpc errors, a lost answer re-sent after a
-  reconnect without executing twice, pushed updates, pings and future salts, close, unknown key
+  reconnect without executing twice, `reconnectNow` ending a 60 s backoff at once and replacing a
+  connection that stopped answering (the request completes on the new one), pushed updates,
+  pings and future salts, close, unknown key
 - `MessageIdsTest`: msg_id rules, clock going backwards, fraction encoding, time sync, seq_no
   rules, plain message codec (golden bytes of step 1), RPC error classification, handshake DC
   ids, built-in key fingerprints

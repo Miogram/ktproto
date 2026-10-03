@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `TelegramClient.reconnectNow` and `MtProtoSession.reconnectNow`: end a reconnect wait at once or drop the current connection, unanswered calls are sent again
 - `FakeCluster.revokeAuthorization`: ends an authorization server side, its keys answer 401 (`AUTH_KEY_UNREGISTERED`, `SESSION_REVOKED`, ...) until they log in again
 - channel polling in `UpdatesManager`: `openChannel` and `closeChannel`, at the interval telegram suggests
 - weekly schema check workflow: fails when telegram publishes a new tl layer

@@ -394,6 +394,14 @@ public class TelegramClient(public val config: ClientConfig) {
         removed.forEach { it.session.close() }
     }
 
+    /**
+     * reconnects every open session at once instead of waiting out the reconnect backoff or a
+     * ping timeout, e.g. when the network changed; unanswered calls are sent again
+     */
+    public fun reconnectNow() {
+        scope.launch { lock.withLock { sessions.values.toList() }.forEach { it.session.reconnectNow() } }
+    }
+
     /** closes every session; the client cannot be used afterwards */
     public suspend fun close() {
         stateFlow.value = ClientState.Closed
