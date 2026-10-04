@@ -110,7 +110,11 @@ public class TelegramClient(public val config: ClientConfig) {
     /** counts the configs applied, so parts that saw the same stale addresses fetch a new config once */
     @Volatile
     internal var configGeneration: Int = 0
-        private set
+
+    // fetches help.getConfig; set by connect(), so an app that never connects keeps no config classes (ADR 0002)
+    @Volatile
+    private var fetchConfig: (suspend () -> Unit)? = null
+
     private var loaded = false
     private var homeJob: Job? = null
 
@@ -197,6 +201,7 @@ public class TelegramClient(public val config: ClientConfig) {
         ensureLoaded()
         val result = invoke(GetConfig)
         updateDcs(result)
+        fetchConfig = { updateDcs(invoke(GetConfig)) }
         // the session state watcher may not have caught up yet, the call itself proves the dc is ready
         stateFlow.compareAndSet(ClientState.Connecting, ClientState.Ready)
         return result
@@ -378,11 +383,12 @@ public class TelegramClient(public val config: ClientConfig) {
     private suspend fun refreshConfigIfExpired() {
         val expires = configExpiresAt
         if (expires == 0L || System.currentTimeMillis() / 1000 < expires) return
+        val fetch = fetchConfig ?: return
         configLock.withLock {
             if (configExpiresAt != expires) return
             log("config expired, fetching it again")
             try {
-                updateDcs(invoke(GetConfig))
+                fetch()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
