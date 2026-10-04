@@ -159,7 +159,8 @@ every change updates, in the same commit:
   a fresh temporary key. a `bad_server_salt` on start means the stored salts expired, not a bug.
   `StoredSession.decode` must keep reading every older version
 - `SESSION_PASSWORD_NEEDED` and `AUTH_KEY_PERM_EMPTY` are 401 but not logouts; only the errors in
-  `TelegramClient.LOGOUT_ERRORS` from the home dc end the login (journal 0038)
+  `TelegramClient.LOGOUT_ERRORS` from the home dc end the login (journal 0038); a logout drops the keys of the other dcs, and
+  after a logout 401 other than `AUTH_KEY_UNREGISTERED` the home key as well (journal 0062)
 - perfect forward secrecy is on by default (ADR 0006, journal 0041): the permanent key never
   encrypts a message. fake server tests that clear `authKeys` or count handshakes must expect
   the temporary key exchanges (`temporary key <id>` events, `dh_gen_ok` only for permanent

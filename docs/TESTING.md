@@ -180,7 +180,10 @@ exits with status 1 if anything failed
   initConnection per session, phone migration and login, cross-dc file download with exported
   authorization, flood waits, restore from a session file, log out, a session ended elsewhere
   (`FakeCluster.revokeAuthorization`: one `AuthorizationChanged(null)`, user gone from the stored
-  session, login again), an imported authorization revoked on its dc only (imported again) and
+  session, the keys of both dcs dropped, the other dc no longer answering for the old account,
+  login again on a new key; with `AUTH_KEY_UNREGISTERED` the home key stays), `auth.logOut`
+  dropping the key of a dc with an import (`FakeCluster` still accepts it there) so another
+  account gets its own import, an imported authorization revoked on its dc only (imported again) and
   then everywhere (logged out), rejected key replacement (without pfs),
   typed rpc errors, decoded updates, stored session encoding
 - `PerfectForwardSecrecyTest` against `FakeCluster`: the login belongs to the permanent key and

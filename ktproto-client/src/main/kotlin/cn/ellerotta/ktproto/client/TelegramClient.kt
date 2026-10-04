@@ -236,15 +236,8 @@ public class TelegramClient(public val config: ClientConfig) {
     private suspend fun unauthorized(dcId: Int, user: Long?, e: RpcException): Boolean {
         if (user == null || e.errorMessage !in LOGOUT_ERRORS) return false
         if (dcId == homeDcId) {
-            val ended = lock.withLock {
-                // a login since the call started is newer than this error
-                (stored.userId == user).also { if (it) stored = stored.copy(userId = null, authorizedDcs = emptySet()) }
-            }
-            if (ended) {
-                log("${e.errorMessage} on the home dc: logged out")
-                persist()
-                eventFlow.tryEmit(ClientEvent.AuthorizationChanged(null))
-            }
+            // AUTH_KEY_UNREGISTERED is what a key that never logged in gets: it can log in again
+            if (loggedOut(user, dropHomeKey = e.errorMessage != "AUTH_KEY_UNREGISTERED")) log("${e.errorMessage} on the home dc: logged out")
             return false
         }
         val dropped = lock.withLock {
@@ -257,14 +250,34 @@ public class TelegramClient(public val config: ClientConfig) {
         return dropped
     }
 
+    /**
+     * forgets the login of [user] (null: whoever is logged in) and the keys of the other dcs with
+     * their sessions, so a later login cannot inherit their imported authorizations; the home key
+     * goes too with [dropHomeKey]. false if a newer login replaced [user] meanwhile
+     */
+    private suspend fun loggedOut(user: Long?, dropHomeKey: Boolean): Boolean {
+        val closed = lock.withLock {
+            if (user != null && stored.userId != user) return false
+            val dropped = stored.authKeys.keys.filter { it != stored.homeDcId || dropHomeKey }.toSet()
+            stored = stored.copy(
+                userId = null,
+                authorizedDcs = emptySet(),
+                authKeys = stored.authKeys - dropped,
+                salts = stored.salts - dropped,
+            )
+            keyCreatedAt -= dropped
+            sessions.keys.filter { it.first in dropped }.mapNotNull { sessions.remove(it) }
+        }
+        closed.forEach { it.session.close() }
+        persist()
+        eventFlow.tryEmit(ClientEvent.AuthorizationChanged(null))
+        return true
+    }
+
     private suspend fun afterCall(dcId: Int, function: TlFunction<*>, result: Any?) {
         when {
             result is Authorization -> authorized(dcId, result)
-            function is LogOut -> {
-                lock.withLock { stored = stored.copy(userId = null, authorizedDcs = emptySet()) }
-                persist()
-                eventFlow.tryEmit(ClientEvent.AuthorizationChanged(null))
-            }
+            function is LogOut -> loggedOut(user = null, dropHomeKey = false)
         }
     }
 
@@ -371,9 +384,13 @@ public class TelegramClient(public val config: ClientConfig) {
                 key, salts.current, messageIds, random, connect, config.session, config.logger,
                 initialFutureSalts = salts.future, temporaryKeys = temporaryKeys, connectionInit = connectionInit,
             )
-            session.start()
             val dcSession = DcSession(dcId, kind, session, key.id)
-            lock.withLock { sessions[dcId to kind] = dcSession }
+            val current = lock.withLock {
+                // a logout or a key reset may have dropped the key meanwhile; a session on it could act for the old login
+                (stored.authKeys[dcId]?.let { AuthKey(it).id } == key.id).also { if (it) sessions[dcId to kind] = dcSession }
+            }
+            if (!current) throw SessionClosedException("the auth key of dc $dcId was dropped")
+            session.start()
             watch(dcSession)
             dcSession
         }

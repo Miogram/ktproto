@@ -34,6 +34,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -198,29 +199,82 @@ class TelegramClientTest {
         fun stop() = job.cancel()
     }
 
+    private suspend fun keyId(storage: SessionStorage, dcId: Int): Long? =
+        storage.load()?.authKeys?.get(dcId)?.let { cn.ellerotta.ktproto.crypto.AuthKey(it).id }
+
     @Test
     fun sessionEndedElsewhereLogsOut() = test { cluster ->
         val storage = InMemorySessionStorage()
         val client = TelegramClient(config(cluster, storage))
         client.connect()
         val user = client.login("9996621234")
+        val self = GetUsers(listOf(InputUserSelf))
+        assertEquals(user.id, (client.invokeOn(1, self).single() as User).id)
+        val home = assertNotNull(keyId(storage, 2))
         val events = AuthEvents(this, client)
-        cluster.revokeAuthorization(user.id, "SESSION_REVOKED")
-        val error = assertFailsWith<RpcException> { client.invoke(GetUsers(listOf(InputUserSelf))) }
+        // the home dc ends the authorization; the import on dc 1 is still accepted by its server
+        cluster.revokeAuthorization(user.id, "SESSION_REVOKED", dcId = 2)
+        val error = assertFailsWith<RpcException> { client.invoke(self) }
         assertEquals(401, error.code)
         assertEquals("SESSION_REVOKED", error.errorMessage)
         assertNull(client.userId)
         val saved = assertNotNull(storage.load())
         assertNull(saved.userId)
         assertEquals(emptySet(), saved.authorizedDcs)
-        assertTrue(saved.authKeys.containsKey(2), "the key stays, only the login is gone")
+        assertEquals(emptySet(), saved.authKeys.keys, "a revoked home key and the imported keys are dropped")
+        // another dc does not answer for the old account any more
+        assertEquals("AUTH_KEY_UNREGISTERED", assertFailsWith<RpcException> { client.invokeOn(1, self) }.errorMessage)
         // later 401s are what a logged out key gets: no second event
-        assertFailsWith<RpcException> { client.invoke(GetUsers(listOf(InputUserSelf))) }
+        assertFailsWith<RpcException> { client.invoke(self) }
         assertEquals(listOf<Long?>(null), events.settle(1))
-        // the same key logs in again
+        // a new key logs in again
         assertEquals(user.id, client.login("9996621234").id)
+        assertNotEquals(home, keyId(storage, 2))
         assertEquals(listOf(null, user.id), events.settle(2))
         events.stop()
+        client.close()
+    }
+
+    @Test
+    fun unregisteredHomeKeyStaysAfterALogoutElsewhere() = test { cluster ->
+        val storage = InMemorySessionStorage()
+        val client = TelegramClient(config(cluster, storage))
+        client.connect()
+        val user = client.login("9996621234")
+        val self = GetUsers(listOf(InputUserSelf))
+        client.invokeOn(1, self)
+        val home = keyId(storage, 2)
+        val other = assertNotNull(keyId(storage, 1))
+        cluster.revokeAuthorization(user.id, "AUTH_KEY_UNREGISTERED", dcId = 2)
+        assertEquals("AUTH_KEY_UNREGISTERED", assertFailsWith<RpcException> { client.invoke(self) }.errorMessage)
+        assertNull(client.userId)
+        assertEquals(home, keyId(storage, 2), "a key that is only not logged in can log in again")
+        assertNull(keyId(storage, 1))
+        assertEquals("AUTH_KEY_UNREGISTERED", assertFailsWith<RpcException> { client.invokeOn(1, self) }.errorMessage)
+        assertNotEquals(other, keyId(storage, 1))
+        assertEquals(user.id, client.login("9996621234").id)
+        assertEquals(home, keyId(storage, 2))
+        client.close()
+    }
+
+    @Test
+    fun logOutDropsTheKeysOfOtherDcs() = test { cluster ->
+        val storage = InMemorySessionStorage()
+        val client = TelegramClient(config(cluster, storage))
+        client.connect()
+        val user = client.login("9996621234")
+        val self = GetUsers(listOf(InputUserSelf))
+        assertEquals(user.id, (client.invokeOn(1, self).single() as User).id)
+        val home = keyId(storage, 2)
+        client.invoke(LogOut)
+        assertNull(client.userId)
+        assertEquals(home, keyId(storage, 2))
+        assertNull(keyId(storage, 1), "the key with the imported authorization is gone")
+        // dc 1 still knows the imported authorization of its old key; the new key is not logged in
+        assertEquals("AUTH_KEY_UNREGISTERED", assertFailsWith<RpcException> { client.invokeOn(1, self) }.errorMessage)
+        // another account logs in and gets its own import on dc 1
+        val other = client.login("9996625678")
+        assertEquals(other.id, (client.invokeOn(1, self).single() as User).id)
         client.close()
     }
 

@@ -79,6 +79,11 @@ see [decisions/](decisions/) for ADRs
   connection, kept in memory only, 24 h lifetime, renewed before it expires. the creation time
   of permanent keys is known only for keys created since the client started; a restored key
   counts as older than 60 s, so `ENCRYPTED_MESSAGE_INVALID` right after a restart drops it
+- a logout (own or from elsewhere) drops the keys of every dc but the home dc: their imported
+  authorizations belong to the old account and the client cannot know what the server still
+  accepts on them. the home key is dropped too after a logout 401 other than
+  `AUTH_KEY_UNREGISTERED`, instead of calling `auth.logOut` on it: nothing documents that a key
+  whose authorization was revoked can log in again, and a new key costs one exchange (journal 0062)
 
 ## publishing
 
