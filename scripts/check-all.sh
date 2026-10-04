@@ -11,7 +11,8 @@ integration=1
 ./gradlew -p build-logic test
 ./gradlew build :koverXmlReport :koverHtmlReport :koverVerify \
   :samples:r8-probe:assembleRelease :samples:r8-probe:assembleDebug
-scripts/tree-shaking-report.py > /dev/null && echo "tree shaking: ok (build/reports/tree-shaking.md)"
+scripts/tree-shaking-report.py > /dev/null
+echo "tree shaking: ok (build/reports/tree-shaking.md)"
 if [[ $integration == 1 ]]; then
   ./gradlew :integration-tests:integrationTest
 fi
