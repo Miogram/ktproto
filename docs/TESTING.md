@@ -158,6 +158,8 @@ exits with status 1 if anything failed
   obfuscated; `dh_gen_retry`; `-444` on a wrong DC id
 - `SessionBehaviour.notFoundOnce` answers the next encrypted message with -404 although the key
   is known, as telegram does for incorrect fields
+- `FakeTelegramServer.moveMediaAddress` moves the media address; file calls over the old one
+  get `MTPROTO_CLUSTER_INVALID`. `configSeconds` sets the lifetime of `help.getConfig`
 - `FakeTelegramServer.floodHandshakes` answers the next n `req_pq_multi` with transport error
   -429 and closes the connection
 - `FakeTelegramServer.rotateSalts` changes the salt of every key like the 30 minute rotation;
@@ -218,12 +220,16 @@ exits with status 1 if anything failed
   in place, empty, unauthorized and too big uploads, parts sent over the media address when the
   dc announces one, `-503 Timeout` retried, `FLOOD_PREMIUM_WAIT_1` waited out four times under a
   0 s threshold, `FLOOD_WAIT_0` waiting a second, a 406 not retried
-  (`FakeCluster.uploadPartErrors` answers queued errors per part)
+  (`FakeCluster.uploadPartErrors` answers queued errors per part), a media address moved under
+  an open upload session (`MTPROTO_CLUSTER_INVALID`, one new config, the file completes)
 - `DownloadTest` against `FakeCluster`, which enforces the offset and limit rules of
   `upload.getFile` like the server: a multi-mb file of odd size in 4 parallel parts emitted in
   order while the first part is retried, resume at an unaligned offset and without a size, the
   file moving to another dc mid download, 8 parallel parts on a fresh dc with one export and one
-  import; the media address used by downloads only, an
+  import; the media address used by downloads only, a media address moved under an open
+  download session (`FakeTelegramServer.moveMediaAddress`: `MTPROTO_CLUSTER_INVALID`, one
+  `help.getConfig` for 4 parallel parts) and before a new one with an expired config
+  (`configSeconds = 1`: fetched again first, no error at all), an
   unreachable media or ipv4 address falling back to the regular or ipv6 one, the address order,
   an expired file reference refreshed once for all parts, `FILE_REFERENCE_*` errors without a
   working refresh; against the fake cdn dc of `FakeCluster.enableCdn()` (its own rsa key,

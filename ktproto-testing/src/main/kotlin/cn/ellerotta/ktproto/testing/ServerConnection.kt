@@ -6,6 +6,9 @@ import cn.ellerotta.ktproto.api.functions.InvokeWithoutUpdates
 import cn.ellerotta.ktproto.api.functions.auth.BindTempAuthKey
 import cn.ellerotta.ktproto.api.functions.help.GetConfig
 import cn.ellerotta.ktproto.api.functions.help.GetNearestDc
+import cn.ellerotta.ktproto.api.functions.upload.GetFile
+import cn.ellerotta.ktproto.api.functions.upload.SaveBigFilePart
+import cn.ellerotta.ktproto.api.functions.upload.SaveFilePart
 import cn.ellerotta.ktproto.api.types.InputClientProxy
 import cn.ellerotta.ktproto.api.types.TypeJSONValue
 import cn.ellerotta.ktproto.crypto.AuthKey
@@ -81,6 +84,8 @@ internal class ServerConnection(
     val transport: MtProtoTransport,
     private val random: RandomSource,
     val media: Boolean = false,
+    // the server port the client dialed
+    private val localPort: Int = 0,
 ) {
     val handshake = HandshakeState()
 
@@ -355,6 +360,10 @@ internal class ServerConnection(
                     server.events += "connection not initialized"
                     return FakeAnswer.Error(400, "CONNECTION_NOT_INITED")
                 }
+                if (media && constructor in FILE_METHODS && server.isRetiredMediaPort(localPort)) {
+                    server.events += "cluster invalid"
+                    return FakeAnswer.Error(400, "MTPROTO_CLUSTER_INVALID")
+                }
                 val call = FakeCall(server, layer, apiId)
                 // authorizations belong to the permanent key a temporary key is bound to
                 call.authKeyId = temporary?.permanentKeyId ?: keyId
@@ -396,6 +405,7 @@ internal class ServerConnection(
         const val EXPIRES_AT_TOLERANCE = 5L
         const val MAX_FUTURE_SECONDS = 30L
         const val MAX_PAST_SECONDS = 300L
+        val FILE_METHODS = setOf(GetFile.CONSTRUCTOR_ID, SaveFilePart.CONSTRUCTOR_ID, SaveBigFilePart.CONSTRUCTOR_ID)
         val UNBOUND_METHODS = setOf(BindTempAuthKey.CONSTRUCTOR_ID, GetConfig.CONSTRUCTOR_ID, GetNearestDc.CONSTRUCTOR_ID)
     }
 }

@@ -59,6 +59,11 @@ see [decisions/](decisions/) for ADRs
   `help.getConfig` announces one, and to the regular address when it does not or cannot be
   reached. the permanent key is still created over a regular address with the positive dc id,
   like the main connection; the media address uses the same key
+- the config is fetched by `connect()` and again, lazily, before the next new session once its
+  `expires` passed (not by a timer: a client that keeps its sessions open learns new addresses
+  on its next `connect()` or file error). `MTPROTO_CLUSTER_INVALID` is not on core.telegram.org;
+  it is taken as "this media address moved": new config, new file sessions, the part again
+  (journal 0065)
 - ipv6 addresses are kept but only tried after every ipv4 address of the dc failed to connect;
   there is no switch to prefer them. an address that worked is tried first on reconnects
 - downloads send `cdn_supported` by default (`downloadFile(cdn = false)` turns it off). any cdn

@@ -5,6 +5,7 @@ import cn.ellerotta.ktproto.api.functions.auth.ImportAuthorization
 import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
 import cn.ellerotta.ktproto.api.functions.upload.GetCdnFileHashes
+import cn.ellerotta.ktproto.api.functions.help.GetConfig
 import cn.ellerotta.ktproto.api.functions.upload.GetFile
 import cn.ellerotta.ktproto.api.types.CodeSettings
 import cn.ellerotta.ktproto.api.types.DcOption
@@ -16,6 +17,7 @@ import cn.ellerotta.ktproto.testing.FakeCdn
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -161,6 +163,36 @@ class DownloadTest {
         assertContentEquals(cluster.fileBytes, parts.joined())
         // only the download session went to the media address
         assertEquals(1, dc.events.count { it == "media connection" })
+    }
+
+    @Test
+    fun clusterInvalidFetchesTheConfigAndRedials() = test { cluster, client ->
+        val dc = cluster.dc(2)
+        dc.dcOptions = listOf(dc.option, dc.mediaOption)
+        client.connect()
+        val size = cluster.fileBytes.size.toLong()
+        assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size).toList().joined())
+        val configs = dc.executions.getValue(GetConfig.CONSTRUCTOR_ID)
+        // the media address moves to another cluster while the download session is still open on it
+        dc.moveMediaAddress()
+        assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size, parallel = 4).toList().joined())
+        assertTrue("cluster invalid" in dc.events)
+        assertEquals(configs + 1, dc.executions.getValue(GetConfig.CONSTRUCTOR_ID), "one help.getConfig for all parts")
+    }
+
+    @Test
+    fun anExpiredConfigIsFetchedBeforeANewSession() = test { cluster, client ->
+        val dc = cluster.dc(2)
+        dc.dcOptions = listOf(dc.option, dc.mediaOption)
+        dc.configSeconds = 1
+        client.connect()
+        val configs = dc.executions.getValue(GetConfig.CONSTRUCTOR_ID)
+        dc.moveMediaAddress()
+        delay(2_100)
+        val size = cluster.fileBytes.size.toLong()
+        assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size).toList().joined())
+        assertEquals(configs + 1, dc.executions.getValue(GetConfig.CONSTRUCTOR_ID))
+        assertTrue("cluster invalid" !in dc.events, "the new download session dialed the new media address")
     }
 
     @Test

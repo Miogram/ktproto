@@ -23,28 +23,28 @@ internal fun dcAddresses(options: List<DcOption>, obfuscated: Boolean, test: Boo
 internal fun candidates(known: List<DcAddress>, dcId: Int, media: Boolean): List<DcAddress> =
     known.filter { it.id == dcId && (media || !it.media) }.sortedWith(compareBy({ it.ipv6 }, { !it.media }))
 
-/** connects to the first reachable of [addresses], starting with the one that worked last */
+/**
+ * connects to the first reachable of [addresses], read again for every dial so a new config
+ * reaches open sessions, starting with the one that worked last
+ */
 internal class Dialer(
-    private val addresses: List<DcAddress>,
+    private val addresses: () -> List<DcAddress>,
     private val open: suspend (DcAddress) -> MtProtoTransport,
     private val log: (String) -> Unit,
 ) {
-    init {
-        require(addresses.isNotEmpty()) { "no addresses" }
-    }
-
-    @Volatile private var preferred = 0
+    @Volatile private var last: DcAddress? = null
 
     /** the address of the last successful connection, before that the first candidate */
-    val address: DcAddress get() = addresses[preferred]
+    val address: DcAddress get() = last ?: addresses().firstOrNull() ?: throw MtProtoException("no address")
 
     suspend fun dial(): MtProtoTransport {
+        val known = addresses()
+        val start = known.indexOf(last).coerceAtLeast(0)
         var failure: Exception? = null
-        for (i in addresses.indices) {
-            val index = (preferred + i) % addresses.size
-            val address = addresses[index]
+        for (i in known.indices) {
+            val address = known[(start + i) % known.size]
             try {
-                return open(address).also { preferred = index }
+                return open(address).also { last = address }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

@@ -100,7 +100,11 @@ public class FakeTelegramServer(
     private val random = SecureRandomSource()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val listener = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
-    private val mediaListener = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
+    @Volatile
+    private var mediaListener = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
+
+    // media addresses that now belong to another cluster: file calls on them get MTPROTO_CLUSTER_INVALID
+    private val retiredMediaListeners = CopyOnWriteArrayList<ServerSocket>()
 
     /** auth keys created by this server, by key id */
     public val authKeys: MutableMap<Long, AuthKey> = ConcurrentHashMap()
@@ -139,6 +143,26 @@ public class FakeTelegramServer(
     /** what `help.getConfig` announces for this dc; by default the regular address only */
     @Volatile
     public var dcOptions: List<DcOption> = listOf(option)
+
+    /** lifetime of the `config` of `help.getConfig` (`expires` - `date`) */
+    @Volatile
+    public var configSeconds: Int = 3600
+
+    /**
+     * moves the media address of this dc to a new port and announces it; the old one stays
+     * reachable but belongs to another cluster, so file calls over it, also on connections opened
+     * before, get `MTPROTO_CLUSTER_INVALID` like telegram after a media address changed
+     */
+    @Synchronized
+    public fun moveMediaAddress() {
+        val old = mediaListener
+        retiredMediaListeners += old
+        mediaListener = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
+        accept(mediaListener, media = true)
+        dcOptions = dcOptions.map { if (it.mediaOnly && it.port == old.localPort) mediaOption else it }
+    }
+
+    internal fun isRetiredMediaPort(port: Int): Boolean = retiredMediaListeners.any { it.localPort == port }
 
     private val connections = CopyOnWriteArrayList<ServerConnection>()
 
@@ -241,6 +265,7 @@ public class FakeTelegramServer(
     override fun close() {
         listener.close()
         mediaListener.close()
+        retiredMediaListeners.forEach { it.close() }
         dropConnections()
         scope.cancel()
     }
@@ -253,7 +278,7 @@ public class FakeTelegramServer(
             socket.close()
             return
         }
-        val connection = ServerConnection(this, transport, random, media)
+        val connection = ServerConnection(this, transport, random, media, socket.localPort)
         connections += connection
         try {
             while (true) {

@@ -37,5 +37,14 @@ internal val FloodWaitException.waitMillis: Long get() = maxOf(seconds, 1) * 100
 /** the error codes of https://core.telegram.org/api/errors that blame the request, not the server */
 private val CLIENT_ERROR_CODES = setOf(303, 400, 401, 403, 404, 406, 420)
 
+/**
+ * a file call reached a media address that belongs to another cluster now (it moved): the part
+ * is repeated after a new `help.getConfig` and a new file session, see [TelegramClient.clusterInvalid]
+ */
+internal const val CLUSTER_INVALID = "MTPROTO_CLUSTER_INVALID"
+
+/** new configs a file part may ask for after [CLUSTER_INVALID] */
+internal const val MAX_CLUSTER_REFRESHES = 2
+
 private const val RETRY_DELAY = 500L
 private const val MAX_PREMIUM_WAIT_SECONDS = 300

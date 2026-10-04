@@ -97,7 +97,19 @@ public class TelegramClient(public val config: ClientConfig) {
     private val dcLocks = HashMap<Int, Mutex>()
     private val importLocks = HashMap<Int, Mutex>()
     private val sessions = HashMap<Pair<Int, Kind>, DcSession>()
+    @Volatile
     private var stored = StoredSession(homeDcId = config.defaultDcId, testMode = config.testMode, dcs = config.dcs)
+
+    // help.getConfig: one fetch at a time; `expires` of the last one (unix seconds, 0 before connect)
+    private val configLock = Mutex()
+
+    @Volatile
+    private var configExpiresAt = 0L
+
+    /** counts the configs applied, so parts that saw the same stale addresses fetch a new config once */
+    @Volatile
+    internal var configGeneration: Int = 0
+        private set
     private var loaded = false
     private var homeJob: Job? = null
 
@@ -216,7 +228,8 @@ public class TelegramClient(public val config: ClientConfig) {
                 resetKey(target, used?.authKeyId)
             } catch (e: SessionClosedException) {
                 if (stateFlow.value == ClientState.Closed || ++keyResets > 1) throw e
-                dropSessions(target)
+                // only the closed session goes; another one of the dc may have replaced it already
+                used?.let { forget(it) }
             }
         }
     }
@@ -324,22 +337,66 @@ public class TelegramClient(public val config: ClientConfig) {
     }
 
     private suspend fun updateDcs(config: Config) {
+        configExpiresAt = config.expires.toLong() and 0xFFFFFFFFL
         val addresses = dcAddresses(config.dcOptions, this.config.transport.obfuscated, this.config.testMode)
         if (addresses.isEmpty()) return
         log("dc options: ${addresses.filter { !it.media && !it.ipv6 }.joinToString { "dc${it.id} ${it.host}:${it.port}" }}")
-        lock.withLock { stored = stored.copy(dcs = addresses) }
+        lock.withLock {
+            stored = stored.copy(dcs = addresses)
+            configGeneration++
+        }
         persist()
+    }
+
+    /**
+     * fetches `help.getConfig` again once its `expires` passed; addresses "may change frequently"
+     * (https://core.telegram.org/api/datacenter). a failure is logged and tried again a minute later
+     */
+    private suspend fun refreshConfigIfExpired() {
+        val expires = configExpiresAt
+        if (expires == 0L || System.currentTimeMillis() / 1000 < expires) return
+        configLock.withLock {
+            if (configExpiresAt != expires) return
+            log("config expired, fetching it again")
+            try {
+                updateDcs(invoke(GetConfig))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("help.getConfig failed: ${e.message}")
+                configExpiresAt = System.currentTimeMillis() / 1000 + CONFIG_RETRY_SECONDS
+            }
+        }
+    }
+
+    /**
+     * `MTPROTO_CLUSTER_INVALID` from a file call on [dcId] made with the addresses of [generation]:
+     * the file session dialed an address that moved. fetches `help.getConfig` once for every part
+     * that saw this generation and closes the file sessions of the dc, so the next call dials anew
+     */
+    internal suspend fun clusterInvalid(dcId: Int, generation: Int) {
+        configLock.withLock {
+            if (configGeneration != generation) return
+            log("MTPROTO_CLUSTER_INVALID on dc $dcId, fetching the config again")
+            updateDcs(invoke(GetConfig))
+            val removed = lock.withLock {
+                sessions.keys.filter { it.first == dcId && it.second != Kind.Main }.mapNotNull { sessions.remove(it) }
+            }
+            removed.forEach { it.session.close() }
+        }
     }
 
     /** dials the addresses of [dcId], media-only ones first for file sessions (https://core.telegram.org/api/files) */
     private fun dialer(dcId: Int, media: Boolean): Dialer {
-        val addresses = candidates(stored.dcs, dcId, media).ifEmpty { candidates(config.dcs, dcId, media) }
-        if (addresses.isEmpty()) throw MtProtoException("no address known for dc $dcId")
+        val addresses = { candidates(stored.dcs, dcId, media).ifEmpty { candidates(config.dcs, dcId, media) } }
+        if (addresses().isEmpty()) throw MtProtoException("no address known for dc $dcId")
         return Dialer(addresses, { MtProtoTransport.connect(it.host, it.port, config.transport, TcpConnection.factory(), random) }, ::log)
     }
 
     private suspend fun sessionFor(dcId: Int, kind: Kind): DcSession {
         lock.withLock { sessions[dcId to kind]?.let { return it } }
+        // the main session of the home dc fetches the config, so it never waits for one
+        if (dcId != homeDcId || kind != Kind.Main) refreshConfigIfExpired()
         val dcLock = lock.withLock { dcLocks.getOrPut(dcId) { Mutex() } }
         return dcLock.withLock {
             lock.withLock { sessions[dcId to kind] }?.let { return@withLock it }
@@ -492,9 +549,15 @@ public class TelegramClient(public val config: ClientConfig) {
         eventFlow.tryEmit(ClientEvent.AuthKeyReset(dcId))
     }
 
-    private suspend fun dropSessions(dcId: Int, authKeyId: Long? = null) {
+    /** removes [dcSession] from the open sessions if it is still there, and closes it */
+    private suspend fun forget(dcSession: DcSession) {
+        val removed = lock.withLock { sessions.remove(dcSession.dcId to dcSession.kind, dcSession) }
+        if (removed) dcSession.session.close()
+    }
+
+    private suspend fun dropSessions(dcId: Int, authKeyId: Long) {
         val removed = lock.withLock {
-            val keys = sessions.keys.filter { it.first == dcId && (authKeyId == null || sessions[it]?.authKeyId == authKeyId) }
+            val keys = sessions.keys.filter { it.first == dcId && sessions[it]?.authKeyId == authKeyId }
             keys.mapNotNull { sessions.remove(it) }
         }
         removed.forEach { it.session.close() }
@@ -522,6 +585,7 @@ public class TelegramClient(public val config: ClientConfig) {
         const val MAX_MIGRATIONS = 5
         const val MAX_FLOOD_RETRIES = 3
         const val KEY_EXCHANGE_ATTEMPTS = 4
+        const val CONFIG_RETRY_SECONDS = 60L
 
         /** 401 errors that mean the authorization is gone, see https://core.telegram.org/api/errors#401-unauthorized */
         val LOGOUT_ERRORS = setOf(

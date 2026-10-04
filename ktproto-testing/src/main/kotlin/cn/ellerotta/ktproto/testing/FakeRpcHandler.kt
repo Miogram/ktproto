@@ -59,7 +59,7 @@ public class FakeRpcHandler {
         /** a `config` that points at [server] and the other fake dcs registered with it */
         public fun fakeConfig(server: FakeTelegramServer): Config = Config(
             date = (System.currentTimeMillis() / 1000).toInt(),
-            expires = (System.currentTimeMillis() / 1000).toInt() + 3600,
+            expires = (System.currentTimeMillis() / 1000).toInt() + server.configSeconds,
             testMode = server.test,
             thisDc = server.dcId,
             dcOptions = (listOf(server) + server.otherDcs).flatMap { it.dcOptions },

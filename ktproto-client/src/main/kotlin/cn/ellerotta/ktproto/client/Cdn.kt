@@ -152,7 +152,8 @@ internal class CdnConnections(private val client: TelegramClient) : AutoCloseabl
     private suspend fun session(dcId: Int): CdnSession = lock.withLock {
         sessions[dcId]?.let { return@withLock it }
         val config = client.config
-        val dialer = Dialer(cdnAddresses(dcId), { MtProtoTransport.connect(it.host, it.port, config.transport, TcpConnection.factory(), random) }) {
+        val addresses = cdnAddresses(dcId)
+        val dialer = Dialer({ addresses }, { MtProtoTransport.connect(it.host, it.port, config.transport, TcpConnection.factory(), random) }) {
             config.logger?.log(it)
         }
         val messageIds = MessageIdGenerator()

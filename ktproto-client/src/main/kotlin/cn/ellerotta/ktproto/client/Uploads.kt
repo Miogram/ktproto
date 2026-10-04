@@ -110,12 +110,20 @@ public fun TelegramClient.uploadFile(name: String, source: UploadSource, paralle
 
 private suspend fun TelegramClient.savePart(request: cn.ellerotta.ktproto.tl.TlFunction<Boolean>, retries: Int) {
     var attempt = 0
+    var clusterRefreshes = 0
     while (true) {
+        val dcId = homeDcId
+        val generation = configGeneration
         try {
-            if (!invokeOn(homeDcId, request, TelegramClient.Kind.Upload)) throw MtProtoException("the server refused an upload part")
+            if (!invokeOn(dcId, request, TelegramClient.Kind.Upload)) throw MtProtoException("the server refused an upload part")
             return
         } catch (e: RpcException) {
-            attempt = backOff(e, attempt, retries)
+            if (e.errorMessage != CLUSTER_INVALID) {
+                attempt = backOff(e, attempt, retries)
+            } else {
+                if (++clusterRefreshes > MAX_CLUSTER_REFRESHES) throw e
+                clusterInvalid(dcId, generation)
+            }
         } catch (e: TransportErrorException) {
             attempt = backOff(e, attempt, retries)
         }

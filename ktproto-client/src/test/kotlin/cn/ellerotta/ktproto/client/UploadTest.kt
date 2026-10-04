@@ -2,6 +2,7 @@ package cn.ellerotta.ktproto.client
 
 import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
+import cn.ellerotta.ktproto.api.functions.help.GetConfig
 import cn.ellerotta.ktproto.api.types.CodeSettings
 import cn.ellerotta.ktproto.api.types.InputFile
 import cn.ellerotta.ktproto.api.types.InputFileBig
@@ -108,6 +109,22 @@ class UploadTest {
         assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
         // only the upload session went to the media address
         assertEquals(1, dc.events.count { it == "media connection" })
+    }
+
+    @Test
+    fun clusterInvalidFetchesTheConfigAndRedials() = test { cluster, client ->
+        val dc = cluster.dc(2)
+        dc.dcOptions = listOf(dc.option, dc.mediaOption)
+        client.connect()
+        val bytes = Random(5).nextBytes(1_500_000)
+        client.uploadFile("a.bin", UploadSource.of(bytes)).last()
+        val configs = dc.executions.getValue(GetConfig.CONSTRUCTOR_ID)
+        // the media address moves to another cluster while the upload session is still open on it
+        dc.moveMediaAddress()
+        val file = (client.uploadFile("b.bin", UploadSource.of(bytes)).last() as Upload.Done).file as InputFile
+        assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
+        assertTrue("cluster invalid" in dc.events)
+        assertEquals(configs + 1, dc.executions.getValue(GetConfig.CONSTRUCTOR_ID), "one help.getConfig for all parts")
     }
 
     @Test

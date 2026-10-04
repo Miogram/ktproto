@@ -138,10 +138,12 @@ private class Download(
         var failures = 0
         var migrations = 0
         var refreshes = 0
+        var clusterRefreshes = 0
         while (true) {
             cdnDownload?.let { redirected -> fromCdn(redirected, offset)?.let { return it } }
             val used = reference
             val target = dc
+            val generation = client.configGeneration
             try {
                 val request = GetFile(cdnSupported = cdnAllowed, location = used.location, offset = offset, limit = DOWNLOAD_PART_SIZE)
                 when (val result = client.invokeOn(target, request, TelegramClient.Kind.Download)) {
@@ -157,11 +159,16 @@ private class Download(
                 if (e.kind != "FILE" || ++migrations > MAX_FILE_MIGRATIONS) throw e
                 dc = e.dcId
             } catch (e: RpcException) {
-                if (!e.errorMessage.startsWith("FILE_REFERENCE_")) {
-                    failures = client.backOff(e, failures, retries)
-                } else {
-                    if (refresh == null || ++refreshes > MAX_REFRESHES_PER_PART) throw e
-                    refreshFrom(used, refresh)
+                when {
+                    e.errorMessage == CLUSTER_INVALID -> {
+                        if (++clusterRefreshes > MAX_CLUSTER_REFRESHES) throw e
+                        client.clusterInvalid(target, generation)
+                    }
+                    !e.errorMessage.startsWith("FILE_REFERENCE_") -> failures = client.backOff(e, failures, retries)
+                    else -> {
+                        if (refresh == null || ++refreshes > MAX_REFRESHES_PER_PART) throw e
+                        refreshFrom(used, refresh)
+                    }
                 }
             } catch (e: TransportErrorException) {
                 failures = client.backOff(e, failures, retries)
