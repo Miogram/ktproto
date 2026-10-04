@@ -55,6 +55,7 @@ import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 /** connection state of a [TelegramClient] */
 public enum class ClientState { Disconnected, Connecting, Ready, Closed }
@@ -146,8 +147,29 @@ public class TelegramClient(public val config: ClientConfig) {
     internal enum class Kind { Main, Download, Upload }
 
     private inner class DcSession(val dcId: Int, val kind: Kind, val session: MtProtoSession, val authKeyId: Long) {
+        // calls between sessionFor and their end; counted up under the client lock
+        val calls = AtomicInteger()
+
+        @Volatile
+        var idleSince: Long = System.currentTimeMillis()
+
+        // the collector of the session's events, stopped when the client drops the session
+        var watcher: Job? = null
+
         suspend fun <R> call(function: TlFunction<R>): R = session.invoke(function)
+
+        fun release() {
+            idleSince = System.currentTimeMillis()
+            calls.decrementAndGet()
+        }
+
+        fun close() {
+            watcher?.cancel()
+            session.close()
+        }
     }
+
+    private var reaper: Job? = null
 
     // the session wraps the first call after each new or newly bound key, as /api/invoking asks
     private val connectionInit = object : ConnectionInit {
@@ -203,11 +225,15 @@ public class TelegramClient(public val config: ClientConfig) {
             try {
                 val session = sessionFor(target, kind)
                 used = session
-                if (target != homeDcId && stored.userId != null && target !in stored.authorizedDcs) importAuthorization(target, session)
-                val result = session.call(function)
-                afterCall(target, function, result)
-                if (kind == Kind.Main && target == homeDcId) resultListeners.forEach { it(function, result) }
-                return result
+                try {
+                    if (target != homeDcId && stored.userId != null && target !in stored.authorizedDcs) importAuthorization(target, session)
+                    val result = session.call(function)
+                    afterCall(target, function, result)
+                    if (kind == Kind.Main && target == homeDcId) resultListeners.forEach { it(function, result) }
+                    return result
+                } finally {
+                    session.release()
+                }
             } catch (e: MigrateException) {
                 // downloads follow FILE_MIGRATE themselves so every part goes to the file's dc
                 if (kind == Kind.Download || ++migrations > MAX_MIGRATIONS) throw e
@@ -286,7 +312,7 @@ public class TelegramClient(public val config: ClientConfig) {
             keyCreatedAt -= dropped
             sessions.keys.filter { it.first in dropped }.mapNotNull { sessions.remove(it) }
         }
-        closed.forEach { it.session.close() }
+        closed.forEach { it.close() }
         persist()
         eventFlow.tryEmit(ClientEvent.AuthorizationChanged(null))
         return true
@@ -382,7 +408,7 @@ public class TelegramClient(public val config: ClientConfig) {
             val removed = lock.withLock {
                 sessions.keys.filter { it.first == dcId && it.second != Kind.Main }.mapNotNull { sessions.remove(it) }
             }
-            removed.forEach { it.session.close() }
+            removed.forEach { it.close() }
         }
     }
 
@@ -394,12 +420,12 @@ public class TelegramClient(public val config: ClientConfig) {
     }
 
     private suspend fun sessionFor(dcId: Int, kind: Kind): DcSession {
-        lock.withLock { sessions[dcId to kind]?.let { return it } }
+        lock.withLock { sessions[dcId to kind]?.let { it.calls.incrementAndGet(); return it } }
         // the main session of the home dc fetches the config, so it never waits for one
         if (dcId != homeDcId || kind != Kind.Main) refreshConfigIfExpired()
         val dcLock = lock.withLock { dcLocks.getOrPut(dcId) { Mutex() } }
         return dcLock.withLock {
-            lock.withLock { sessions[dcId to kind] }?.let { return@withLock it }
+            lock.withLock { sessions[dcId to kind]?.also { it.calls.incrementAndGet() } }?.let { return@withLock it }
             val dialer = dialer(dcId, media = kind != Kind.Main)
             val messageIds = MessageIdGenerator()
             val connect: suspend () -> MtProtoTransport = dialer::dial
@@ -437,7 +463,12 @@ public class TelegramClient(public val config: ClientConfig) {
             val dcSession = DcSession(dcId, kind, session, key.id)
             val current = lock.withLock {
                 // a logout or a key reset may have dropped the key meanwhile; a session on it could act for the old login
-                (stored.authKeys[dcId]?.let { AuthKey(it).id } == key.id).also { if (it) sessions[dcId to kind] = dcSession }
+                (stored.authKeys[dcId]?.let { AuthKey(it).id } == key.id).also {
+                    if (!it) return@also
+                    sessions[dcId to kind] = dcSession
+                    dcSession.calls.incrementAndGet()
+                    if (kind != Kind.Main && reaper == null && config.fileSessionIdleMillis > 0) reaper = scope.launch { closeIdleFileSessions() }
+                }
             }
             if (!current) throw SessionClosedException("the auth key of dc $dcId was dropped")
             session.start()
@@ -484,11 +515,12 @@ public class TelegramClient(public val config: ClientConfig) {
 
     private fun watch(dcSession: DcSession) {
         val isHome = dcSession.kind == Kind.Main && dcSession.dcId == homeDcId
-        scope.launch {
+        dcSession.watcher = scope.launch {
             dcSession.session.sessionEvents.collect { event ->
                 when (event) {
                     is SessionEvent.NewSession -> if (dcSession.dcId == homeDcId) eventFlow.tryEmit(ClientEvent.UpdatesGap)
-                    SessionEvent.AuthKeyInvalid -> resetKey(dcSession.dcId, dcSession.authKeyId)
+                    // not in this coroutine: dropping the key closes the session and stops its watcher
+                    SessionEvent.AuthKeyInvalid -> scope.launch { resetKey(dcSession.dcId, dcSession.authKeyId) }
                     is SessionEvent.SaltsChanged -> storeSalts(dcSession, event.salts)
                 }
             }
@@ -543,7 +575,7 @@ public class TelegramClient(public val config: ClientConfig) {
             if (rejectedKeyId != null) dropSessions(dcId, rejectedKeyId)
             return
         }
-        removed.forEach { it.session.close() }
+        removed.forEach { it.close() }
         log("auth key of dc $dcId rejected, creating a new one")
         persist()
         eventFlow.tryEmit(ClientEvent.AuthKeyReset(dcId))
@@ -552,7 +584,27 @@ public class TelegramClient(public val config: ClientConfig) {
     /** removes [dcSession] from the open sessions if it is still there, and closes it */
     private suspend fun forget(dcSession: DcSession) {
         val removed = lock.withLock { sessions.remove(dcSession.dcId to dcSession.kind, dcSession) }
-        if (removed) dcSession.session.close()
+        if (removed) dcSession.close()
+    }
+
+    /**
+     * closes download and upload sessions without a call for [ClientConfig.fileSessionIdleMillis];
+     * the next file call opens a new one. main sessions stay
+     */
+    private suspend fun closeIdleFileSessions() {
+        val idle = config.fileSessionIdleMillis
+        while (true) {
+            delay(maxOf(idle / 4, MIN_IDLE_CHECK_MILLIS))
+            val now = System.currentTimeMillis()
+            val closed = lock.withLock {
+                val keys = sessions.filterValues { it.kind != Kind.Main && it.calls.get() == 0 && now - it.idleSince >= idle }.keys
+                keys.mapNotNull { sessions.remove(it) }
+            }
+            closed.forEach {
+                log("closing the idle ${it.kind.name.lowercase()} session of dc ${it.dcId}")
+                it.close()
+            }
+        }
     }
 
     private suspend fun dropSessions(dcId: Int, authKeyId: Long) {
@@ -560,7 +612,7 @@ public class TelegramClient(public val config: ClientConfig) {
             val keys = sessions.keys.filter { it.first == dcId && sessions[it]?.authKeyId == authKeyId }
             keys.mapNotNull { sessions.remove(it) }
         }
-        removed.forEach { it.session.close() }
+        removed.forEach { it.close() }
     }
 
     /**
@@ -575,7 +627,7 @@ public class TelegramClient(public val config: ClientConfig) {
     public suspend fun close() {
         stateFlow.value = ClientState.Closed
         val all = lock.withLock { sessions.values.toList().also { sessions.clear() } }
-        all.forEach { it.session.close() }
+        all.forEach { it.close() }
         extensions.values.forEach { it.close() }
         extensions.clear()
         scope.cancel()
@@ -586,6 +638,7 @@ public class TelegramClient(public val config: ClientConfig) {
         const val MAX_FLOOD_RETRIES = 3
         const val KEY_EXCHANGE_ATTEMPTS = 4
         const val CONFIG_RETRY_SECONDS = 60L
+        const val MIN_IDLE_CHECK_MILLIS = 100L
 
         /** 401 errors that mean the authorization is gone, see https://core.telegram.org/api/errors#401-unauthorized */
         val LOGOUT_ERRORS = setOf(

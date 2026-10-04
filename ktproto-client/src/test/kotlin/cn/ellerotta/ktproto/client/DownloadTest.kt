@@ -34,6 +34,7 @@ class DownloadTest {
     private fun test(
         homeDc: Int = 2,
         fileSize: Int = 7 * DOWNLOAD_PART_SIZE + 333_333,
+        fileSessionIdleMillis: Long = 60_000,
         block: suspend CoroutineScope.(FakeCluster, TelegramClient) -> Unit,
     ) = runBlocking {
         FakeCluster(fileSize = fileSize).use { cluster ->
@@ -47,6 +48,7 @@ class DownloadTest {
                         serverKeys = listOf(FakeServerKey.shared.publicKey),
                         defaultDcId = homeDc,
                         session = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100),
+                        fileSessionIdleMillis = fileSessionIdleMillis,
                     ),
                 )
                 client.connect()
@@ -163,6 +165,21 @@ class DownloadTest {
         assertContentEquals(cluster.fileBytes, parts.joined())
         // only the download session went to the media address
         assertEquals(1, dc.events.count { it == "media connection" })
+    }
+
+    @Test
+    fun idleDownloadSessionsAreClosedAndOpenedAgain() = test(fileSessionIdleMillis = 500) { cluster, client ->
+        val dc = cluster.dc(2)
+        dc.dcOptions = listOf(dc.option, dc.mediaOption)
+        client.connect()
+        val size = cluster.fileBytes.size.toLong()
+        assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size).toList().joined())
+        assertEquals(1, dc.openMediaConnections())
+        // half a second without calls closes the download session; the main session stays
+        withTimeout(5_000) { while (dc.openMediaConnections() > 0) delay(50) }
+        assertEquals(1, dc.openConnections())
+        assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size).toList().joined())
+        assertEquals(2, dc.events.count { it == "media connection" })
     }
 
     @Test

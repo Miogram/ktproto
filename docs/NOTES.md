@@ -67,6 +67,8 @@ see [decisions/](decisions/) for ADRs
 - `tcpo_only` options are dropped: they need the option's `secret` for obfuscation, which the
   client does not send. every other address is kept and tried in the order of the config
   (journal 0066)
+- download and upload sessions close after `ClientConfig.fileSessionIdleMillis` (60 s) without a
+  call and open again on demand; main sessions never close by themselves (journal 0067)
 - ipv6 addresses are kept but only tried after every ipv4 address of the dc failed to connect;
   there is no switch to prefer them. an address that worked is tried first on reconnects
 - downloads send `cdn_supported` by default (`downloadFile(cdn = false)` turns it off). any cdn

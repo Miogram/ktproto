@@ -18,6 +18,8 @@ import cn.ellerotta.ktproto.transport.TransportOptions
  * @property floodWaitThresholdSeconds flood waits up to this long are waited out and retried
  * @property perfectForwardSecrecy encrypt with temporary keys bound to the stored permanent keys,
  *   see https://core.telegram.org/api/pfs
+ * @property fileSessionIdleMillis download and upload sessions without a call for this long are
+ *   closed and opened again on the next file call (0 or less: never); main sessions stay open
  */
 public data class ClientConfig(
     val apiId: Int,
@@ -38,4 +40,5 @@ public data class ClientConfig(
     val session: SessionConfig = SessionConfig(),
     val logger: ProtocolLogger? = null,
     val perfectForwardSecrecy: Boolean = true,
+    val fileSessionIdleMillis: Long = 60_000,
 )

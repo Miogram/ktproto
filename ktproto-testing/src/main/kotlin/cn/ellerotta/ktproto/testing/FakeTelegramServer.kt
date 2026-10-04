@@ -166,6 +166,12 @@ public class FakeTelegramServer(
 
     private val connections = CopyOnWriteArrayList<ServerConnection>()
 
+    /** client connections open now */
+    public fun openConnections(): Int = connections.size
+
+    /** client connections open now over a media address */
+    public fun openMediaConnections(): Int = connections.count { it.media }
+
     /** switches for rare session behaviour */
     public val behaviour: SessionBehaviour = SessionBehaviour()
 

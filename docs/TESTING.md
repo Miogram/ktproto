@@ -158,6 +158,8 @@ exits with status 1 if anything failed
   obfuscated; `dh_gen_retry`; `-444` on a wrong DC id
 - `SessionBehaviour.notFoundOnce` answers the next encrypted message with -404 although the key
   is known, as telegram does for incorrect fields
+- `FakeTelegramServer.openConnections()` and `openMediaConnections()` count the client
+  connections open now
 - `FakeTelegramServer.moveMediaAddress` moves the media address; file calls over the old one
   get `MTPROTO_CLUSTER_INVALID`. `configSeconds` sets the lifetime of `help.getConfig`
 - `FakeTelegramServer.floodHandshakes` answers the next n `req_pq_multi` with transport error
@@ -226,7 +228,9 @@ exits with status 1 if anything failed
   `upload.getFile` like the server: a multi-mb file of odd size in 4 parallel parts emitted in
   order while the first part is retried, resume at an unaligned offset and without a size, the
   file moving to another dc mid download, 8 parallel parts on a fresh dc with one export and one
-  import; the media address used by downloads only, a media address moved under an open
+  import; the media address used by downloads only, an idle download session closed after
+  `fileSessionIdleMillis = 500` (`openMediaConnections`) while the main one stays, and opened
+  again by the next download, a media address moved under an open
   download session (`FakeTelegramServer.moveMediaAddress`: `MTPROTO_CLUSTER_INVALID`, one
   `help.getConfig` for 4 parallel parts) and before a new one with an expired config
   (`configSeconds = 1`: fetched again first, no error at all), an
