@@ -218,6 +218,11 @@ commit) before starting the next
 11. **pfs follow-ups: done** (renewal on a second connection, journal 0068; stored key creation
     times, journal 0069)
 
+12. **check-all and tree shaking**: `scripts/check-all.sh` runs `tree-shaking-report.py` on the
+    left of `&&`, so a failed report only drops the `tree shaking: ok` line and the script still
+    exits 0 (journal 0070). done means the script fails with the report; until then look for
+    that line
+
 ## definition of done
 
 - [ ] the change does one thing; `./gradlew build` passes (you saw it)

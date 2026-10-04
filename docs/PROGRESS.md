@@ -252,3 +252,23 @@ integration-tests: tests 7  skipped 2 (ClientIT, no api id)  failed 0
 cd ../ktproto-poc && ./gradlew :app:testSandboxDebugUnitTest :app:assembleSandboxDebug
 BUILD SUCCESSFUL in 50s
 ```
+
+## hardening: logout, key exchange, -404, config, addresses, idle sessions, pfs (2026-10-04)
+
+journals 0062 to 0070
+
+```
+scripts/check-all.sh --no-integration
+exit 0
+tree shaking: ok (build/reports/tree-shaking.md)
+coverage TOTAL lines 92.8% (2997/3229)  branches 69.6% (1598/2297)
+tests TOTAL 251  skipped 0  failed 0
+
+./gradlew :integration-tests:integrationTest --rerun
+AuthKeyExchangeIT: 6 PASSED, among them temporaryKeyIsRenewedAheadOnAnotherConnection()
+ClientIT > configGzipAndPhoneMigration() SKIPPED, loginMessagesAndFiles() SKIPPED (no api id)
+BUILD SUCCESSFUL in 28s
+
+cd ../ktproto-poc && ./gradlew :app:testSandboxDebugUnitTest :app:assembleSandboxDebug
+BUILD SUCCESSFUL in 43s
+```
