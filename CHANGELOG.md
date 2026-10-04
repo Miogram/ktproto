@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `tcpo_only` dc options were used without their secret with obfuscated transports and, listed first, hid the regular address; they are dropped now, and every other address of a dc is kept as a fallback instead of the first one per kind
 - dc addresses were fetched only by `connect()`: an expired `help.getConfig` is now fetched again before the next new session, sessions redial with the current addresses, and `MTPROTO_CLUSTER_INVALID` from a file call fetches the config, recreates the dc's file sessions and repeats the part instead of failing the transfer
 - without pfs one transport error -404 dropped the auth key, on the home dc with the login, although -404 also answers malformed fields; the first one now reconnects with a new session and only a second one before any message decrypts drops the key
 - a failed permanent key exchange (a slow step, a dropped connection, a transport error such as -429) failed `connect()` at once; it is tried up to 4 times with backoff now, failed security checks still end it

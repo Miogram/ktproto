@@ -228,10 +228,33 @@ class DownloadTest {
             DcOption(cdn = true, id = 203, ipAddress = "4.4.4.4", port = 1),
             DcOption(tcpoOnly = true, id = 2, ipAddress = "5.5.5.5", port = 1),
         )
-        val known = dcAddresses(options, obfuscated = false, test = false)
+        val known = dcAddresses(options, test = false)
         assertEquals(listOf("3.3.3.3", "2.2.2.2", "::3", "::2"), candidates(known, 2, media = true).map { it.host })
         assertEquals(listOf("2.2.2.2", "::2"), candidates(known, 2, media = false).map { it.host })
-        assertEquals(listOf("4.4.4.4"), dcAddresses(options, obfuscated = false, test = false, cdn = true).map { it.host })
+        assertEquals(listOf("4.4.4.4"), dcAddresses(options, test = false, cdn = true).map { it.host })
+    }
+
+    @Test
+    fun tcpoOnlyOptionsAreDroppedAndEveryOtherAddressIsKept() {
+        // a tcpo_only option needs its secret, which the client does not support; listed first it hid the regular address
+        val options = listOf(
+            DcOption(tcpoOnly = true, id = 2, ipAddress = "5.5.5.5", port = 1, secret = ByteArray(16)),
+            DcOption(id = 2, ipAddress = "2.2.2.2", port = 1),
+            DcOption(id = 2, ipAddress = "2.2.2.3", port = 443),
+            DcOption(id = 2, ipAddress = "2.2.2.2", port = 1),
+            DcOption(static = true, id = 2, ipAddress = "2.2.2.4", port = 1),
+        )
+        val known = dcAddresses(options, test = false)
+        assertEquals(listOf("2.2.2.2:1", "2.2.2.3:443", "2.2.2.4:1"), candidates(known, 2, media = false).map { "${it.host}:${it.port}" })
+    }
+
+    @Test
+    fun everyAddressOfADcIsAFallback() = test { cluster, client ->
+        val dc = cluster.dc(2)
+        dc.dcOptions = listOf(DcOption(id = 2, ipAddress = "127.0.0.1", port = closedPort()), dc.option)
+        client.connect()
+        val parts = client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).toList()
+        assertContentEquals(cluster.fileBytes, parts.joined())
     }
 
     private fun closedPort(): Int = java.net.ServerSocket(0).use { it.localPort }

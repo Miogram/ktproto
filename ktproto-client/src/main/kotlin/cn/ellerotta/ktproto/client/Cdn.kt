@@ -173,7 +173,7 @@ internal class CdnConnections(private val client: TelegramClient) : AutoCloseabl
     private suspend fun cdnAddresses(dcId: Int): List<DcAddress> {
         if (addresses.none { it.id == dcId }) {
             val options = client.invoke(GetConfig).dcOptions
-            addresses = dcAddresses(options, client.config.transport.obfuscated, client.config.testMode, cdn = true)
+            addresses = dcAddresses(options, client.config.testMode, cdn = true)
         }
         return candidates(addresses, dcId, media = false).ifEmpty { throw MtProtoException("no address known for cdn dc $dcId") }
     }

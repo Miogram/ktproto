@@ -338,7 +338,7 @@ public class TelegramClient(public val config: ClientConfig) {
 
     private suspend fun updateDcs(config: Config) {
         configExpiresAt = config.expires.toLong() and 0xFFFFFFFFL
-        val addresses = dcAddresses(config.dcOptions, this.config.transport.obfuscated, this.config.testMode)
+        val addresses = dcAddresses(config.dcOptions, this.config.testMode)
         if (addresses.isEmpty()) return
         log("dc options: ${addresses.filter { !it.media && !it.ipv6 }.joinToString { "dc${it.id} ${it.host}:${it.port}" }}")
         lock.withLock {

@@ -230,7 +230,9 @@ exits with status 1 if anything failed
   download session (`FakeTelegramServer.moveMediaAddress`: `MTPROTO_CLUSTER_INVALID`, one
   `help.getConfig` for 4 parallel parts) and before a new one with an expired config
   (`configSeconds = 1`: fetched again first, no error at all), an
-  unreachable media or ipv4 address falling back to the regular or ipv6 one, the address order,
+  unreachable media or ipv4 address falling back to the regular or ipv6 one, a closed first
+  ipv4 address falling back to the second one, `tcpo_only` options dropped and duplicates
+  removed, the address order,
   an expired file reference refreshed once for all parts, `FILE_REFERENCE_*` errors without a
   working refresh; against the fake cdn dc of `FakeCluster.enableCdn()` (its own rsa key,
   aes-256-ctr parts, master dc hashes and reuploads): a redirected download with and without a

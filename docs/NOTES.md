@@ -64,6 +64,9 @@ see [decisions/](decisions/) for ADRs
   on its next `connect()` or file error). `MTPROTO_CLUSTER_INVALID` is not on core.telegram.org;
   it is taken as "this media address moved": new config, new file sessions, the part again
   (journal 0065)
+- `tcpo_only` options are dropped: they need the option's `secret` for obfuscation, which the
+  client does not send. every other address is kept and tried in the order of the config
+  (journal 0066)
 - ipv6 addresses are kept but only tried after every ipv4 address of the dc failed to connect;
   there is no switch to prefer them. an address that worked is tried first on reconnects
 - downloads send `cdn_supported` by default (`downloadFile(cdn = false)` turns it off). any cdn

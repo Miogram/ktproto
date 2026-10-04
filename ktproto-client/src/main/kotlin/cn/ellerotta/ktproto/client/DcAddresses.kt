@@ -7,14 +7,15 @@ import cn.ellerotta.ktproto.transport.MtProtoTransport
 import kotlinx.coroutines.CancellationException
 
 /**
- * the usable addresses of [options]: [cdn] ones or the others, `tcpo_only` ones only with
- * [obfuscated] transports, the first one per dc, kind and ip version
+ * the usable addresses of [options]: [cdn] ones or the others, every address once. `tcpo_only`
+ * ones are dropped: they need the `secret` of the option, which the client does not support
+ * (https://core.telegram.org/constructor/dcOption)
  */
-internal fun dcAddresses(options: List<DcOption>, obfuscated: Boolean, test: Boolean, cdn: Boolean = false): List<DcAddress> =
+internal fun dcAddresses(options: List<DcOption>, test: Boolean, cdn: Boolean = false): List<DcAddress> =
     options
-        .filter { it.cdn == cdn && (!it.tcpoOnly || obfuscated) }
-        .distinctBy { Triple(it.id, it.mediaOnly, it.ipv6) }
+        .filter { it.cdn == cdn && !it.tcpoOnly }
         .map { DcAddress(it.id, it.ipAddress, it.port, test = test, media = it.mediaOnly, ipv6 = it.ipv6) }
+        .distinct()
 
 /**
  * the addresses of [dcId] in [known] in the order to try them: ipv4 before ipv6, and for [media]
