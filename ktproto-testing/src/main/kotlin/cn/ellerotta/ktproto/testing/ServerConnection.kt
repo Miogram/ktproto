@@ -50,6 +50,12 @@ public class SessionBehaviour {
     /** answer the first rpc with `bad_msg_notification` 32 (seq_no too low) */
     @Volatile public var badSeqNoOnce: Boolean = false
 
+    /**
+     * answer the next encrypted message with transport error -404 although the key is known, as
+     * telegram does when mtproto fields are incorrect (https://core.telegram.org/mtproto/mtproto-transports#transport-errors)
+     */
+    @Volatile public var notFoundOnce: Boolean = false
+
     /** execute the first rpc but drop the connection instead of answering */
     @Volatile public var dropFirstAnswer: Boolean = false
 
@@ -148,6 +154,12 @@ internal class ServerConnection(
     }
 
     suspend fun onEncrypted(payload: ByteArray) {
+        if (server.behaviour.notFoundOnce) {
+            server.behaviour.notFoundOnce = false
+            server.events += "transport error -404 once"
+            sendTransportError(-404)
+            return
+        }
         val keyId = EncryptedMessages.authKeyIdOf(payload)
         val key = keyId?.let { server.liveKey(it) }
         if (key == null) {

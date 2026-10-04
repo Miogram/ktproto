@@ -80,7 +80,7 @@ public sealed interface SessionEvent {
     /** the server created a new session; updates may have been lost (`new_session_created`) */
     public data class NewSession(val firstMessageId: Long) : SessionEvent
 
-    /** the server does not know the auth key any more (transport error -404, or the permanent key on binding) */
+    /** the server does not know the auth key any more (without pfs a second transport error -404 in a row, with pfs the permanent key on binding) */
     public data object AuthKeyInvalid : SessionEvent
 
     /** the salts of the auth key changed; stored with the key so a restored session skips `bad_server_salt` */
@@ -173,6 +173,9 @@ public class MtProtoSession(
     private var rebindAtMillis = 0L
     private var initNeeded = connectionInit != null
     private var initCarrier: Pending? = null
+
+    // without pfs: a -404 came and no message decrypted since, so a second one means the key is lost
+    private var notFoundAgainIsFatal = false
     private val forceRenewMillis = minOf(FORCE_RENEW_MILLIS, config.temporaryKeySeconds * 100L)
 
     /** the salt currently used for outgoing messages */
@@ -206,7 +209,7 @@ public class MtProtoSession(
         class Incoming(val payload: ByteArray, val connection: Int) : Event
         class Connected(val transport: MtProtoTransport, val connection: Int, val temporaryKey: TemporaryKey?) : Event
         class Disconnected(val connection: Int, val cause: Throwable) : Event
-        class Fatal(val cause: MtProtoException) : Event
+        class NotFound(val cause: TransportErrorException) : Event
         data object Tick : Event
         data object Close : Event
     }
@@ -328,11 +331,9 @@ public class MtProtoSession(
                     // temporary keys live in the server's ram and may vanish at any time
                     log("temporary key unknown to the server, creating a new one")
                     temporaryKeyNeeded = true
-                } else if (e.code == 404) {
-                    events.send(Event.Fatal(e))
-                    return
                 }
                 events.send(Event.Disconnected(id, e))
+                if (e.code == 404 && temporaryKeys == null) events.send(Event.NotFound(e))
             } catch (e: Exception) {
                 t.close()
                 events.send(Event.Disconnected(id, e))
@@ -403,7 +404,7 @@ public class MtProtoSession(
                 stateFlow.value = SessionState.Disconnected
             }
             is Event.Incoming -> if (event.connection == connectionId) onPayload(event.payload)
-            is Event.Fatal -> fatal(event.cause)
+            is Event.NotFound -> onNotFound(event.cause)
             Event.Tick -> onTick()
             Event.Close -> shutdown(SessionClosedException())
         }
@@ -754,12 +755,26 @@ public class MtProtoSession(
             transport?.close()
             return
         }
+        notFoundAgainIsFatal = false
         if (message.sessionId != sessionId) {
             log("ignoring message for another session")
             return
         }
         lastReceivedAt = clock.nowMillis()
         processMessage(message.messageId, message.seqNo, message.body)
+    }
+
+    /**
+     * transport error -404 without pfs: the server does not know the key, or a field was wrong
+     * (https://core.telegram.org/mtproto/mtproto-transports#transport-errors). the first one
+     * starts a new session on the next connection; a second one before any message decrypted
+     * proves the key lost
+     */
+    private fun onNotFound(cause: TransportErrorException) {
+        if (notFoundAgainIsFatal) return fatal(cause)
+        notFoundAgainIsFatal = true
+        log("transport error -404, reconnecting with a new session")
+        startNewSession(emptyList())
     }
 
     private fun processMessage(messageId: Long, seq: Int, body: ByteArray) {

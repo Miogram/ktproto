@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- without pfs one transport error -404 dropped the auth key, on the home dc with the login, although -404 also answers malformed fields; the first one now reconnects with a new session and only a second one before any message decrypts drops the key
 - a failed permanent key exchange (a slow step, a dropped connection, a transport error such as -429) failed `connect()` at once; it is tried up to 4 times with backoff now, failed security checks still end it
 - after a logout (`auth.logOut` or a logout 401 from the home dc) the keys of the other dcs kept the authorizations imported for the old account, so calls there without a login still ran as that account; they are dropped with their sessions now, and the home key too unless the error was `AUTH_KEY_UNREGISTERED`
 - `updatePtsChanged` was passed on without effect, so later common updates looked like gaps or duplicates; `UpdatesManager` now fetches the state with `updates.getState`

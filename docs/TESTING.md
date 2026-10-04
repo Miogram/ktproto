@@ -137,7 +137,8 @@ exits with status 1 if anything failed
   (`futureSaltCount = 1`, a minute later), gzip results, containerized answers with acks, rpc errors, a lost answer re-sent after a
   reconnect without executing twice, `reconnectNow` ending a 60 s backoff at once and replacing a
   connection that stopped answering (the request completes on the new one), pushed updates,
-  pings and future salts, close, unknown key
+  pings and future salts, close, unknown key (two -404s), a single -404 twice with a decrypted
+  answer in between (a new session each time, the key stays; `SessionBehaviour.notFoundOnce`)
 - `MessageIdsTest`: msg_id rules, clock going backwards, fraction encoding, time sync, ids of a
   new session after the offset moved back, seq_no
   rules, plain message codec (golden bytes of step 1), RPC error classification, handshake DC
@@ -155,6 +156,8 @@ exits with status 1 if anything failed
 
 - `FakeServerHandshakeTest`: full handshake over loopback TCP for every transport, plain and
   obfuscated; `dh_gen_retry`; `-444` on a wrong DC id
+- `SessionBehaviour.notFoundOnce` answers the next encrypted message with -404 although the key
+  is known, as telegram does for incorrect fields
 - `FakeTelegramServer.floodHandshakes` answers the next n `req_pq_multi` with transport error
   -429 and closes the connection
 - `FakeTelegramServer.rotateSalts` changes the salt of every key like the 30 minute rotation;
@@ -186,7 +189,7 @@ exits with status 1 if anything failed
   login again on a new key; with `AUTH_KEY_UNREGISTERED` the home key stays), `auth.logOut`
   dropping the key of a dc with an import (`FakeCluster` still accepts it there) so another
   account gets its own import, an imported authorization revoked on its dc only (imported again) and
-  then everywhere (logged out), rejected key replacement (without pfs), a permanent key exchange repeated after two -429s
+  then everywhere (logged out), rejected key replacement (without pfs), one -404 without pfs keeping the key and the login, a permanent key exchange repeated after two -429s
   (`FakeTelegramServer.floodHandshakes`) and one with an unknown rsa key not repeated,
   typed rpc errors, decoded updates, stored session encoding
 - `PerfectForwardSecrecyTest` against `FakeCluster`: the login belongs to the permanent key and

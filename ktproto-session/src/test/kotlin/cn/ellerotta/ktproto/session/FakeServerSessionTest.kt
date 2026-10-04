@@ -291,6 +291,22 @@ class FakeServerSessionTest {
     }
 
     @Test
+    fun singleNotFoundStartsANewSession() = test { server ->
+        val session = openSession(server, SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100))
+        session.invoke(GetNearestDc)
+        val event = async(start = CoroutineStart.UNDISPATCHED) { runCatching { withTimeout(3_000) { session.sessionEvents.first { it == SessionEvent.AuthKeyInvalid } } } }
+        // -404 can also mean malformed fields: one alone does not prove the key lost
+        repeat(2) {
+            server.behaviour.notFoundOnce = true
+            assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        }
+        assertEquals(2, server.events.count { it == "transport error -404 once" })
+        assertEquals(3, server.events.count { it == "new_session_created" }, "each -404 starts a new session")
+        assertTrue(event.await().isFailure, "the key stays")
+        session.close()
+    }
+
+    @Test
     fun resultMatchesTheServerObject() = test { server ->
         server.rpc.on(GetNearestDc.CONSTRUCTOR_ID) { FakeAnswer.Result(NearestDc("ZZ", 9, 8)) }
         val session = openSession(server)

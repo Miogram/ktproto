@@ -175,6 +175,20 @@ class TelegramClientTest {
     }
 
     @Test
+    fun singleNotFoundKeepsTheKey() = test { cluster ->
+        val storage = InMemorySessionStorage()
+        val client = TelegramClient(config(cluster, storage).copy(perfectForwardSecrecy = false))
+        client.connect()
+        val user = client.login("9996621234")
+        // -404 for a malformed packet, not a lost key: the next connection starts a new session
+        cluster.dc(2).behaviour.notFoundOnce = true
+        assertEquals(user.id, (client.invoke(GetUsers(listOf(InputUserSelf))).single() as User).id)
+        assertEquals(1, cluster.dc(2).events.count { it.startsWith("dh_gen_ok") })
+        assertEquals(user.id, assertNotNull(storage.load()).userId)
+        client.close()
+    }
+
+    @Test
     fun permanentKeyExchangeIsRetriedAfterTransportErrors() = test { cluster ->
         // -429 and a closed connection for the first two attempts, as on too many connections
         cluster.dc(2).floodHandshakes.set(2)
