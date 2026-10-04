@@ -1,0 +1,209 @@
+package cn.ellerotta.ktproto.client
+
+import cn.ellerotta.ktproto.api.functions.auth.LogOut
+import cn.ellerotta.ktproto.api.functions.auth.SendCode
+import cn.ellerotta.ktproto.api.functions.auth.SignIn
+import cn.ellerotta.ktproto.api.types.CodeSettings
+import cn.ellerotta.ktproto.api.types.auth.SentCode
+import cn.ellerotta.ktproto.crypto.AesIge
+import cn.ellerotta.ktproto.crypto.AuthKey
+import cn.ellerotta.ktproto.crypto.MtProtoKdf
+import cn.ellerotta.ktproto.crypto.SecurityCheckException
+import cn.ellerotta.ktproto.crypto.longToBytesLe
+import cn.ellerotta.ktproto.session.DcAddress
+import cn.ellerotta.ktproto.session.RpcException
+import cn.ellerotta.ktproto.session.SessionConfig
+import cn.ellerotta.ktproto.testing.FakeCluster
+import cn.ellerotta.ktproto.testing.FakeServerKey
+import cn.ellerotta.ktproto.testing.encryptPushPayload
+import cn.ellerotta.ktproto.tl.TlWriter
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.util.Base64
+import kotlin.random.Random
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class PushTest {
+    private val secret = Random(1).nextBytes(256)
+
+    private val json = """
+        {"data":{"loc_key":"CHAT_MESSAGE_TEXT","loc_args":["Ann Lee","Book club","see you \u00e0 8"],
+        "user_id":"1234","badge":3,"sound":"default",
+        "custom":{"chat_id":"241233","msg_id":"123","chat_from_id":"77","mention":"1","messages":"1,2, 3"}}}
+    """.trimIndent()
+
+    @Test
+    fun decryptsAPayloadEncryptedLikeThePage() {
+        val push = PushNotification.decrypt(encryptPushPayload(json, secret), secret)
+        assertEquals("CHAT_MESSAGE_TEXT", push.locKey)
+        assertEquals(listOf("Ann Lee", "Book club", "see you à 8"), push.locArgs)
+        assertEquals(1234L, push.userId)
+        assertEquals(241233L, push.chatId)
+        assertNull(push.channelId)
+        assertNull(push.fromId)
+        assertEquals(123, push.msgId)
+        assertEquals(77L, push.chatFromId)
+        assertTrue(push.mention)
+        assertEquals(false, push.silent)
+        assertEquals(listOf(1, 2, 3), push.messages)
+        assertEquals(3, push.badge)
+        assertEquals("default", push.sound)
+        assertEquals("241233", push.custom["chat_id"])
+        assertTrue(push.raw["data"] is Map<*, *>)
+    }
+
+    @Test
+    fun readsPushesWithoutADataObjectAndWithACustomString() {
+        val push = PushNotification.parse("""{"loc_key":"MESSAGE_DELETED","custom":"{\"from_id\":42,\"messages\":\"5,6\"}","badge":"0"}""")
+        assertEquals("MESSAGE_DELETED", push.locKey)
+        assertEquals(42L, push.fromId)
+        assertEquals(listOf(5, 6), push.messages)
+        assertEquals(0, push.badge)
+        assertEquals(emptyList(), push.locArgs)
+    }
+
+    @Test
+    fun aTamperedPayloadIsRejected() {
+        val bytes = Base64.getUrlDecoder().decode(encryptPushPayload(json, secret))
+        for (index in listOf(8, 30, bytes.size - 1)) {
+            val tampered = bytes.copyOf().also { it[index] = (it[index].toInt() xor 1).toByte() }
+            val e = assertFailsWith<SecurityCheckException> { PushNotification.decrypt(Base64.getUrlEncoder().encodeToString(tampered), secret) }
+            assertTrue("msg_key" in e.message.orEmpty(), e.message)
+        }
+        val cut = bytes.copyOf(bytes.size - 16)
+        assertFailsWith<SecurityCheckException> { PushNotification.decrypt(Base64.getUrlEncoder().encodeToString(cut), secret) }
+    }
+
+    @Test
+    fun anotherKeyIdIsRejected() {
+        val payload = encryptPushPayload(json, Random(2).nextBytes(256))
+        val e = assertFailsWith<SecurityCheckException> { PushNotification.decrypt(payload, secret) }
+        assertTrue("auth_key_id" in e.message.orEmpty(), e.message)
+    }
+
+    @Test
+    fun aLengthOrPaddingOutsideTheRulesIsRejected() {
+        // a valid msg_key over a length prefix that does not leave 12 to 1024 bytes of padding
+        for ((length, size) in listOf(100 to 64, 40 to 48, 4 to 1056, -1 to 32)) {
+            val e = assertFailsWith<SecurityCheckException> { PushNotification.decrypt(encrypt(length, size), secret) }
+            assertTrue("length" in e.message.orEmpty(), e.message)
+        }
+    }
+
+    /** a payload of [size] plaintext bytes whose length prefix says [length], encrypted correctly */
+    private fun encrypt(length: Int, size: Int): String {
+        val key = AuthKey(secret)
+        val plain = Random(3).nextBytes(size)
+        longToBytesLe(length.toLong()).copyInto(plain, 0, 0, 4)
+        val msgKey = MtProtoKdf.messageKey(key, plain, fromServer = true)
+        val (aesKey, aesIv) = MtProtoKdf.aesKeyIv(key, msgKey, fromServer = true)
+        return Base64.getUrlEncoder().encodeToString(longToBytesLe(key.id) + msgKey + AesIge.encrypt(plain, aesKey, aesIv))
+    }
+
+    @Test
+    fun registerKeepsTheSecretWithTheSessionAndUnregisterDropsIt() = runBlocking {
+        FakeCluster().use { cluster ->
+            withTimeout(60_000) {
+                val storage = InMemorySessionStorage()
+                val client = TelegramClient(config(cluster, storage))
+                client.connect()
+                client.login()
+                assertTrue(client.registerPushDevice("fcm-token"))
+                val device = assertNotNull(cluster.push.device("fcm-token"))
+                assertEquals(PushTokenType.FCM, device.tokenType)
+                assertEquals(false, device.appSandbox)
+                assertEquals(256, device.secret.size)
+                assertContentEquals(device.secret, storage.load()?.pushSecret)
+                val first = device.secret
+
+                val data = cluster.push.fcmData("fcm-token", """{"loc_key":"MESSAGE_TEXT","loc_args":["Ann","hi"],"custom":{"from_id":"7","msg_id":"9"}}""")
+                val push = assertNotNull(client.decryptPush(data.getValue("p")))
+                assertEquals("MESSAGE_TEXT", push.locKey)
+                assertEquals(7L, push.fromId)
+
+                // registering again, as telegram asks on every start, keeps the secret
+                client.registerPushDevice("fcm-token")
+                assertContentEquals(first, cluster.push.device("fcm-token")?.secret)
+                client.close()
+
+                // a restarted client decrypts with the stored secret, without connecting
+                val restarted = TelegramClient(config(cluster, storage))
+                assertEquals(9, restarted.decryptPush(cluster.push.fcmData("fcm-token", """{"custom":{"msg_id":9}}""").getValue("p"))?.msgId)
+                restarted.connect()
+                assertTrue(restarted.unregisterPushDevice("fcm-token"))
+                assertNull(cluster.push.device("fcm-token"))
+                assertEquals(listOf("fcm-token"), cluster.push.unregisterRequests)
+                assertNull(storage.load()?.pushSecret)
+                assertNull(restarted.decryptPush(data.getValue("p")))
+                restarted.close()
+            }
+        }
+    }
+
+    @Test
+    fun logOutDropsTheSecretAndTheServerChecksTheToken() = runBlocking {
+        FakeCluster().use { cluster ->
+            withTimeout(60_000) {
+                val storage = InMemorySessionStorage()
+                val client = TelegramClient(config(cluster, storage))
+                client.connect()
+                val refused = assertFailsWith<RpcException> { client.registerPushDevice("before-login") }
+                assertEquals(401, refused.code)
+                client.login()
+                assertEquals("TOKEN_EMPTY", assertFailsWith<RpcException> { client.registerPushDevice("") }.errorMessage)
+                client.registerPushDevice("fcm-token")
+                assertNotNull(storage.load()?.pushSecret)
+                client.invoke(LogOut)
+                assertNull(storage.load()?.pushSecret)
+                client.close()
+            }
+        }
+    }
+
+    @Test
+    fun version3SessionLoadsWithoutAPushSecret() {
+        val w = TlWriter()
+        w.writeInt(3)
+        w.writeInt(2)
+        w.writeBool(true)
+        w.writeBareVector(listOf(2 to ByteArray(256))) { writeInt(it.first); writeBytes(it.second) }
+        w.writeBareVector(listOf(2)) { writeInt(it) }
+        w.writeLong(1234L)
+        w.writeBareVector(emptyList<DcAddress>()) { writeInt(it.id) }
+        w.writeBareVector(emptyList<Int>()) { writeInt(it) }
+        w.writeBareVector(listOf(2 to 1_700_000_000_000L)) { writeInt(it.first); writeLong(it.second) }
+        val session = StoredSession.decode(w.toByteArray())
+        assertEquals(1234L, session.userId)
+        assertEquals(mapOf(2 to 1_700_000_000_000L), session.authKeyCreatedAt)
+        assertNull(session.pushSecret)
+        assertEquals(session, StoredSession.decode(session.encode()))
+    }
+
+    @Test
+    fun thePushSecretSurvivesEncoding() {
+        val session = StoredSession(homeDcId = 2, testMode = false, pushSecret = secret)
+        assertContentEquals(secret, StoredSession.decode(session.encode()).pushSecret)
+    }
+
+    private fun config(cluster: FakeCluster, storage: SessionStorage) = ClientConfig(
+        apiId = 12345,
+        apiHash = "hash",
+        testMode = true,
+        dcs = cluster.servers.map { it.address },
+        serverKeys = listOf(FakeServerKey.shared.publicKey),
+        session = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100),
+        storage = storage,
+    )
+
+    private suspend fun TelegramClient.login() {
+        val phone = "9996621234"
+        val sent = invoke(SendCode(phone, config.apiId, config.apiHash, CodeSettings())) as SentCode
+        invoke(SignIn(phoneNumber = phone, phoneCodeHash = sent.phoneCodeHash, phoneCode = "22222"))
+    }
+}

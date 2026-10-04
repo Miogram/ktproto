@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- push notifications: `registerPushDevice` and `unregisterPushDevice` (`account.registerDevice` with fcm token type 2, not sandboxed, and a 256 byte secret for encrypted pushes), `decryptPush` and `PushNotification.decrypt` for the `p` field of an fcm push (auth_key_id, msg_key in constant time, aes-256-ige with the mtproto 2.0 keys of a server message, length and padding checked) into a typed `PushNotification` with the raw json; the secret is stored with the session (`StoredSession.pushSecret`, format version 4, versions 1 to 3 still load) and dropped on logout; `FakeCluster.push` answers both methods and builds encrypted fcm data for a registered device (`fcmData`, `encryptPushPayload`)
 - `ClientConfig.fileSessionIdleMillis`: download and upload sessions without a call for 60 s are closed and opened again on demand, main sessions stay; `FakeTelegramServer.openConnections` and `openMediaConnections`
 - `encodeWaveform` and `decodeWaveform`: the 5 bit samples of a voice message's `documentAttributeAudio.waveform`, packed least significant bit first
 - perfect forward secrecy, on by default (`ClientConfig.perfectForwardSecrecy`): every session encrypts with a temporary key bound by `auth.bindTempAuthKey`, renewed before it expires and replaced when the server loses it; temporary keys and their binding checks in `FakeTelegramServer`

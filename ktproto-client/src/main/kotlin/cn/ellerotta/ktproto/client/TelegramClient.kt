@@ -311,6 +311,7 @@ public class TelegramClient(public val config: ClientConfig) {
                 authKeys = stored.authKeys - dropped,
                 salts = stored.salts - dropped,
                 authKeyCreatedAt = stored.authKeyCreatedAt - dropped,
+                pushSecret = null,
             )
             sessions.keys.filter { it.first in dropped }.mapNotNull { sessions.remove(it) }
         }
@@ -352,6 +353,18 @@ public class TelegramClient(public val config: ClientConfig) {
 
     private suspend fun persist() {
         config.storage.save(lock.withLock { stored })
+    }
+
+    /** the secret of encrypted pushes stored with the session, see [registerPushDevice] */
+    internal suspend fun pushSecret(): ByteArray? {
+        ensureLoaded()
+        return lock.withLock { stored.pushSecret }
+    }
+
+    internal suspend fun setPushSecret(secret: ByteArray?) {
+        ensureLoaded()
+        lock.withLock { stored = stored.copy(pushSecret = secret) }
+        persist()
     }
 
     private fun log(line: String) {

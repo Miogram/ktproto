@@ -96,6 +96,14 @@ see [decisions/](decisions/) for ADRs
   accepts on them. the home key is dropped too after a logout 401 other than
   `AUTH_KEY_UNREGISTERED`, instead of calling `auth.logOut` on it: nothing documents that a key
   whose authorization was revoked can log in again, and a new key costs one exchange (journal 0062)
+- the push secret of `registerPushDevice` lives in `StoredSession.pushSecret` (format version 4,
+  versions 1 to 3 still load) rather than in a storage of its own: it is a 256 byte key like the
+  auth keys, so it belongs in the file that android already encrypts with a keystore key; it
+  ends with the login in the same write (`loggedOut` clears it), and an app needs no second
+  storage to wire up. it is written only after `account.registerDevice` succeeds, reused by
+  every later registration so pushes in flight still decrypt, and dropped by
+  `unregisterPushDevice`. `decryptPush` reads it without connecting, for a push that starts the
+  process (journal 0073)
 
 ## publishing
 
@@ -204,6 +212,12 @@ done for every module before the first release
   the fake server verifies the binding like telegram (key ids, `msg_key` in constant time,
   seq_no 0, the msg_id of the request, nonce, temporary key, session and `expires_at`) and
   refuses api calls on unbound keys with `AUTH_KEY_PERM_EMPTY`
+- encrypted pushes (https://core.telegram.org/api/push-updates#notification-encryption) are
+  checked like messages: the `auth_key_id` of the secret, `msg_key` recomputed with x = 8 and
+  compared with `constantTimeEquals`, a ciphertext of whole 16 byte blocks, and a length prefix
+  that leaves 12 to 1024 bytes of padding. any failure throws `SecurityCheckException` and the
+  push is not shown. whether telegram's push padding always stays in that range could not be
+  checked against a real push (no fcm project here); the page asks for the mtproto checks
 
 ## blockers
 

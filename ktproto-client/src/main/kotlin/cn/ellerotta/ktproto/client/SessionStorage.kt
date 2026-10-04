@@ -24,6 +24,7 @@ import javax.crypto.spec.GCMParameterSpec
  * @property salts server salts of the auth key per dc id, so a restored key skips `bad_server_salt`
  * @property authKeyCreatedAt when this client created the auth key of a dc (unix millis), for the
  *   60 s rule of https://core.telegram.org/api/pfs after a restart; absent for older keys
+ * @property pushSecret the 256 byte key of encrypted pushes ([registerPushDevice]), dropped with the login
  */
 public data class StoredSession(
     val homeDcId: Int,
@@ -34,6 +35,7 @@ public data class StoredSession(
     val dcs: List<DcAddress> = emptyList(),
     val salts: Map<Int, ServerSalts> = emptyMap(),
     val authKeyCreatedAt: Map<Int, Long> = emptyMap(),
+    val pushSecret: ByteArray? = null,
 ) {
     /** binary form for storage */
     public fun encode(): ByteArray {
@@ -61,6 +63,7 @@ public data class StoredSession(
             }
         }
         w.writeBareVector(authKeyCreatedAt.entries.toList()) { writeInt(it.key); writeLong(it.value) }
+        w.writeBytes(pushSecret ?: ByteArray(0))
         return w.toByteArray()
     }
 
@@ -69,9 +72,9 @@ public data class StoredSession(
     override fun hashCode(): Int = encode().contentHashCode()
 
     public companion object {
-        private const val VERSION = 3
+        private const val VERSION = 4
 
-        /** parses [bytes] written by [encode]; version 1 files load without salts, 1 and 2 without key creation times */
+        /** parses [bytes] written by [encode]; version 1 files load without salts, 1 and 2 without key creation times, 1 to 3 without a push secret */
         public fun decode(bytes: ByteArray): StoredSession {
             val r = TlReader(bytes)
             val version = r.readInt()
@@ -87,6 +90,7 @@ public data class StoredSession(
                     readInt() to ServerSalts(readLong(), readBareVector { FutureSalt(readInt(), readInt(), readLong()) })
                 }.toMap(),
                 authKeyCreatedAt = if (version < 3) emptyMap() else r.readBareVector { readInt() to readLong() }.toMap(),
+                pushSecret = if (version < 4) null else r.readBytes().takeIf { it.isNotEmpty() },
             )
         }
     }

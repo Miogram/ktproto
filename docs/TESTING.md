@@ -273,6 +273,15 @@ exits with status 1 if anything failed
   from the peer file (before `connect`), another account on the same file, an encrypted file with
   the right and a wrong key, log out clearing the peers and their file, and peers learned from
   `UpdatesManager` events (containers, channel posts, a difference)
+- `PushTest`: a payload encrypted by `encryptPushPayload` (`ktproto-testing`, written from
+  /api/push-updates#notification-encryption) decrypted into its typed fields, a push without a
+  `data` object and with `custom` as a json string, a flipped bit in `msg_key` or the
+  ciphertext and a cut payload rejected as a `msg_key` mismatch, another secret rejected by its
+  `auth_key_id`, length prefixes leaving fewer than 12 or more than 1024 bytes of padding
+  rejected; against `FakeCluster.push`: `account.registerDevice` with token type 2, no sandbox and
+  a 256 byte secret that is stored with the session, kept by a second registration, used by a
+  restarted client before `connect`, and dropped by `unregisterPushDevice` and by `auth.logOut`;
+  401 before the login and `TOKEN_EMPTY`; version 3 session bytes loading without a secret
 
 ## integration tests (telegram test servers)
 

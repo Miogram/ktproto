@@ -71,6 +71,9 @@ public class FakeCluster(
     /** the update boxes of the account, see [FakeUpdates] */
     public val updates: FakeUpdates = FakeUpdates(servers) { revokedKeys[it] }
 
+    /** registered push devices and encrypted pushes for them, see [FakePush] */
+    public val push: FakePush = FakePush()
+
     /** contents of the fake document with id [FILE_ID] */
     public val fileBytes: ByteArray = Random(42).nextBytes(fileSize)
 
@@ -169,6 +172,7 @@ public class FakeCluster(
         servers.forEach { server ->
             server.otherDcs += servers.filter { it !== server }
             install(server)
+            push.install(server.rpc, { authorizedKeys[it] }) { unauthorized() }
             updates.install(server)
         }
     }

@@ -91,9 +91,9 @@ cd ../ktproto-poc && ./gradlew :app:testSandboxDebugUnitTest :app:assembleSandbo
 | `ktproto-mtproto` | generated service schema (`schema/mtproto.tl`) |
 | `ktproto-api` | generated api schema (`schema/api.tl`, layer constant `LAYER`) |
 | `ktproto-session` | auth key exchange, the encrypted session actor (msg_id, seq_no, salts, acks, resends) |
-| `ktproto-client` | `TelegramClient`, `ClientConfig`, session storage (plain and encrypted), `updates()`, `UpdatesManager`, `PeerCache`, downloads, `checkPassword` |
+| `ktproto-client` | `TelegramClient`, `ClientConfig`, session storage (plain and encrypted), `updates()`, `UpdatesManager`, `PeerCache`, downloads, `checkPassword`, push (`registerPushDevice`, `PushNotification`) |
 | `ktproto-android` | android library: `androidClientConfig`, keystore key, encrypted `androidSessionStorage` and `androidPeerStorage`, `watchNetwork` |
-| `ktproto-testing` | `FakeCluster` (fake dcs on loopback), `FakeTelegramServer` (`rpc.on`, `push`, `dropConnections`), `FakeUpdates` (update boxes, dialogs, history, min group members), fixtures |
+| `ktproto-testing` | `FakeCluster` (fake dcs on loopback), `FakeTelegramServer` (`rpc.on`, `push`, `dropConnections`), `FakeUpdates` (update boxes, dialogs, history, min group members), `FakePush` (registered devices, encrypted fcm data), fixtures |
 | `integration-tests` | `AuthKeyExchangeIT`, `ClientIT` against the real test dcs |
 | `samples/r8-probe` | app calling one method, proves tree shaking |
 | `build-logic` | convention plugins and the tl parser and generator (`cn/ellerotta/ktproto/build/tl`) |
@@ -154,8 +154,8 @@ every change updates, in the same commit:
 - telegram does not let accounts log in on the test servers (journal 0017, NOTES "blockers");
   `ClientIT.loginMessagesAndFiles` is skipped for that reason. do not "fix" it by changing the
   code logic, it is a server side limit. logged-in paths are proven against `FakeCluster`
-- the salts of each key are stored with it (`StoredSession` version 2, journal 0040), and since
-  version 3 its creation time (journal 0069); a restored
+- the salts of each key are stored with it (`StoredSession` version 2, journal 0040), since
+  version 3 its creation time (journal 0069), and since version 4 the push secret (journal 0073); a restored
   key starts with its salts, but only without pfs: with pfs every connection starts with the salt of
   a fresh temporary key. a `bad_server_salt` on start means the stored salts expired, not a bug.
   `StoredSession.decode` must keep reading every older version

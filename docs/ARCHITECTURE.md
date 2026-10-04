@@ -137,6 +137,19 @@ close after `ClientConfig.fileSessionIdleMillis` without one; the next file call
 `downloadFile`: `TelegramClient` keeps a map of `AutoCloseable` extensions that it closes, so
 an app that never downloads does not keep the cdn classes
 
+## push
+
+```
+registerPushDevice --account.registerDevice(secret)--> home dc
+        +--> TelegramClient.setPushSecret --> StoredSession.pushSecret --> SessionStorage
+fcm data["p"] --> decryptPush --> TelegramClient.pushSecret (storage, no connection)
+        --> PushNotification.decrypt: auth_key_id, msg_key, aes-ige, length --> json --> PushNotification
+```
+
+`Push.kt` holds extension functions and the decoder, so an app without pushes keeps none of it;
+`TelegramClient` only carries the secret in the stored session and clears it with the login.
+the json reader is a small private one in the same file, the library has no json dependency
+
 ## tree-shaking result
 
 `samples/r8-probe` calls only `help.getNearestDc`. r8 keeps 76 of 2592 generated top-level api
