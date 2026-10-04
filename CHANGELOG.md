@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `UpdatesManager` polled an open channel every 30 s, counted from the start of the poll, when telegram gave no `timeout` (the page asks for 1 s after the final answer), polled any number of open channels (the page asks for at most 10) and woke up for open channels whose pts it did not know; it now waits `timeout` or 1 s after the final answer, polls only the first 10 open channels (an eleventh starts when one of them closes), and schedules a channel only once its pts and access hash are known. `channelPollMillis` defaults to 1 s; `FakeUpdates.channelDifferenceTimeout` sets the `timeout` of the fake answers
 - `scripts/check-all.sh` exited 0 when the tree-shaking report failed
 - the config refresh before new sessions referenced `help.getConfig` from every call, so r8 kept `Config` in apps that never call `connect()`; it now runs through a function `connect()` sets
 - a permanent key created less than 60 s before a restart counted as old, so an `ENCRYPTED_MESSAGE_INVALID` on its first binding after the restart dropped it with the login; its creation time is now stored with it (`StoredSession.authKeyCreatedAt`, format version 3, versions 1 and 2 still load)

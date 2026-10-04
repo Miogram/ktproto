@@ -104,7 +104,7 @@ class UpdatesManagerTest {
     }
 
     private suspend fun CoroutineScope.start(cluster: FakeCluster, client: TelegramClient, storage: UpdateStateStorage, idleTimeoutMillis: Long = 15 * 60_000L): Harness {
-        val manager = UpdatesManager(client, storage, gapTimeoutMillis = 300, idleTimeoutMillis = idleTimeoutMillis, channelPollMillis = 500)
+        val manager = UpdatesManager(client, storage, gapTimeoutMillis = 300, idleTimeoutMillis = idleTimeoutMillis)
         val received = Channel<UpdateEvent>(Channel.UNLIMITED)
         val collector = launch(start = CoroutineStart.UNDISPATCHED) { manager.events.collect { received.send(it) } }
         manager.start()
@@ -295,6 +295,57 @@ class UpdatesManagerTest {
         delay(300)
         h.updates.channelMessage(200, "unseen", push = false)
         h.quiet(1_500)
+    }
+
+    @Test
+    fun withoutATimeoutAnOpenChannelIsPolledEverySecond() = test { h ->
+        // https://core.telegram.org/api/updates#subscribing-to-updates-of-channels-supergroups
+        h.updates.channelMessage(200, "seen")
+        assertEquals(listOf("seen"), h.texts(1))
+        h.manager.openChannel(200)
+        delay(3_500)
+        h.manager.closeChannel(200)
+        val polls = h.updates.channelDifferenceRequests.count { it.first == 200L }
+        assertTrue(polls in 3..5, "polls in 3.5 s: $polls")
+    }
+
+    @Test
+    fun anOpenChannelIsPolledAfterTheTimeoutTelegramGives() = test { h ->
+        h.updates.channelDifferenceTimeout = 2
+        h.updates.channelMessage(200, "seen")
+        assertEquals(listOf("seen"), h.texts(1))
+        h.manager.openChannel(200)
+        delay(3_000)
+        h.manager.closeChannel(200)
+        assertEquals(2, h.updates.channelDifferenceRequests.count { it.first == 200L }, "at 0 s and 2 s")
+    }
+
+    @Test
+    fun onlyTheFirstTenOpenChannelsArePolled() = test { h ->
+        val ids = (1001L..1011L).toList()
+        ids.forEach { h.updates.channelMessage(it, "seen $it") }
+        assertEquals(ids.map { "seen $it" }, h.texts(ids.size))
+        ids.forEach { h.manager.openChannel(it) }
+        delay(1_500)
+        val requests = h.updates.channelDifferenceRequests
+        assertTrue(ids.take(10).all { id -> requests.any { it.first == id } }, requests.toString())
+        assertTrue(requests.none { it.first == 1011L }, "the eleventh channel waits: $requests")
+        // closing one of the first ten gives its place to the eleventh
+        h.manager.closeChannel(1001)
+        withTimeout(3_000) { while (requests.none { it.first == 1011L }) delay(50) }
+        ids.drop(1).forEach { h.manager.closeChannel(it) }
+    }
+
+    @Test
+    fun anOpenChannelWithoutAPtsIsPolledOnceItHasOne() = test { h ->
+        h.updates.channelMessage(600, "unseen", push = false)
+        h.manager.openChannel(600)
+        delay(1_500)
+        assertEquals(emptyList(), h.updates.channelDifferenceRequests, "nothing to ask without a pts")
+        // the dialog brings the pts and the access hash: polling starts right away
+        h.manager.rememberChannel(600, 600L * 11, pts = 1)
+        assertEquals(listOf("unseen"), withTimeout(1_000) { h.texts(1) })
+        h.manager.closeChannel(600)
     }
 
     @Test

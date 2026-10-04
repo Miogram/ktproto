@@ -118,8 +118,13 @@ see [decisions/](decisions/) for ADRs
   `chats` of updates; apps can add channels from their dialogs with `rememberChannel`. a gap in a
   channel without an access hash cannot be filled and is dropped
 - big channels do not push every post: `openChannel` polls a channel with
-  `updates.getChannelDifference` while the app shows it, at the `timeout` telegram returns (30 s
-  until it gave one), `closeChannel` stops
+  `updates.getChannelDifference` while the app shows it, again after the `timeout` of the last
+  final answer or after 1 s when it has none (/api/updates#subscribing-to-updates-of-channels-supergroups),
+  `closeChannel` stops. only the first 10 open channels, in opening order, are polled, as the
+  page asks; an eleventh `openChannel` is kept and starts polling when one of the first ten is
+  closed (dropping the oldest instead would stop a chat the user still sees). a channel without a
+  known pts and access hash has no poll time until an update or `rememberChannel` brings them, so
+  it costs no wake-ups
 - the update state file holds only counters and channel ids and access hashes, so it is not
   encrypted; it is saved at most once a second and on `close`
 - `UpdatesManager` keeps the ids of the users and chats it saw in updates, differences and

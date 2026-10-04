@@ -98,6 +98,9 @@ public class FakeUpdates internal constructor(
     /** a client further behind than this gets `updates.differenceTooLong` */
     @Volatile public var tooLongAfter: Int = 1000
 
+    /** the `timeout` in seconds every channel difference carries, null for none */
+    @Volatile public var channelDifferenceTimeout: Int? = null
+
     /** every `updates.getDifference` request as `pts`, in order */
     public val differenceRequests: MutableList<Int> = CopyOnWriteArrayList()
 
@@ -376,9 +379,10 @@ public class FakeUpdates internal constructor(
         if (request.pts > channel.pts) return FakeAnswer.Error(400, "PERSISTENT_TIMESTAMP_INVALID")
         val missing = channel.events.filter { it.pts > request.pts }
         val answer = when {
-            missing.isEmpty() -> ChannelDifferenceEmpty(final = true, pts = channel.pts)
+            missing.isEmpty() -> ChannelDifferenceEmpty(final = true, pts = channel.pts, timeout = channelDifferenceTimeout)
             channel.pts - request.pts > tooLongAfter -> ChannelDifferenceTooLong(
                 final = true,
+                timeout = channelDifferenceTimeout,
                 dialog = Dialog(
                     peer = PeerChannel(channel.id), topMessage = channel.pts, readInboxMaxId = 0, readOutboxMaxId = 0,
                     unreadCount = 0, unreadMentionsCount = 0, unreadReactionsCount = 0, unreadPollVotesCount = 0,
@@ -392,6 +396,7 @@ public class FakeUpdates internal constructor(
                 val slice = missing.take(minOf(request.limit, sliceSize))
                 ChannelDifference(
                     final = slice.size == missing.size,
+                    timeout = channelDifferenceTimeout,
                     pts = slice.last().pts,
                     newMessages = slice.mapNotNull { it.message },
                     otherUpdates = slice.filter { it.message == null }.map { it.update },

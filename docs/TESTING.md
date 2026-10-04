@@ -259,7 +259,10 @@ exits with status 1 if anything failed
   difference starting an unknown channel at its pts and passed on when it has none
   (`channelTooLong(push = false)`), channel pts with
   `updates.getChannelDifference` after a gap and `updateChannelTooLong`, slices and
-  `differenceTooLong` (`Resync`), polling an open channel and stopping after `closeChannel`, the idle timeout, a restart that catches up from a state file,
+  `differenceTooLong` (`Resync`), polling an open channel and stopping after `closeChannel`, every
+  second without a `timeout` and after the `timeout` the fake returns (`channelDifferenceTimeout`),
+  only the first 10 open channels with the eleventh starting when one closes, an open channel
+  without a pts polled only once `rememberChannel` gives one, the idle timeout, a restart that catches up from a state file,
   log out clearing the state, a session ended elsewhere seen by its own `getDifference` (the
   client logs out, the manager clears the state), state encoding, and a check that every update of `schema/api.tl`
   with `pts_count` or `qts` is put into the right box

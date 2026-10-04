@@ -155,7 +155,7 @@ public class UpdatesManager(
     private val gapTimeoutMillis: Long = 500,
     private val idleTimeoutMillis: Long = 15 * 60_000L,
     private val channelDifferenceLimit: Int = 100,
-    private val channelPollMillis: Long = 30_000,
+    private val channelPollMillis: Long = 1_000,
 ) {
     private sealed interface Input {
         class Push(val updates: TypeUpdates) : Input
@@ -207,7 +207,8 @@ public class UpdatesManager(
     private val channelsBehind = LinkedHashSet<Long>()
     private val channelRetryAt = HashMap<Long, Long>()
     private val channelBackoff = HashMap<Long, Long>()
-    private val polled = HashMap<Long, Long>() // open channel -> next poll time
+    private val opened = LinkedHashSet<Long>() // open channels in the order they were opened
+    private val polled = HashMap<Long, Long>() // polled channel -> next poll time, [Long.MAX_VALUE] while a poll runs
     private var needState = false
     private var needDifference = false
     private var retryAt = 0L
@@ -247,9 +248,13 @@ public class UpdatesManager(
     }
 
     /**
-     * polls channel [channelId] with `updates.getChannelDifference` while it is open, at the
-     * interval telegram suggests (`timeout`, [channelPollMillis] until it said one): big channels do
-     * not push every post. call [closeChannel] when the chat is left
+     * polls channel [channelId] with `updates.getChannelDifference` while it is open: again after
+     * the `timeout` telegram returns, or after `channelPollMillis` (1 s) without one; big channels do
+     * not push every post. only the first 10 open channels are polled, an eleventh waits
+     * until one of them is closed. a channel without a known pts and access hash waits until an
+     * update or [rememberChannel] brings them. call [closeChannel] when the chat is left
+     *
+     * see https://core.telegram.org/api/updates#subscribing-to-updates-of-channels-supergroups
      */
     public fun openChannel(channelId: Long) {
         inbox.trySend(Input.Poll(channelId, open = true))
@@ -289,6 +294,7 @@ public class UpdatesManager(
             if (dirty && now() - lastSave >= SAVE_INTERVAL) {
                 if (known && loggedIn) save() else dirty = false
             }
+            schedulePolls()
             val wait = nextWakeUp() - now()
             val input = if (wait <= 0) {
                 inbox.tryReceive().getOrNull()
@@ -322,8 +328,8 @@ public class UpdatesManager(
         }
         if (known) {
             polled.filterValues { it <= time }.keys.forEach { id ->
-                polled[id] = time + channelPollMillis
-                behind(id)
+                polled[id] = Long.MAX_VALUE
+                channelsBehind += id
             }
         }
         val due = deadlines.filterValues { it <= time }.keys
@@ -352,7 +358,12 @@ public class UpdatesManager(
                 if (loggedIn) needState = true else storage.clear()
                 stateFlow.value = null
             }
-            is Input.Poll -> if (input.open) polled[input.channelId] = now() else polled.remove(input.channelId)
+            is Input.Poll -> if (input.open) {
+                opened += input.channelId
+            } else {
+                opened.remove(input.channelId)
+                polled.remove(input.channelId)
+            }
             is Input.Seen -> see(input.users, input.chats)
             is Input.Remember -> {
                 input.accessHash?.let { accessHashes[input.channelId] = it }
@@ -603,7 +614,6 @@ public class UpdatesManager(
             val answer = client.invoke(
                 GetChannelDifference(channel = InputChannel(id, hash), filter = ChannelMessagesFilterEmpty, pts = channelPts, limit = channelDifferenceLimit),
             )
-            answerTimeout(id, answer)
             val final = when (answer) {
                 is ChannelDifferenceEmpty -> {
                     channelPts = answer.pts
@@ -627,18 +637,31 @@ public class UpdatesManager(
             channels[id] = ChannelUpdateState(channelPts, hash)
             dirty = true
             flush()
-            if (final) return
+            if (final) return pollAgain(id, answer)
         }
+        pollAgain(id, null)
     }
 
-    /** the poll interval telegram asks for in a channel difference */
-    private fun answerTimeout(id: Long, answer: cn.ellerotta.ktproto.api.types.updates.TypeChannelDifference) {
+    /** the next poll of an open channel: after the `timeout` of the final [answer], or [channelPollMillis] without one */
+    private fun pollAgain(id: Long, answer: cn.ellerotta.ktproto.api.types.updates.TypeChannelDifference?) {
+        if (id !in polled) return
         val seconds = when (answer) {
             is ChannelDifferenceEmpty -> answer.timeout
             is ChannelDifference -> answer.timeout
             is ChannelDifferenceTooLong -> answer.timeout
-        } ?: return
-        if (id in polled) polled[id] = now() + seconds * 1000L
+            null -> null
+        }
+        polled[id] = now() + (seconds?.let { it * 1000L } ?: channelPollMillis)
+    }
+
+    /**
+     * keeps the first [MAX_POLLED] open channels that can be fetched (pts and access hash known)
+     * scheduled, a newly pollable one right away; the others have no poll time, so they cost nothing
+     */
+    private fun schedulePolls() {
+        val active = opened.asSequence().take(MAX_POLLED).filter { id -> channels[id]?.let { it.accessHash ?: accessHashes[id] } != null }.toSet()
+        polled.keys.retainAll(active)
+        active.forEach { polled.putIfAbsent(it, now()) }
     }
 
     /** the common pts changed on telegram's side: it has to be fetched again (https://core.telegram.org/constructor/updatePtsChanged) */
@@ -662,10 +685,6 @@ public class UpdatesManager(
         }
         channelsBehind += id
         return true
-    }
-
-    private fun behind(channelId: Long) {
-        if (channelId in channels) channelsBehind += channelId
     }
 
     private fun process(updates: TypeUpdates) {
@@ -889,6 +908,8 @@ public class UpdatesManager(
         private const val MAX_BACKOFF = 60_000L
         private const val SAVE_INTERVAL = 1_000L
         private const val MAX_ROUNDS = 100
+        // channels short-polled at once, https://core.telegram.org/api/updates#subscribing-to-updates-of-channels-supergroups
+        private const val MAX_POLLED = 10
         private const val MAX_EARLY = 1_000
         private const val MAX_SEEN = 100_000
         private val PERSISTENT_TIMESTAMP_BROKEN = setOf("PERSISTENT_TIMESTAMP_INVALID", "PERSISTENT_TIMESTAMP_EMPTY")
