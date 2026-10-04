@@ -5,7 +5,6 @@ import cn.ellerotta.ktproto.api.functions.account.UnregisterDevice
 import cn.ellerotta.ktproto.crypto.AesIge
 import cn.ellerotta.ktproto.crypto.AuthKey
 import cn.ellerotta.ktproto.crypto.MtProtoKdf
-import cn.ellerotta.ktproto.crypto.RandomSource
 import cn.ellerotta.ktproto.crypto.SecureRandomSource
 import cn.ellerotta.ktproto.crypto.SecurityCheckException
 import cn.ellerotta.ktproto.crypto.constantTimeEquals
@@ -30,10 +29,9 @@ public suspend fun TelegramClient.registerPushDevice(
     token: String,
     tokenType: Int = PushTokenType.FCM,
     otherUserIds: List<Long> = emptyList(),
-    random: RandomSource = SecureRandomSource(),
 ): Boolean {
     val stored = pushSecret()
-    val secret = stored ?: random.bytes(PushNotification.SECRET_SIZE)
+    val secret = stored ?: SecureRandomSource().bytes(PushNotification.SECRET_SIZE)
     val result = invoke(RegisterDevice(tokenType = tokenType, token = token, appSandbox = false, secret = secret, otherUids = otherUserIds))
     if (stored == null) setPushSecret(secret)
     return result
