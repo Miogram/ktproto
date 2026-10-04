@@ -219,6 +219,10 @@ exits with status 1 if anything failed
   server does, expanded and decoded again with its size and colors; malformed input rejected
 - `WaveformTest`: 1..8 and 31, 0, 31 against hand-packed bytes (bit order and byte boundaries),
   100 random samples round trip in 63 bytes, clamping and empty input
+- `LinksTest`: every link form of https://core.telegram.org/api/links in `t.me`, `telegram.me`,
+  `telegram.dog`, `<username>.t.me` and `tg:` spelling against its expected `TelegramLink`, unknown
+  and malformed links (bad escapes, invalid utf-8, wrong hosts, reserved subdomains, bad ids, missing
+  required parameters, links the page says to ignore) as null, and 20000 random strings without an exception
 - `QrLoginTest` against `FakeCluster`, whose `acceptLoginToken` plays the scanning phone: a
   token accepted on the same dc, one for an account on another dc (home dc moves, the token is
   imported there), expired tokens replaced, and a cloud password checked after the scan on the

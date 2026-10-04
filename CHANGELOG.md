@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `parseTelegramLink` reads `tg:` uris and `t.me`, `telegram.me`, `telegram.dog` and `<username>.t.me` links into a sealed `TelegramLink`: usernames with draft text, profile and bot parameters, phone numbers, public, private and topic message links, invites, sticker and emoji sets, share, proxy and socks, login codes, boosts, folders, stories, invoices, mini apps, settings and every other `tg:` and `t.me` type on https://core.telegram.org/api/links; unknown and malformed links are null
+
 ## [0.2.0] - 2026-10-04
 
 ### Fixed

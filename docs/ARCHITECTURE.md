@@ -153,6 +153,20 @@ fcm data["p"] --> decryptPush --> TelegramClient.pushSecret (storage, no connect
 `TelegramClient` only carries the secret in the stored session and clears it with the login.
 the json reader is a small private one in the same file, the library has no json dependency
 
+## links
+
+```
+tg:path?query | [http(s)://](t.me|telegram.me|telegram.dog|www.*|<username>.t.me)/path?query
+   --> parseTelegramLink: fragment dropped, path segments and query values percent-decoded (strict utf-8)
+   --> TelegramLink (sealed): Username, Message(ChatRef), ChatInvite, StickerSet, Share, MtProxy, ... or null
+```
+
+`Links.kt` is a pure function over strings, outside `TelegramClient`: no network, no schema
+types, so an app that never reads links keeps none of it. `t.me/<username>?...` and
+`tg://resolve?domain=<username>&...` share one parameter reader, as the page defines them with
+the same parameters; a `<username>.t.me` host becomes `t.me/<username>/...`. resolving
+usernames, hashes and slugs is left to the app
+
 ## tree-shaking result
 
 `samples/r8-probe` calls only `help.getNearestDc`. r8 keeps 76 of 2592 generated top-level api

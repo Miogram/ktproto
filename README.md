@@ -25,6 +25,9 @@ for android (minSdk 31), built to be tree-shakeable
   address of the dc, md5 for small files, `saveBigFilePart` for big ones, retries per part
 - voice message waveforms (`encodeWaveform`, `decodeWaveform`) and stripped photo thumbnails
   (`expandStrippedThumbnail`)
+- deep links (`parseTelegramLink`): every `tg:` and `t.me` link type of
+  [the links page](https://core.telegram.org/api/links) into a typed `TelegramLink`, without
+  the network
 - `UpdatesManager`: gap-free updates with pts, qts and seq checks, `updates.getDifference` and
   `updates.getChannelDifference`, a saved update state that catches up after a restart
 - `PeerCache`: access hashes of every user and channel the account sees, saved across
