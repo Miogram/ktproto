@@ -9,21 +9,27 @@ import cn.ellerotta.ktproto.mtproto.functions.GetFutureSalts
 import cn.ellerotta.ktproto.mtproto.functions.Ping
 import cn.ellerotta.ktproto.session.AuthKeyExchange
 import cn.ellerotta.ktproto.session.AuthKeyUnknownException
+import cn.ellerotta.ktproto.session.Clock
 import cn.ellerotta.ktproto.session.DcAddress
 import cn.ellerotta.ktproto.session.MessageIdGenerator
 import cn.ellerotta.ktproto.session.MtProtoSession
 import cn.ellerotta.ktproto.session.ProtocolLogger
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.SessionConfig
+import cn.ellerotta.ktproto.session.SessionState
 import cn.ellerotta.ktproto.session.TelegramServers
 import cn.ellerotta.ktproto.session.TemporaryKeys
 import cn.ellerotta.ktproto.transport.MtProtoTransport
 import cn.ellerotta.ktproto.transport.TcpConnection
 import cn.ellerotta.ktproto.transport.TransportOptions
 import cn.ellerotta.ktproto.transport.TransportProtocol
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -90,11 +96,20 @@ class AuthKeyExchangeIT {
         session.close()
     }
 
-    private fun pfsSession(dc: DcAddress, permanent: AuthKey, ids: MessageIdGenerator, log: MutableList<String>, nonceDelta: Long = 0L) = MtProtoSession(
+    private fun pfsSession(
+        dc: DcAddress,
+        permanent: AuthKey,
+        ids: MessageIdGenerator,
+        log: MutableList<String>,
+        nonceDelta: Long = 0L,
+        clock: Clock = Clock.System,
+        config: SessionConfig = SessionConfig(fetchFutureSalts = false),
+    ) = MtProtoSession(
         permanent, 0L, ids, random,
         connect = { MtProtoTransport.connect(dc.host, dc.port, TransportOptions(), TcpConnection.factory(), random) },
-        config = SessionConfig(fetchFutureSalts = false),
+        config = config,
         logger = ProtocolLogger { line -> log += line; printLogger.log(line) },
+        clock = clock,
         temporaryKeys = TemporaryKeys(
             TelegramServers.testKeys(),
             handshakeDcId = { dc.handshakeDcId },
@@ -125,6 +140,34 @@ class AuthKeyExchangeIT {
             assertNotEquals("AUTH_KEY_PERM_EMPTY", error.errorMessage)
         }
         assertTrue(log.any { it.startsWith("temporary key ") && it.endsWith(" bound") })
+        session.close()
+    }
+
+    @Test
+    fun temporaryKeyIsRenewedAheadOnAnotherConnection() = runBlocking {
+        val dc = TelegramServers.testDcs().first { it.id == 2 }
+        val ids = MessageIdGenerator()
+        val permanent = permanentKey(dc, ids)
+        val log = CopyOnWriteArrayList<String>()
+        // the session's clock jumps to half an hour before the end of the key; msg_ids keep the real time
+        val now = AtomicLong(System.currentTimeMillis())
+        val config = SessionConfig(fetchFutureSalts = false, pingIntervalMillis = 7 * 86_400_000L)
+        val session = pfsSession(dc, permanent, ids, log, clock = { now.get() }, config = config)
+        val self = GetUsers(listOf(InputUserSelf))
+        val states = CopyOnWriteArrayList<SessionState>()
+        withTimeout(90_000) {
+            assertNotEquals("AUTH_KEY_PERM_EMPTY", assertFailsWith<RpcException> { session.invoke(self) }.errorMessage)
+            val watcher = launch(start = CoroutineStart.UNDISPATCHED) { session.state.collect { states += it } }
+            now.addAndGet((23 * 3600 + 30 * 60) * 1000L)
+            while (log.count { it.startsWith("temporary key ") && it.endsWith(" bound") } < 2) delay(100)
+            // the new key is bound: the call reaches the account again
+            val error = assertFailsWith<RpcException> { session.invoke(self) }
+            println("users.getUsers on the renewed temporary key: ${error.code} ${error.errorMessage}")
+            assertNotEquals("AUTH_KEY_PERM_EMPTY", error.errorMessage)
+            watcher.cancel()
+        }
+        assertTrue(log.any { it.contains("making the next one on another connection") })
+        assertTrue(states.all { it == SessionState.Connected }, "the session kept its connection: $states")
         session.close()
     }
 

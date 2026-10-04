@@ -49,6 +49,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicInteger
 
 /** tunables of an [MtProtoSession] */
 public data class SessionConfig(
@@ -177,6 +178,18 @@ public class MtProtoSession(
     // without pfs: a -404 came and no message decrypted since, so a second one means the key is lost
     private var notFoundAgainIsFatal = false
     private val forceRenewMillis = minOf(FORCE_RENEW_MILLIS, config.temporaryKeySeconds * 100L)
+    private val renewAheadMillis = minOf(RENEW_AHEAD_MILLIS, config.temporaryKeySeconds * 250L)
+    private val renewJitterMillis = minOf(RENEW_JITTER_MILLIS, config.temporaryKeySeconds * 1000L / 24)
+    private val renewRetryMillis = minOf(RENEW_RETRY_MILLIS, config.temporaryKeySeconds * 1000L / 24)
+
+    // renewal ahead of expiry: the next temporary key is made on its own connection from renewAtMillis on;
+    // once it is ready the session stops sending new messages, waits for the answers in flight on the
+    // old key and then continues on the new connection with the new key
+    private var renewAtMillis = Long.MAX_VALUE
+    private var nextKeyJob: Job? = null
+    private var nextKeyGeneration = 0
+    private var nextKey: NextKey? = null
+    private var nextKeyReadyAt = 0L
 
     /** the salt currently used for outgoing messages */
     public val currentSalt: Long get() = serverSalt
@@ -201,7 +214,10 @@ public class MtProtoSession(
         var retried = false
     }
 
-    private class TemporaryKey(val result: AuthKeyResult, val expiresAt: Int)
+    // createdAtMillis: the session clock when the exchange started, which the server's expiry counts from
+    private class TemporaryKey(val result: AuthKeyResult, val expiresAt: Int, val createdAtMillis: Long)
+
+    private class NextKey(val transport: MtProtoTransport, val connection: Int, val key: TemporaryKey)
 
     private sealed interface Event {
         class Send(val pending: Pending) : Event
@@ -210,6 +226,8 @@ public class MtProtoSession(
         class Connected(val transport: MtProtoTransport, val connection: Int, val temporaryKey: TemporaryKey?) : Event
         class Disconnected(val connection: Int, val cause: Throwable) : Event
         class NotFound(val cause: TransportErrorException) : Event
+        class NextKeyReady(val next: NextKey, val generation: Int) : Event
+        class NextKeyFailed(val generation: Int) : Event
         data object Tick : Event
         data object Close : Event
     }
@@ -274,43 +292,55 @@ public class MtProtoSession(
 
     private suspend fun runConnectionLoop() {
         var backoff = config.reconnectDelayMillis
+        var handed: NextKey? = null
         while (scope.isActive) {
-            stateFlow.value = SessionState.Connecting
-            val id = ++connectionIdCounter
-            val t = try {
-                connect()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                log("connect failed: ${e.message}")
-                stateFlow.value = SessionState.Disconnected
-                backoff = pause(backoff)
-                continue
-            }
-            if (wake.tryReceive().isSuccess) {
-                // reconnectNow during connect: this connection may use the network that went away
-                t.close()
-                backoff = config.reconnectDelayMillis
-                continue
-            }
-            loopTransport = t
-            val temporary = if (temporaryKeys != null && (temporaryKeyNeeded || clock.nowMillis() >= temporaryExpiresAtMillis - forceRenewMillis)) {
-                try {
-                    createTemporaryKey(t, temporaryKeys).also { temporaryKeyNeeded = false }
+            val id: Int
+            val t: MtProtoTransport
+            val next = handed
+            handed = null
+            if (next != null) {
+                // the actor moved to the connection of the next temporary key: receive on it
+                id = next.connection
+                t = next.transport
+                loopTransport = t
+            } else {
+                stateFlow.value = SessionState.Connecting
+                id = connectionIds.incrementAndGet()
+                t = try {
+                    connect()
                 } catch (e: CancellationException) {
-                    t.close()
                     throw e
                 } catch (e: Exception) {
-                    log("temporary key exchange failed: ${e.message}")
-                    t.close()
+                    log("connect failed: ${e.message}")
                     stateFlow.value = SessionState.Disconnected
                     backoff = pause(backoff)
                     continue
                 }
-            } else {
-                null
+                if (wake.tryReceive().isSuccess) {
+                    // reconnectNow during connect: this connection may use the network that went away
+                    t.close()
+                    backoff = config.reconnectDelayMillis
+                    continue
+                }
+                loopTransport = t
+                val temporary = if (temporaryKeys != null && (temporaryKeyNeeded || clock.nowMillis() >= temporaryExpiresAtMillis - forceRenewMillis)) {
+                    try {
+                        createTemporaryKey(t, temporaryKeys).also { temporaryKeyNeeded = false }
+                    } catch (e: CancellationException) {
+                        t.close()
+                        throw e
+                    } catch (e: Exception) {
+                        log("temporary key exchange failed: ${e.message}")
+                        t.close()
+                        stateFlow.value = SessionState.Disconnected
+                        backoff = pause(backoff)
+                        continue
+                    }
+                } else {
+                    null
+                }
+                events.send(Event.Connected(t, id, temporary))
             }
-            events.send(Event.Connected(t, id, temporary))
             try {
                 while (true) {
                     when (val packet = t.receive()) {
@@ -339,7 +369,9 @@ public class MtProtoSession(
                 events.send(Event.Disconnected(id, e))
             }
             loopTransport = null
-            backoff = pause(backoff)
+            // the actor closes the old connection only after handing over the next one
+            handed = handoff.tryReceive().getOrNull()
+            if (handed == null) backoff = pause(backoff)
         }
     }
 
@@ -353,17 +385,20 @@ public class MtProtoSession(
     private suspend fun createTemporaryKey(t: MtProtoTransport, keys: TemporaryKeys): TemporaryKey {
         val expiresIn = config.temporaryKeySeconds
         val startedAt = messageIds.localMillis()
+        val createdAt = clock.nowMillis()
         val result = AuthKeyExchange(
             t, keys.serverKeys, keys.handshakeDcId(), random, messageIds, expiresIn = expiresIn,
             listener = { log("temporary key: $it") },
         ).run()
         // expires_at counts from the request, in server time
         val expiresAt = (startedAt + messageIds.timeOffsetMillis) / 1000 + expiresIn
-        return TemporaryKey(result, expiresAt.toInt())
+        return TemporaryKey(result, expiresAt.toInt(), createdAt)
     }
 
-    @Volatile
-    private var connectionIdCounter = 0
+    private val connectionIds = AtomicInteger()
+
+    // the connection of the next temporary key, from the actor to the connection loop
+    private val handoff = Channel<NextKey>(Channel.CONFLATED)
 
     private val wake = Channel<Unit>(Channel.CONFLATED)
 
@@ -381,12 +416,19 @@ public class MtProtoSession(
             }
             if (closed) break
             flush(forceAcks = false)
+            if (nextKey != null && sent.isEmpty() && resendSameId.isEmpty()) {
+                // every answer of the old key arrived: acknowledge the last ones there, then move on
+                if (pendingAcks.isNotEmpty()) flush(forceAcks = true)
+                nextKey?.let { switchTo(it) }
+                flush(forceAcks = false)
+            }
         }
     }
 
     private suspend fun handle(event: Event) {
         if (closed) {
             if (event is Event.Send) event.pending.deferred.completeExceptionally(SessionClosedException())
+            if (event is Event.NextKeyReady) event.next.transport.close()
             return
         }
         when (event) {
@@ -402,15 +444,25 @@ public class MtProtoSession(
                 log("disconnected: ${event.cause.message}")
                 transport = null
                 stateFlow.value = SessionState.Disconnected
+                // unanswered calls go again on the old key over a new connection, with their ids
+                dropNextKey()
             }
             is Event.Incoming -> if (event.connection == connectionId) onPayload(event.payload)
             is Event.NotFound -> onNotFound(event.cause)
+            is Event.NextKeyReady -> onNextKey(event)
+            is Event.NextKeyFailed -> if (event.generation == nextKeyGeneration && nextKeyJob != null) {
+                nextKeyJob = null
+                renewAtMillis = clock.nowMillis() + renewRetryMillis
+            }
             Event.Tick -> onTick()
             Event.Close -> shutdown(SessionClosedException())
         }
     }
 
     private fun onConnected(event: Event.Connected) {
+        dropNextKey()
+        // a handed over connection that the loop no longer needs
+        handoff.tryReceive()
         transport?.close()
         transport = event.transport
         connectionId = event.connection
@@ -455,7 +507,10 @@ public class MtProtoSession(
     /** a new temporary key starts a new server session whose first message is the binding */
     private fun installTemporaryKey(temporary: TemporaryKey) {
         key = temporary.result.authKey
-        temporaryExpiresAtMillis = clock.nowMillis() + config.temporaryKeySeconds * 1000L
+        // a key made ahead was made a while ago
+        temporaryExpiresAtMillis = temporary.createdAtMillis + config.temporaryKeySeconds * 1000L
+        // the next key is made well before the end, at a random point so sessions do not renew together
+        renewAtMillis = temporaryExpiresAtMillis - renewAheadMillis - Math.floorMod(random.nextLong(), renewJitterMillis + 1)
         bindExpiresAt = temporary.expiresAt
         serverSalt = temporary.result.serverSalt
         futureSalts = emptyList()
@@ -523,8 +578,69 @@ public class MtProtoSession(
 
     private fun renewTemporaryKey() {
         if (temporaryKeyNeeded) return
+        dropNextKey()
         temporaryKeyNeeded = true
         transport?.close() // the connection loop reconnects with a new key exchange
+    }
+
+    /**
+     * makes the next temporary key on a connection of its own while the session goes on, as
+     * https://core.telegram.org/api/pfs allows ("a new key can also be generated in advance")
+     */
+    private fun prepareNextKey(keys: TemporaryKeys, left: Long) {
+        log("temporary key expires in ${left / 1000} s, making the next one on another connection")
+        val generation = ++nextKeyGeneration
+        nextKeyJob = scope.launch {
+            var opened: MtProtoTransport? = null
+            try {
+                val t = connect().also { opened = it }
+                val next = NextKey(t, connectionIds.incrementAndGet(), createTemporaryKey(t, keys))
+                if (!events.trySend(Event.NextKeyReady(next, generation)).isSuccess) t.close()
+            } catch (e: CancellationException) {
+                opened?.close()
+                throw e
+            } catch (e: Exception) {
+                opened?.close()
+                log("next temporary key failed: ${e.message}")
+                events.trySend(Event.NextKeyFailed(generation))
+            }
+        }
+    }
+
+    /** the next key is used once the answers of the old one are in; new messages wait for it */
+    private fun onNextKey(event: Event.NextKeyReady) {
+        val current = event.generation == nextKeyGeneration && nextKeyJob != null
+        if (current) nextKeyJob = null
+        if (!current || transport == null || !bound || temporaryKeyNeeded) {
+            // out of date: a reconnect or a new key came first; a later tick starts over if needed
+            event.next.transport.close()
+            return
+        }
+        nextKey = event.next
+        nextKeyReadyAt = clock.nowMillis()
+        log("next temporary key ${event.next.key.result.authKey.id.toULong().toString(16)} ready, waiting for ${sent.size} answers")
+    }
+
+    /** continues on the connection of [next] with its key: a new session whose first message binds it */
+    private fun switchTo(next: NextKey) {
+        nextKey = null
+        val old = transport
+        // before the old connection closes, so the connection loop finds it when its receive ends
+        handoff.trySend(next)
+        transport = next.transport
+        connectionId = next.connection
+        lastReceivedAt = clock.nowMillis()
+        lastPingAt = clock.nowMillis()
+        temporaryKeyNeeded = false
+        installTemporaryKey(next.key)
+        old?.close()
+    }
+
+    private fun dropNextKey() {
+        nextKeyJob?.cancel()
+        nextKeyJob = null
+        nextKey?.transport?.close()
+        nextKey = null
     }
 
     private fun fatal(cause: MtProtoException) {
@@ -535,6 +651,7 @@ public class MtProtoSession(
 
     private fun shutdown(cause: MtProtoException) {
         closed = true
+        dropNextKey()
         stateFlow.value = SessionState.Closed
         val all = sent.values + outbox + resendSameId
         all.forEach { it.deferred.completeExceptionally(cause) }
@@ -556,12 +673,24 @@ public class MtProtoSession(
         }
         if (temporaryKeys != null && bound && !temporaryKeyNeeded) {
             val left = temporaryExpiresAtMillis - now
-            val idle = sent.values.none { it.function != null } && outbox.none { it.function != null }
-            if (left <= forceRenewMillis || (idle && left <= config.temporaryKeySeconds * 250L)) {
-                log("temporary key expires in ${left / 1000} s, creating a new one")
-                renewTemporaryKey()
+            if (left <= forceRenewMillis) {
+                val next = nextKey
+                if (next != null) {
+                    log("temporary key expires in ${left / 1000} s, moving to the next one before all answers arrived")
+                    switchTo(next)
+                } else {
+                    log("temporary key expires in ${left / 1000} s, creating a new one")
+                    renewTemporaryKey()
+                }
                 return
             }
+            if (nextKey != null && now - nextKeyReadyAt > MAX_HOLD_MILLIS) {
+                // an answer that does not come must not hold every new call: try again later
+                log("answers on the old temporary key still missing after ${MAX_HOLD_MILLIS / 1000} s, keeping it for now")
+                dropNextKey()
+                renewAtMillis = now + renewRetryMillis
+            }
+            if (now >= renewAtMillis && nextKeyJob == null && nextKey == null) prepareNextKey(temporaryKeys, left)
         }
         fetchSaltsIfLow(force = false)
         if (now - lastPingAt >= config.pingIntervalMillis) {
@@ -602,8 +731,10 @@ public class MtProtoSession(
         val t = transport ?: return
         val now = clock.nowMillis()
         if (!bound) return flushBind(t, now)
-        while (outbox.isNotEmpty() || resendSameId.isNotEmpty() || pendingAcks.isNotEmpty()) {
-            val hasPayload = outbox.isNotEmpty() || resendSameId.isNotEmpty()
+        // while the next temporary key waits for the answers of this one, new messages wait too
+        val hold = nextKey != null
+        while ((!hold && outbox.isNotEmpty()) || resendSameId.isNotEmpty() || pendingAcks.isNotEmpty()) {
+            val hasPayload = (!hold && outbox.isNotEmpty()) || resendSameId.isNotEmpty()
             val acksDue = forceAcks || pendingAcks.size >= ACK_THRESHOLD ||
                 (pendingAcks.isNotEmpty() && now - firstAckPendingAt >= config.ackDelayMillis)
             if (!hasPayload && !acksDue) return
@@ -627,7 +758,7 @@ public class MtProtoSession(
                 p.sentAt = now
                 sent[p.messageId] = p
             }
-            while (outbox.isNotEmpty() && fits(outbox.first().body)) {
+            while (!hold && outbox.isNotEmpty() && fits(outbox.first().body)) {
                 val p = outbox.removeFirst()
                 p.messageId = messageIds.next()
                 p.seqNo = seqNo.next(p.contentRelated)
@@ -1031,6 +1162,10 @@ public class MtProtoSession(
         const val SALTS_REFETCH_MILLIS = 60_000L
         const val MAX_LOG = 300
         const val FORCE_RENEW_MILLIS = 60_000L
+        const val RENEW_AHEAD_MILLIS = 3_600_000L
+        const val RENEW_JITTER_MILLIS = 600_000L
+        const val RENEW_RETRY_MILLIS = 60_000L
+        const val MAX_HOLD_MILLIS = 30_000L
         const val NEW_KEY_MILLIS = 60_000L
         const val REBIND_DELAY_MILLIS = 1_000L
     }

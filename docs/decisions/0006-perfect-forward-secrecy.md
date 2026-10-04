@@ -22,8 +22,10 @@ one more key exchange and one binding rpc per connection and per key renewal
 - temporary keys live in memory only and are never stored. a restart costs one key exchange
   and one binding per session, in exchange the stored session file holds nothing that decrypts
   past traffic of a session that has ended
-- `SessionConfig.temporaryKeySeconds` is 24 hours. an idle session renews its key in the last
-  quarter of that time, any session in the last minute (or the last tenth of a short lifetime)
+- `SessionConfig.temporaryKeySeconds` is 24 hours. the next key is made about an hour before the
+  end (with a random offset) on a second connection and taken over once the answers of the old
+  key are in (journal 0068); without one, a session renews in the last minute (or the last tenth
+  of a short lifetime) by reconnecting
 - a temporary key the server lost (transport error -404, `AUTH_KEY_PERM_EMPTY`) or a failed
   binding (`TEMP_AUTH_KEY_EMPTY`, `TEMP_AUTH_KEY_ALREADY_BOUND`, `EXPIRES_AT_INVALID`) leads to a
   new temporary key; the permanent key and the login stay

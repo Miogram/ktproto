@@ -214,9 +214,8 @@ commit) before starting the next
 10. **kotlin multiplatform** (only if asked): the protocol modules are jvm only because crypto
     uses `javax.crypto` and transport uses `java.net`. it would need expect/actual for aes, sha,
     random and sockets. do not start this without a decision record
-11. **pfs follow-ups**: renew the temporary key on a second connection before the old one
-    expires (no reconnect), and store the creation time of permanent keys so the 60 s rule of
-    /api/pfs also holds right after a restart
+11. **pfs follow-ups**: renewal on a second connection: done (journal 0068). left: store the
+    creation time of permanent keys so the 60 s rule of /api/pfs also holds right after a restart
 
 ## definition of done
 

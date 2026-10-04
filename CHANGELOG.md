@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- renewing a temporary key closed the connection (in the last minute even with calls in flight, which were sent again in a new session and could run twice); the next key is now made ahead, from about an hour before the end with a random offset, on a second connection, and the session moves to it once the old key's answers are in, without a reconnect
 - every session the client dropped (key reset, logout, closed session) left its event collector running until the client closed
 - `tcpo_only` dc options were used without their secret with obfuscated transports and, listed first, hid the regular address; they are dropped now, and every other address of a dc is kept as a fallback instead of the first one per kind
 - dc addresses were fetched only by `connect()`: an expired `help.getConfig` is now fetched again before the next new session, sessions redial with the current addresses, and `MTPROTO_CLUSTER_INVALID` from a file call fetches the config, recreates the dc's file sessions and repeats the part instead of failing the transfer

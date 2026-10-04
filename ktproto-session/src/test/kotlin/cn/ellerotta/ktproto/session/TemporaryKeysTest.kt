@@ -19,6 +19,7 @@ import cn.ellerotta.ktproto.transport.TransportOptions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -61,6 +62,7 @@ class TemporaryKeysTest {
         clock: Clock = Clock.System,
         createdAt: Long = 0L,
         log: MutableList<String>? = null,
+        config: SessionConfig = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100),
     ): MtProtoSession {
         val keys = TemporaryKeys(
             listOf(server.publicKey),
@@ -72,7 +74,7 @@ class TemporaryKeysTest {
         val logger = log?.let { list -> ProtocolLogger { list += it } }
         return MtProtoSession(
             permanent, 0L, MessageIdGenerator(), random, connect,
-            SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100), logger, clock,
+            config, logger, clock,
             temporaryKeys = keys, connectionInit = init,
         ).also { it.start() }
     }
@@ -138,11 +140,11 @@ class TemporaryKeysTest {
     fun temporaryKeyIsRenewedBeforeItExpires() = test { setup ->
         val server = setup.server
         val clock = TestClock()
-        val session = setup.open(clock)
+        val session = setup.open(clock, config = JUMPING_CLOCK)
         session.self()
         val first = server.boundKeys().keys.single()
-        // 19 of 24 hours later the idle session replaces its key
-        clock.now.addAndGet(19 * 3600 * 1000L)
+        // 23.5 of 24 hours later the idle session has replaced its key
+        clock.now.addAndGet(RENEW_AHEAD_MILLIS)
         withTimeout(10_000) { while (server.count("bound temporary key") < 2) delay(20) }
         assertEquals(setup.permanent.id, session.self())
         val keys = server.boundKeys()
@@ -157,6 +159,33 @@ class TemporaryKeysTest {
         clock.now.addAndGet(24 * 3600 * 1000L)
         assertEquals(setup.permanent.id, call.await())
         assertEquals(3, server.count("bound temporary key"))
+        session.close()
+    }
+
+    @Test
+    fun temporaryKeyIsRenewedAheadUnderLoadWithoutLosingCalls() = test { setup ->
+        val server = setup.server
+        val clock = TestClock()
+        val session = setup.open(clock, config = JUMPING_CLOCK)
+        session.self()
+        val states = CopyOnWriteArrayList<SessionState>()
+        val watcher = async(start = CoroutineStart.UNDISPATCHED) { session.state.collect { states += it } }
+        // a steady stream of calls, each one answered 200 ms after the server ran it
+        server.behaviour.answerDelayMillis = 200
+        val calls = List(40) { i -> async { delay(i * 50L); session.self() } }
+        delay(300)
+        // half an hour before the end: the next key is made on another connection while calls run
+        clock.now.addAndGet(RENEW_AHEAD_MILLIS)
+        assertEquals(List(40) { setup.permanent.id }, calls.awaitAll(), "no call lost")
+        withTimeout(10_000) { while (server.count("bound temporary key") < 2) delay(20) }
+        assertEquals(41, setup.callers.size, "no call ran twice")
+        assertEquals(2, server.boundKeys().size)
+        assertEquals(setOf(setup.permanent.id), server.boundKeys().values.toSet())
+        assertTrue(server.events.none { it.startsWith("bind rejected") || it.startsWith("unbound temporary key") })
+        assertTrue(states.none { it != SessionState.Connected }, "the session never lost its connection: $states")
+        assertEquals(setup.permanent.id, session.self())
+        assertEquals(2, server.count("initConnection"), "initConnection once per key")
+        watcher.cancel()
         session.close()
     }
 
@@ -198,6 +227,13 @@ class TemporaryKeysTest {
         assertTrue(events.none { it is SessionEvent.SaltsChanged })
         collector.cancel()
         session.close()
+    }
+
+    private companion object {
+        const val RENEW_AHEAD_MILLIS = (23 * 3600 + 30 * 60) * 1000L
+
+        // the jumps of the test clock must not look like a connection without data for hours
+        val JUMPING_CLOCK = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100, pingIntervalMillis = 7 * 86_400_000L)
     }
 
     private fun CoroutineScope.launchCollector(session: MtProtoSession, into: MutableList<SessionEvent>) =

@@ -146,8 +146,9 @@ exits with status 1 if anything failed
 - `TemporaryKeysTest`: pfs against the fake server: calls run on a bound temporary key and
   count as the permanent key, the binding goes first and initConnection follows once; a
   temporary key the server forgot is replaced and initConnection sent again without touching the
-  permanent key; renewal with a test clock, idle at 19 of 24 hours and forced at expiry with a
-  call in flight; `ENCRYPTED_MESSAGE_INVALID` for a new permanent key bound again, for an old one
+  permanent key; renewal with a test clock: idle at 23.5 of 24 hours, 40 calls running while the
+  next key is made on a second connection (all answered, none run twice, two bindings, the
+  session never leaves `Connected`), and forced at expiry with a call in flight; `ENCRYPTED_MESSAGE_INVALID` for a new permanent key bound again, for an old one
   fatal (`AuthKeyUnknownException`); no `SaltsChanged` for temporary keys
 
 ### ktproto-testing (fake server)
@@ -274,7 +275,8 @@ exits with status 1 if anything failed
 
 not part of `check`. credentials: `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` or `telegram.apiId` /
 `telegram.apiHash` in `local.properties` (never committed). tests that need them are skipped
-otherwise. see `integration-tests/README.md` for the list
+otherwise. see `integration-tests/README.md` for the list; `AuthKeyExchangeIT` needs none (key
+exchanges, bindings and the renewal of a temporary key on a second connection)
 
 ### ktproto-android
 
