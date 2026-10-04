@@ -20,6 +20,10 @@ import cn.ellerotta.ktproto.transport.TransportOptions
  *   see https://core.telegram.org/api/pfs
  * @property fileSessionIdleMillis download and upload sessions without a call for this long are
  *   closed and opened again on the next file call (0 or less: never); main sessions stay open
+ * @property appVersion the version of the app, sent in `initConnection` (`app_version`) and
+ *   shown in telegram's active sessions; `unknown` unless the app passes its own
+ *   (`androidClientConfig` passes the package's `versionName`). the library's version is
+ *   `KtprotoVersion.NAME`
  */
 public data class ClientConfig(
     val apiId: Int,
@@ -32,7 +36,7 @@ public data class ClientConfig(
     val storage: SessionStorage = InMemorySessionStorage(),
     val deviceModel: String = "ktproto",
     val systemVersion: String = System.getProperty("os.name") ?: "unknown",
-    val appVersion: String = "0.1.0",
+    val appVersion: String = "unknown",
     val systemLangCode: String = "en",
     val langPack: String = "",
     val langCode: String = "en",

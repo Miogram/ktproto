@@ -1,3 +1,5 @@
+import cn.ellerotta.ktproto.KtprotoVersion
+import cn.ellerotta.ktproto.api.LAYER
 import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
 import cn.ellerotta.ktproto.api.types.CodeSettings
@@ -24,7 +26,7 @@ fun main() = runBlocking {
         val phone = "9996621234"
         val sent = client.invoke(SendCode(phone, 1, "hash", CodeSettings())) as SentCode
         client.invoke(SignIn(phoneNumber = phone, phoneCodeHash = sent.phoneCodeHash, phoneCode = "22222"))
-        println("consumer ok: dc ${config.thisDc}, user ${client.userId}")
+        println("consumer ok: ktproto ${KtprotoVersion.NAME}, layer $LAYER, dc ${config.thisDc}, user ${client.userId}")
         client.close()
     }
 }

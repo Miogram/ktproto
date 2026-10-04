@@ -61,8 +61,10 @@ runs the JUnit Platform tests of every module. results are written to
   golden test that decodes and re-encodes the `resPQ` sample from
   https://core.telegram.org/mtproto/samples-auth_key
 - `GzipTest`: gzip round trip, `gzip_packed` unwrapping, size limit, trailing byte detection
+- `KtprotoVersionTest`: `KtprotoVersion.VERSION` is `version` of `gradle.properties` (read
+  from the file), `NAME` is `VERSION`, commit and `-dirty` as the fields say
 
-### build-logic (TL parser and generator)
+### build-logic (TL parser and generator, version source)
 
 `./gradlew -p build-logic test`
 
@@ -70,6 +72,8 @@ runs the JUnit Platform tests of every module. results are written to
   bare types, built-in skipping, sections and the layer header
 - `KotlinGeneratorTest`: generated layout, namespaces, generic functions, transitive skipping of
   `Object`, keyword escaping, clash detection, sample coverage
+- `VersionSourceTest`: names with and without a commit and the dirty mark, the generated
+  `KtprotoVersion` source with and without git
 
 ### test summary
 

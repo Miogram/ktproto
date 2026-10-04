@@ -85,7 +85,7 @@ cd ../ktproto-poc && ./gradlew :app:testSandboxDebugUnitTest :app:assembleSandbo
 
 | path | what |
 |---|---|
-| `ktproto-core` | `TlWriter`, `TlReader`, `TlObject`, `TlFunction`, gzip |
+| `ktproto-core` | `TlWriter`, `TlReader`, `TlObject`, `TlFunction`, gzip, generated `KtprotoVersion` |
 | `ktproto-crypto` | aes-ige, aes-ctr, rsa_pad, pq factorization, dh checks, kdf, `PasswordSrp` |
 | `ktproto-transport` | abridged, intermediate, padded intermediate, tcp, obfuscation |
 | `ktproto-mtproto` | generated service schema (`schema/mtproto.tl`) |
@@ -96,7 +96,7 @@ cd ../ktproto-poc && ./gradlew :app:testSandboxDebugUnitTest :app:assembleSandbo
 | `ktproto-testing` | `FakeCluster` (fake dcs on loopback), `FakeTelegramServer` (`rpc.on`, `push`, `dropConnections`), `FakeUpdates` (update boxes, dialogs, history, min group members), `FakePush` (registered devices, encrypted fcm data), fixtures |
 | `integration-tests` | `AuthKeyExchangeIT`, `ClientIT` against the real test dcs |
 | `samples/r8-probe` | app calling one method, proves tree shaking |
-| `build-logic` | convention plugins and the tl parser and generator (`cn/ellerotta/ktproto/build/tl`) |
+| `build-logic` | convention plugins (`ktproto.version` generates `KtprotoVersion` from `gradle.properties` and git) and the tl parser and generator (`cn/ellerotta/ktproto/build/tl`) |
 | `schema/` | the tl schemas, updated by `scripts/update-schema.py` |
 | `docs/` | `PLAN.md`, `PROGRESS.md`, `ARCHITECTURE.md`, `PROTOCOL.md`, `TESTING.md`, `NOTES.md`, `decisions/`, `journal/` |
 
@@ -126,6 +126,18 @@ bytes on `rawUpdates` and are decoded by the `updates()` extension. see `docs/AR
 2. teach `ktproto-testing` the server side, behaving like the real server (errors included)
 3. tests against `FakeCluster` in `ktproto-client/src/test`
 4. if it can be checked on the real test dcs without a login, an integration test too
+
+**release a version**
+
+1. set `version` in `gradle.properties`, the only place it lives (`KtprotoVersion`, the maven
+   artifacts and `samples/maven-consumer` read it); semver, a session format change is at
+   least a minor bump while below 1.0
+2. `CHANGELOG.md`: rename `## [Unreleased]` to `## [x.y.z] - yyyy-mm-dd` and put a fresh empty
+   `## [Unreleased]` above it; update the install coordinates in README and the app's
+   `ktproto` version in `../ktproto-poc/gradle/libs.versions.toml`
+3. `scripts/check-all.sh --no-integration`, then `./gradlew publishToMavenLocal` and
+   `scripts/check-published.sh` (the consumer prints `KtprotoVersion.NAME` and the layer)
+4. commit from a clean tree, so a build of that commit reports `x.y.z-<commit>` without `-dirty`
 
 **add a security check**: cite the guideline in the kdoc link, add a test that feeds the bad
 input through the fake server and expects a discard or a typed exception, write the decision into

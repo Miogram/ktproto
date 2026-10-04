@@ -1,15 +1,27 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
+
 plugins {
     kotlin("jvm") version "2.4.20"
     application
 }
 
+val ktproto = Properties().apply { file("../../gradle.properties").inputStream().use { load(it) } }.getProperty("version")
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
 kotlin {
-    jvmToolchain(17)
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+    }
 }
 
 dependencies {
-    implementation("cn.ellerotta.ktproto:ktproto-client:0.1.0")
-    implementation("cn.ellerotta.ktproto:ktproto-testing:0.1.0")
+    implementation("cn.ellerotta.ktproto:ktproto-client:$ktproto")
+    implementation("cn.ellerotta.ktproto:ktproto-testing:$ktproto")
 }
 
 application {

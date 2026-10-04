@@ -27,6 +27,9 @@ the protocol modules are plain Kotlin/JVM; only `ktproto-android` is an Android 
 - `build-logic/` is an included build that provides convention plugins. every library module
   applies `ktproto.kotlin-library`, which enables explicit API mode, Java 17 bytecode, JUnit
   Platform tests and Kover coverage
+- `ktproto.version` (applied by `ktproto-core`) generates `KtprotoVersion` from `version` in
+  `gradle.properties` and the git state (`GitCommit`, `GitDirty` value sources, configuration
+  cache compatible) into `build/generated/version/kotlin`
 - versions live in `gradle/libs.versions.toml`
 
 ## code generation and tree shaking

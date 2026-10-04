@@ -112,6 +112,16 @@ see [decisions/](decisions/) for ADRs
   publishes the release variant of the aar with sources. coordinates come from
   `gradle.properties` (`group`, `version`)
 - the generated tl sources are part of the `ktproto-api` and `ktproto-mtproto` sources jars
+- the library version is `version` in `gradle.properties` and nowhere else. `KtprotoVersion` is
+  generated into `ktproto-core` by the `ktproto.version` convention plugin: `NAME` adds the
+  short commit and `-dirty` (tracked files changed; untracked files do not count) to
+  `VERSION`, `COMMIT` is null and `NAME` the plain version when git is missing or the sources
+  are not a repository (a build from the sources jar). git runs in `ValueSource`s wired to the
+  task's inputs, so the configuration cache is reused and the state is read again on every
+  build. the published maven version stays the plain `version`; the layer stays where it is
+  generated, `cn.ellerotta.ktproto.api.LAYER` (core cannot depend on api)
+- `ClientConfig.appVersion` is the app's version in `initConnection`, not the library's: the
+  default is `unknown`, `androidClientConfig` passes the package's `versionName`
 - the project is closed source: no license, no maven central (so no signing or javadoc jars);
   the artifacts go to maven local or a private repository only
 
