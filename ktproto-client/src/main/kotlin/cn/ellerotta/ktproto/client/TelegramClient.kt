@@ -8,6 +8,7 @@ import cn.ellerotta.ktproto.api.functions.auth.ExportAuthorization
 import cn.ellerotta.ktproto.api.functions.auth.ImportAuthorization
 import cn.ellerotta.ktproto.api.functions.auth.LogOut
 import cn.ellerotta.ktproto.api.functions.help.GetConfig
+import cn.ellerotta.ktproto.api.functions.updates.GetState
 import cn.ellerotta.ktproto.api.types.Config
 import cn.ellerotta.ktproto.api.types.User
 import cn.ellerotta.ktproto.api.types.auth.Authorization
@@ -55,6 +56,7 @@ import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /** connection state of a [TelegramClient] */
@@ -65,7 +67,10 @@ public sealed interface ClientEvent {
     /** the home dc changed after a `*_MIGRATE_X` error */
     public data class HomeDcChanged(val dcId: Int) : ClientEvent
 
-    /** the server started a new session; updates may have been lost, call `updates.getDifference` */
+    /**
+     * updates may have been lost: the server started a new session, or the home connection was
+     * replaced (network change, reconnect). call `updates.getDifference`; [UpdatesManager] does
+     */
     public data object UpdatesGap : ClientEvent
 
     /** the auth key of a dc was rejected and replaced; on the home dc this means a new login */
@@ -144,6 +149,12 @@ public class TelegramClient(public val config: ClientConfig) {
 
     /** called with every call to the home dc and its result, used by [UpdatesManager] for results that move pts */
     internal val resultListeners = CopyOnWriteArrayList<(TlFunction<*>, Any?) -> Unit>()
+
+    /** started [UpdatesManager]s; they catch up on [ClientEvent.UpdatesGap], so the client does not subscribe itself */
+    internal val updateFollowers = AtomicInteger()
+
+    // an updates.getState of resubscribe() in flight; it is sent again on the next connection, so one is enough
+    private val subscribing = AtomicBoolean()
 
     /** optional features with their own connections (cdn dcs), created on first use and closed with the client */
     internal val extensions = ConcurrentHashMap<Any, AutoCloseable>()
@@ -539,6 +550,7 @@ public class TelegramClient(public val config: ClientConfig) {
             dcSession.session.sessionEvents.collect { event ->
                 when (event) {
                     is SessionEvent.NewSession -> if (dcSession.dcId == homeDcId) eventFlow.tryEmit(ClientEvent.UpdatesGap)
+                    is SessionEvent.Connected -> if (dcSession.kind == Kind.Main && dcSession.dcId == homeDcId) resubscribe()
                     // not in this coroutine: dropping the key closes the session and stops its watcher
                     SessionEvent.AuthKeyInvalid -> scope.launch { resetKey(dcSession.dcId, dcSession.authKeyId) }
                     is SessionEvent.SaltsChanged -> storeSalts(dcSession, event.salts)
@@ -558,6 +570,29 @@ public class TelegramClient(public val config: ClientConfig) {
                         SessionState.Closed -> ClientState.Disconnected
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * the home connection was replaced: telegram sends updates only to the connection that last
+     * carried an api call (https://core.telegram.org/api/updates#subscribing-to-updates), so while
+     * logged in one goes out now. with an [UpdatesManager] that is its `updates.getDifference`
+     * after [ClientEvent.UpdatesGap], which also fetches what was missed; without one `updates.getState`
+     */
+    private fun resubscribe() {
+        if (stored.userId == null) return
+        eventFlow.tryEmit(ClientEvent.UpdatesGap)
+        if (updateFollowers.get() > 0 || !subscribing.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                invoke(GetState)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("updates.getState after a reconnect failed: ${e.message}")
+            } finally {
+                subscribing.set(false)
             }
         }
     }

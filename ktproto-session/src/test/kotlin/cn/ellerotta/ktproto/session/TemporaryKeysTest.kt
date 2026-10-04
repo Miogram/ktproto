@@ -190,6 +190,32 @@ class TemporaryKeysTest {
     }
 
     @Test
+    fun theConnectionOfAKeyMadeAheadIsReportedOnceBound() = test { setup ->
+        val server = setup.server
+        val clock = TestClock()
+        val session = setup.open(clock, config = JUMPING_CLOCK)
+        val events = CopyOnWriteArrayList<SessionEvent>()
+        val collector = launchCollector(session, events)
+        session.self()
+        delay(200)
+        events.clear()
+        clock.now.addAndGet(RENEW_AHEAD_MILLIS)
+        withTimeout(10_000) { while (events.none { it is SessionEvent.Connected }) delay(20) }
+        // the report comes after the binding; the new session it started is covered by the report
+        assertEquals(2, server.count("bound temporary key"))
+        assertEquals(1, server.count("updates connection"), "the key exchange on the second connection is no api call")
+        delay(300)
+        assertEquals(1, events.count { it is SessionEvent.Connected }, events.toString())
+        assertTrue(events.none { it is SessionEvent.NewSession }, events.toString())
+        // the binding is no subscription either: the old connection is gone, so updates go nowhere until a call
+        assertEquals(0, server.updatesConnections())
+        session.self()
+        assertEquals(1, server.updatesConnections())
+        collector.cancel()
+        session.close()
+    }
+
+    @Test
     fun bindingOfANewPermanentKeyIsRetried() = test { setup ->
         val server = setup.server
         server.behaviour.rejectBindOnce = true

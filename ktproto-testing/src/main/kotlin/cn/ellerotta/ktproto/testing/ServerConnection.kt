@@ -6,7 +6,12 @@ import cn.ellerotta.ktproto.api.functions.InvokeWithoutUpdates
 import cn.ellerotta.ktproto.api.functions.auth.BindTempAuthKey
 import cn.ellerotta.ktproto.api.functions.help.GetConfig
 import cn.ellerotta.ktproto.api.functions.help.GetNearestDc
+import cn.ellerotta.ktproto.api.functions.upload.GetCdnFile
+import cn.ellerotta.ktproto.api.functions.upload.GetCdnFileHashes
 import cn.ellerotta.ktproto.api.functions.upload.GetFile
+import cn.ellerotta.ktproto.api.functions.upload.GetFileHashes
+import cn.ellerotta.ktproto.api.functions.upload.GetWebFile
+import cn.ellerotta.ktproto.api.functions.upload.ReuploadCdnFile
 import cn.ellerotta.ktproto.api.functions.upload.SaveBigFilePart
 import cn.ellerotta.ktproto.api.functions.upload.SaveFilePart
 import cn.ellerotta.ktproto.api.types.InputClientProxy
@@ -318,13 +323,13 @@ internal class ServerConnection(
         }
     }
 
-    private suspend fun execute(reader: TlReader, messageId: Long, layer: Int? = null, apiId: Int? = null): FakeAnswer {
+    private suspend fun execute(reader: TlReader, messageId: Long, layer: Int? = null, apiId: Int? = null, withoutUpdates: Boolean = false): FakeAnswer {
         return when (reader.peekInt()) {
             InvokeWithLayer.CONSTRUCTOR_ID -> {
                 reader.readInt()
                 val newLayer = reader.readInt()
                 server.events += "invokeWithLayer $newLayer"
-                execute(reader, messageId, newLayer, apiId)
+                execute(reader, messageId, newLayer, apiId, withoutUpdates)
             }
             InitConnection.CONSTRUCTOR_ID -> {
                 reader.readInt()
@@ -338,11 +343,11 @@ internal class ServerConnection(
                     return FakeAnswer.Error(400, "API_ID_INVALID")
                 }
                 server.temporaryKeys[authKey?.id ?: 0L]?.takeIf { it.permanentKeyId != null }?.initialized = true
-                execute(reader, messageId, layer, id)
+                execute(reader, messageId, layer, id, withoutUpdates)
             }
             InvokeWithoutUpdates.CONSTRUCTOR_ID -> {
                 reader.readInt()
-                execute(reader, messageId, layer, apiId)
+                execute(reader, messageId, layer, apiId, withoutUpdates = true)
             }
             else -> {
                 val constructor = reader.peekInt()
@@ -367,6 +372,8 @@ internal class ServerConnection(
                 val call = FakeCall(server, layer, apiId)
                 // authorizations belong to the permanent key a temporary key is bound to
                 call.authKeyId = temporary?.permanentKeyId ?: keyId
+                // "except for connections needed for downloading / uploading files", https://core.telegram.org/api/updates
+                if (!withoutUpdates && constructor !in TRANSFER_METHODS) server.subscribe(call.authKeyId, this)
                 server.rpc.dispatch(call, reader)
             }
         }
@@ -406,6 +413,10 @@ internal class ServerConnection(
         const val MAX_FUTURE_SECONDS = 30L
         const val MAX_PAST_SECONDS = 300L
         val FILE_METHODS = setOf(GetFile.CONSTRUCTOR_ID, SaveFilePart.CONSTRUCTOR_ID, SaveBigFilePart.CONSTRUCTOR_ID)
+        val TRANSFER_METHODS = FILE_METHODS + setOf(
+            GetWebFile.CONSTRUCTOR_ID, GetCdnFile.CONSTRUCTOR_ID, ReuploadCdnFile.CONSTRUCTOR_ID,
+            GetCdnFileHashes.CONSTRUCTOR_ID, GetFileHashes.CONSTRUCTOR_ID,
+        )
         val UNBOUND_METHODS = setOf(BindTempAuthKey.CONSTRUCTOR_ID, GetConfig.CONSTRUCTOR_ID, GetNearestDc.CONSTRUCTOR_ID)
     }
 }

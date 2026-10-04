@@ -144,7 +144,8 @@ public sealed interface UpdateEvent {
  * moves them (`Updates`, `messages.affectedMessages` and friends), drops duplicates, waits
  * [gapTimeoutMillis] for missing updates and then fills the gap with `updates.getDifference` or
  * `updates.getChannelDifference`. it also catches up on start, after the server started a new
- * session and after [idleTimeoutMillis] without updates. the state goes to [storage]
+ * session, after a reconnect of the home dc (which also makes the new connection the one telegram
+ * sends updates to) and after [idleTimeoutMillis] without updates. the state goes to [storage]
  *
  * collect [events] before calling [start]. channels are learned from the `chats` of updates;
  * channels the app knows from elsewhere (dialogs) can be added with [rememberChannel]
@@ -184,6 +185,10 @@ public class UpdatesManager(
         }
     }
     private var scope: CoroutineScope? = null
+
+    // counted in TelegramClient.updateFollowers until close
+    @Volatile
+    private var following = false
 
     /** updates and resync requests, in order */
     public val events: SharedFlow<UpdateEvent> = eventFlow.asSharedFlow()
@@ -229,6 +234,8 @@ public class UpdatesManager(
         val started = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         scope = started
         client.resultListeners += listener
+        client.updateFollowers.incrementAndGet()
+        following = true
         started.launch(start = CoroutineStart.UNDISPATCHED) { client.updates().collect { inbox.send(Input.Push(it)) } }
         started.launch(start = CoroutineStart.UNDISPATCHED) {
             client.events.collect { event ->
@@ -269,6 +276,9 @@ public class UpdatesManager(
     public suspend fun close() {
         client.resultListeners -= listener
         val started = scope ?: return
+        if (!following) return
+        following = false
+        client.updateFollowers.decrementAndGet()
         started.coroutineContext.job.cancelAndJoin()
         if (known && loggedIn && dirty) storage.save(snapshot())
     }

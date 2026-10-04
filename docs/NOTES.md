@@ -157,6 +157,18 @@ see [decisions/](decisions/) for ADRs
   channel, not over the schema, so the manager keeps referencing only what it uses
 - the list of updates with pts or qts is written by hand; `UpdatesManagerTest` compares it with
   `schema/api.tl`, so a new layer that adds one fails the test
+- telegram sends updates to the connection that last carried an api call, so after a reconnect
+  of the home dc nothing arrived until the app called something (journal 0080). the session
+  reports a ready connection (`SessionEvent.Connected`) and the client turns it into
+  `ClientEvent.UpdatesGap` while logged in: a catch-up is needed anyway, since what was pushed to
+  the old connection is gone, and `updates.getDifference` is the api call that subscribes. the
+  client calls `updates.getState` only when no `UpdatesManager` is started (`updateFollowers`):
+  `updates.State` is five ints and pulls in none of the `Updates` graph. readiness waits for an
+  answer on the connection (a ping at once, or the binding with a new temporary key), so a
+  stale temporary key (-404 on the ping) leads to one catch-up on the next connection, not two;
+  and a `new_session_created` the call after the report covers is not reported again
+- not logged in, nothing is sent after a reconnect: `updateLoginToken` of a qr login may miss
+  a new connection, `qrLogin` renews its token at least once a minute and sees the result then
 
 ## peers
 

@@ -93,7 +93,7 @@ cd ../ktproto-poc && ./gradlew :app:testSandboxDebugUnitTest :app:assembleSandbo
 | `ktproto-session` | auth key exchange, the encrypted session actor (msg_id, seq_no, salts, acks, resends) |
 | `ktproto-client` | `TelegramClient`, `ClientConfig`, session storage (plain and encrypted), `updates()`, `UpdatesManager`, `PeerCache`, downloads, `checkPassword`, push (`registerPushDevice`, `PushNotification`), deep links (`parseTelegramLink`, `TelegramLink`) |
 | `ktproto-android` | android library: `androidClientConfig`, keystore key, encrypted `androidSessionStorage` and `androidPeerStorage`, `watchNetwork` |
-| `ktproto-testing` | `FakeCluster` (fake dcs on loopback), `FakeTelegramServer` (`rpc.on`, `push`, `dropConnections`), `FakeUpdates` (update boxes, dialogs, history, min group members), `FakePush` (registered devices, encrypted fcm data), fixtures |
+| `ktproto-testing` | `FakeCluster` (fake dcs on loopback), `FakeTelegramServer` (`rpc.on`, `push` to the last active connection, `dropConnections`), `FakeUpdates` (update boxes, dialogs, history, min group members), `FakePush` (registered devices, encrypted fcm data), fixtures |
 | `integration-tests` | `AuthKeyExchangeIT`, `ClientIT` against the real test dcs |
 | `samples/r8-probe` | app calling one method, proves tree shaking |
 | `build-logic` | convention plugins (`ktproto.version` generates `KtprotoVersion` from `gradle.properties` and git) and the tl parser and generator (`cn/ellerotta/ktproto/build/tl`) |
@@ -192,6 +192,10 @@ every change updates, in the same commit:
   `InputPeerUser(id, accessHash ?: 0)` by hand: min users and channels need
   `input*FromMessage` (https://core.telegram.org/api/min), the cache returns null instead of a
   hash that telegram rejects
+- the fake server pushes updates like telegram only to the connection that last carried an api
+  call for the auth key (journal 0080): a test that pushes must make a call first, and after a
+  reconnect wait for the client's catch-up (`FakeUpdates.differenceRequests`,
+  `stateRequests`) or `FakeTelegramServer.updatesConnections()`; pings do not count
 
 ## next steps
 

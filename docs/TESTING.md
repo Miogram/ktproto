@@ -142,7 +142,10 @@ exits with status 1 if anything failed
   reconnect without executing twice, `reconnectNow` ending a 60 s backoff at once and replacing a
   connection that stopped answering (the request completes on the new one), pushed updates,
   pings and future salts, close, unknown key (two -404s), a single -404 twice with a decrypted
-  answer in between (a new session each time, the key stays; `SessionBehaviour.notFoundOnce`)
+  answer in between (a new session each time, the key stays; `SessionBehaviour.notFoundOnce`), a
+  reconnect reported once with `SessionEvent.Connected` after the ping it sends at once (not the
+  first connection, no `NewSession` for the same session; a ping does not move the updates, a
+  call does)
 - `MessageIdsTest`: msg_id rules, clock going backwards, fraction encoding, time sync, ids of a
   new session after the offset moved back, seq_no
   rules, plain message codec (golden bytes of step 1), RPC error classification, handshake DC
@@ -153,7 +156,9 @@ exits with status 1 if anything failed
   permanent key; renewal with a test clock: idle at 23.5 of 24 hours, 40 calls running while the
   next key is made on a second connection (all answered, none run twice, two bindings, the
   session never leaves `Connected`), and forced at expiry with a call in flight; `ENCRYPTED_MESSAGE_INVALID` for a new permanent key bound again, for an old one
-  fatal (`AuthKeyUnknownException`); no `SaltsChanged` for temporary keys
+  fatal (`AuthKeyUnknownException`); no `SaltsChanged` for temporary keys; the move to a key made
+  ahead reported once with `Connected` after its binding, its new session not reported again,
+  and neither the key exchange nor the binding on the new connection moving the updates
 
 ### ktproto-testing (fake server)
 
@@ -164,7 +169,10 @@ exits with status 1 if anything failed
 - `SessionBehaviour.notFoundOnce` answers the next encrypted message with -404 although the key
   is known, as telegram does for incorrect fields
 - `FakeTelegramServer.openConnections()` and `openMediaConnections()` count the client
-  connections open now
+  connections open now; `updatesConnections()` those updates go to: `push` sends, like telegram,
+  per auth key only to the connection that last carried an api call other than file transfers
+  and `invokeWithoutUpdates` (https://core.telegram.org/api/updates#subscribing-to-updates);
+  pings and `auth.bindTempAuthKey` do not count, and a closed one loses the update
 - `FakeTelegramServer.moveMediaAddress` moves the media address; file calls over the old one
   get `MTPROTO_CLUSTER_INVALID`. `configSeconds` sets the lifetime of `help.getConfig`
 - `FakeTelegramServer.floodHandshakes` answers the next n `req_pq_multi` with transport error
@@ -200,7 +208,9 @@ exits with status 1 if anything failed
   account gets its own import, an imported authorization revoked on its dc only (imported again) and
   then everywhere (logged out), rejected key replacement (without pfs), one -404 without pfs keeping the key and the login, a permanent key exchange repeated after two -429s
   (`FakeTelegramServer.floodHandshakes`) and one with an unknown rsa key not repeated,
-  typed rpc errors, decoded updates, stored session encoding
+  typed rpc errors, decoded updates, stored session encoding, updates reaching a logged in client
+  without an `UpdatesManager` again after the server dropped its connection and after
+  `reconnectNow`, with no call from the app (one `updates.getState` each)
 - `PerfectForwardSecrecyTest` against `FakeCluster`: the login belongs to the permanent key and
   survives lost temporary keys, a phone migration and a download on another dc bind keys to that
   dc's permanent key, an unknown permanent key is replaced (`AuthKeyReset`, new login), a key
@@ -273,7 +283,10 @@ exits with status 1 if anything failed
   without a pts polled only once `rememberChannel` gives one, the idle timeout, a restart that catches up from a state file,
   log out clearing the state, a session ended elsewhere seen by its own `getDifference` (the
   client logs out, the manager clears the state), state encoding, and a check that every update of `schema/api.tl`
-  with `pts_count` or `qts` is put into the right box
+  with `pts_count` or `qts` is put into the right box; after the server dropped the connections
+  one `updates.getDifference` without a call from the app, and the next push arrives on the new
+  connection; with temporary keys the server forgot meanwhile still one (the -404 of the ping,
+  then a new key, a new session and one report)
 - `PeerCacheTest` against `FakeCluster.updates`, whose `messages.getDialogs` and
   `messages.getHistory` check access hashes and `inputPeerUserFromMessage` like the server: peers
   from dialogs (by id, username, phone, self), a min user pushed from a supergroup keeping the

@@ -9,6 +9,7 @@ import cn.ellerotta.ktproto.api.functions.users.GetUsers
 import cn.ellerotta.ktproto.api.types.CodeSettings
 import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
 import cn.ellerotta.ktproto.api.types.InputUserSelf
+import cn.ellerotta.ktproto.api.types.TypeUpdates
 import cn.ellerotta.ktproto.api.types.UpdatesTooLong
 import cn.ellerotta.ktproto.api.types.User
 import cn.ellerotta.ktproto.api.types.auth.SentCode
@@ -346,6 +347,32 @@ class TelegramClientTest {
         delay(200)
         cluster.dc(2).push(UpdatesTooLong)
         assertEquals(UpdatesTooLong, withTimeout(10_000) { update.await() })
+        client.close()
+    }
+
+    @Test
+    fun updatesReachTheClientAgainAfterAReconnectWithoutAnAppCall() = test { cluster ->
+        val client = TelegramClient(config(cluster))
+        client.connect()
+        client.login("9996621234")
+        val home = cluster.dc(2)
+        val received = CopyOnWriteArrayList<TypeUpdates>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) { client.updates().collect { received += it } }
+        // the server closes the connection, then the app asks for a reconnect (network change)
+        for (reconnect in listOf({ home.dropConnections() }, { client.reconnectNow() })) {
+            val states = cluster.updates.stateRequests.get()
+            reconnect()
+            // telegram pushes to the connection that last carried an api call; the client makes one itself
+            val count = received.size
+            withTimeout(10_000) {
+                while (received.size == count) {
+                    home.push(UpdatesTooLong)
+                    delay(200)
+                }
+            }
+            assertEquals(states + 1, cluster.updates.stateRequests.get(), "one updates.getState per reconnect")
+        }
+        collector.cancel()
         client.close()
     }
 

@@ -78,8 +78,21 @@ public enum class SessionState { Connecting, Connected, Disconnected, Closed }
 
 /** notable session events */
 public sealed interface SessionEvent {
-    /** the server created a new session; updates may have been lost (`new_session_created`) */
+    /**
+     * the server created a new session; updates may have been lost (`new_session_created`). not
+     * emitted when a [Connected] for the same connection covers it: the caller's api call after
+     * [Connected] runs in the new session
+     */
     public data class NewSession(val firstMessageId: Long) : SessionEvent
+
+    /**
+     * a connection after the first one is ready: the server answered on it and, with pfs, its
+     * temporary key is bound; also after the client started a new session on a connection. the
+     * server sends updates only to the connection that last carried an api call, so the caller
+     * makes one now, see https://core.telegram.org/api/updates#subscribing-to-updates.
+     * [connection] counts the connections of this session
+     */
+    public data class Connected(val connection: Int) : SessionEvent
 
     /** the server does not know the auth key any more (without pfs a second transport error -404 in a row, with pfs the permanent key on binding) */
     public data object AuthKeyInvalid : SessionEvent
@@ -174,6 +187,13 @@ public class MtProtoSession(
     private var rebindAtMillis = 0L
     private var initNeeded = connectionInit != null
     private var initCarrier: Pending? = null
+
+    // SessionEvent.Connected: a connection was ready before, so the next ones are reported; the
+    // current connection (or new session on it) still owes its report; after the report -1 turns
+    // into 0 and then into the id of the first packet sent after it
+    private var hadReadyConnection = false
+    private var readyReportOwed = false
+    private var firstPacketAfterReport = -1L
 
     // without pfs: a -404 came and no message decrypted since, so a second one means the key is lost
     private var notFoundAgainIsFatal = false
@@ -469,6 +489,7 @@ public class MtProtoSession(
         lastReceivedAt = clock.nowMillis()
         lastPingAt = clock.nowMillis()
         stateFlow.value = SessionState.Connected
+        expectReady()
         val temporary = event.temporaryKey
         if (temporary != null) {
             installTemporaryKey(temporary)
@@ -477,9 +498,34 @@ public class MtProtoSession(
             val unanswered = sent.values.sortedBy { it.messageId }
             sent.clear()
             unanswered.forEach { requeue(it, sameId = isFresh(it.messageId)) }
+            // the answer proves the key and makes the connection ready without waiting for a call
+            if (readyReportOwed) enqueuePing()
         }
         log("connected (session ${sessionId.toULong().toString(16)})")
         fetchSaltsIfLow(force = false)
+    }
+
+    /** the current connection, or a new session on it, is reported once the server answers on it */
+    private fun expectReady() {
+        readyReportOwed = hadReadyConnection
+        firstPacketAfterReport = -1L
+    }
+
+    /** a message of the current session decrypted on the current connection: it is ready once the key is bound */
+    private fun onReadyCandidate() {
+        if (!bound || closed || temporaryKeyNeeded || transport == null) return
+        hadReadyConnection = true
+        if (!readyReportOwed) return
+        readyReportOwed = false
+        firstPacketAfterReport = 0L
+        log("connection $connectionId ready")
+        eventFlow.tryEmit(SessionEvent.Connected(connectionId))
+    }
+
+    private fun enqueuePing() {
+        lastPingAt = clock.nowMillis()
+        val ping = PingDelayDisconnect(pingId = random.nextLong(), disconnectDelay = config.pingDisconnectDelaySeconds)
+        outbox += Pending(ping.toByteArray(), "ping_delay_disconnect", { Pong.decode(it) }, CompletableDeferred())
     }
 
     /**
@@ -507,6 +553,7 @@ public class MtProtoSession(
     /** a new temporary key starts a new server session whose first message is the binding */
     private fun installTemporaryKey(temporary: TemporaryKey) {
         key = temporary.result.authKey
+        expectReady()
         // a key made ahead was made a while ago
         temporaryExpiresAtMillis = temporary.createdAtMillis + config.temporaryKeySeconds * 1000L
         // the next key is made well before the end, at a random point so sessions do not renew together
@@ -693,11 +740,7 @@ public class MtProtoSession(
             if (now >= renewAtMillis && nextKeyJob == null && nextKey == null) prepareNextKey(temporaryKeys, left)
         }
         fetchSaltsIfLow(force = false)
-        if (now - lastPingAt >= config.pingIntervalMillis) {
-            lastPingAt = now
-            val ping = PingDelayDisconnect(pingId = random.nextLong(), disconnectDelay = config.pingDisconnectDelaySeconds)
-            outbox += Pending(ping.toByteArray(), "ping_delay_disconnect", { Pong.decode(it) }, CompletableDeferred())
-        }
+        if (now - lastPingAt >= config.pingIntervalMillis) enqueuePing()
         if (now - lastReceivedAt > config.pingIntervalMillis + DEAD_CONNECTION_GRACE_MILLIS) {
             log("no data for ${now - lastReceivedAt} ms, reconnecting")
             lastReceivedAt = now
@@ -789,6 +832,7 @@ public class MtProtoSession(
                 logLazy { "-> msg_container of ${batch.size} (msg ${containerId.toULong().toString(16)})" }
                 Triple(containerId, seqNo.next(contentRelated = false), w.toByteArray())
             }
+            if (firstPacketAfterReport == 0L) firstPacketAfterReport = messageId
             if (!send(t, messageId, seq, body)) return
         }
     }
@@ -893,6 +937,7 @@ public class MtProtoSession(
         }
         lastReceivedAt = clock.nowMillis()
         processMessage(message.messageId, message.seqNo, message.body)
+        onReadyCandidate()
     }
 
     /**
@@ -978,7 +1023,11 @@ public class MtProtoSession(
                     sent.remove(it.messageId)
                     requeue(it, sameId = false)
                 }
-                eventFlow.tryEmit(SessionEvent.NewSession(info.firstMsgId))
+                // a report owed, or made before the first message of the new session: the caller's
+                // api call after it runs in the new session, so it covers what the server lost
+                val covered = readyReportOwed || firstPacketAfterReport == 0L ||
+                    (firstPacketAfterReport > 0L && info.firstMsgId <= firstPacketAfterReport)
+                if (!covered) eventFlow.tryEmit(SessionEvent.NewSession(info.firstMsgId))
             }
             MsgsAck.CONSTRUCTOR_ID -> {
                 val ack = MsgsAck.decode(reader)
@@ -1109,6 +1158,7 @@ public class MtProtoSession(
         sessionId = random.nextLong()
         seqNo.reset()
         messageIds.newSession()
+        expectReady()
         received.clear()
         containers.clear()
         pendingAcks.clear()

@@ -103,6 +103,17 @@ logged in) and then emits `AuthorizationChanged(null)`; the manager clears its s
 event and treats other 401s like any failed call, so a session ended elsewhere is reported once
 wherever the 401 shows up first
 
+telegram sends updates only to the connection that last carried an api call, so a new home
+connection has to make one:
+
+```
+session: reconnect --> ping (or with a new key: auth.bindTempAuthKey) --answer--> SessionEvent.Connected
+         new_session_created before or right after it --> folded into Connected (no NewSession)
+client (home dc, main session, logged in): Connected --> ClientEvent.UpdatesGap
+         UpdatesManager started --> updates.getDifference (catch-up and subscription in one call)
+         none started            --> TelegramClient calls updates.getState itself
+```
+
 ## peers
 
 ```
@@ -169,6 +180,7 @@ usernames, hashes and slugs is left to the app
 
 ## tree-shaking result
 
-`samples/r8-probe` calls only `help.getNearestDc`. r8 keeps 76 of 2592 generated top-level api
-classes (128 of 5037 including companions); the dex shrinks from 11,628,280 to 286,728 bytes.
+`samples/r8-probe` calls only `help.getNearestDc`. r8 keeps 79 of 2592 generated top-level api
+classes (132 of 5037 including companions); the dex shrinks from 11,960,056 to 327,124 bytes.
+`updates.getState` and `updates.State` are among them, for the subscription after a reconnect.
 see [ADR 0004](decisions/0004-tree-shaking-proof.md) and `scripts/tree-shaking-report.py`

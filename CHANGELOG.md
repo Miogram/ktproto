@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `parseTelegramLink` reads `tg:` uris and `t.me`, `telegram.me`, `telegram.dog` and `<username>.t.me` links into a sealed `TelegramLink`: usernames with draft text, profile and bot parameters, phone numbers, public, private and topic message links, invites, sticker and emoji sets, share, proxy and socks, login codes, boosts, folders, stories, invoices, mini apps, settings and every other `tg:` and `t.me` type on https://core.telegram.org/api/links; unknown and malformed links are null
+- `SessionEvent.Connected`: a session reports each connection after its first once the server answered on it (with pfs once its temporary key is bound), and a new session it started on a connection; a reconnect pings at once so the report does not wait for a call
+- `FakeTelegramServer.updatesConnections()` counts the open connections updates go to
+
+### Fixed
+
+- after a reconnect of the home dc in the same session (network change, `reconnectNow`, a dead connection, the server closing it) no update arrived until the app made a call, because telegram sends updates only to the connection that last carried an api call (https://core.telegram.org/api/updates#subscribing-to-updates); without an `UpdatesManager` the same held after a new session (the move to a temporary key made ahead, a new key, -404). the client now emits `ClientEvent.UpdatesGap` for every such reconnect while logged in: `UpdatesManager` answers with `updates.getDifference`, which also fetches what was missed; without an `UpdatesManager` the client calls `updates.getState` itself. a `new_session_created` that the call after the reconnect covers no longer emits a second gap
+
+### Changed
+
+- `FakeTelegramServer.push` (and `FakeUpdates`) pushes like telegram: per auth key only to the connection that last carried an api call other than file transfers and `invokeWithoutUpdates`, not to every connection; pings and the binding of a temporary key do not count
 
 ## [0.2.0] - 2026-10-04
 

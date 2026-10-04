@@ -31,8 +31,10 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -250,6 +252,39 @@ class FakeServerSessionTest {
         server.push(UpdatesTooLong)
         val bytes = withTimeout(10_000) { received.await() }
         assertEquals(UpdatesTooLong.CONSTRUCTOR_ID, TlReader(bytes).readInt())
+        session.close()
+    }
+
+    @Test
+    fun aReconnectIsReportedOnceTheServerAnswersOnIt() = test { server ->
+        val session = openSession(server, SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100))
+        val events = CopyOnWriteArrayList<SessionEvent>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) { session.sessionEvents.collect { events += it } }
+        val pushes = CopyOnWriteArrayList<ByteArray>()
+        val receiver = launch(start = CoroutineStart.UNDISPATCHED) { session.unhandled.collect { pushes += it } }
+        session.invoke(GetNearestDc)
+        assertEquals(1, server.updatesConnections())
+        delay(300)
+        assertTrue(events.none { it is SessionEvent.Connected }, "the first connection carries the call the session was opened for: $events")
+        assertEquals(1, events.count { it is SessionEvent.NewSession }, "the first connection reports its new session as before: $events")
+        events.clear()
+        server.dropConnections()
+        withTimeout(10_000) { while (events.none { it is SessionEvent.Connected }) delay(20) }
+        assertTrue(server.events.contains("ping_delay_disconnect"), "the reconnect pings at once")
+        // a ping does not make the new connection the one updates go to, only an api call does
+        assertEquals(0, server.updatesConnections())
+        server.push(UpdatesTooLong)
+        delay(300)
+        assertTrue(pushes.isEmpty())
+        session.invoke(GetNearestDc)
+        assertEquals(1, server.updatesConnections())
+        server.push(UpdatesTooLong)
+        withTimeout(10_000) { while (pushes.isEmpty()) delay(20) }
+        delay(300)
+        assertEquals(1, events.count { it is SessionEvent.Connected }, events.toString())
+        assertTrue(events.none { it is SessionEvent.NewSession }, "the same session goes on: $events")
+        collector.cancel()
+        receiver.cancel()
         session.close()
     }
 

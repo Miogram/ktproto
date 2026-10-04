@@ -136,6 +136,37 @@ class UpdatesManagerTest {
     }
 
     @Test
+    fun aReconnectCatchesUpAndMakesTheNewConnectionReceiveUpdates() = test { h ->
+        h.updates.message(7, "before", container = true)
+        assertEquals(listOf("before"), h.texts(1))
+        h.cluster.servers.forEach { it.dropConnections() }
+        // no call from the app: the catch-up is the api call telegram needs on the new connection
+        withTimeout(10_000) { while (h.updates.differenceRequests.isEmpty()) delay(20) }
+        h.updates.message(7, "after")
+        assertEquals(listOf("after"), h.texts(1))
+        h.quiet(800)
+        assertEquals(1, h.updates.differenceRequests.size)
+        assertEquals(1, h.cluster.dc(2).updatesConnections())
+    }
+
+    @Test
+    fun aNewTemporaryKeyAfterAReconnectCatchesUpOnce() = test { h ->
+        h.updates.message(7, "before", container = true)
+        assertEquals(listOf("before"), h.texts(1))
+        // the server lost its temporary keys while the connection was down: a new key, a new session
+        h.cluster.servers.forEach {
+            it.forgetTemporaryKeys()
+            it.dropConnections()
+        }
+        withTimeout(10_000) { while (h.updates.differenceRequests.isEmpty()) delay(20) }
+        h.updates.message(7, "after")
+        assertEquals(listOf("after"), h.texts(1))
+        h.quiet(800)
+        assertEquals(1, h.updates.differenceRequests.size, "the new session is covered by the catch-up of the reconnect")
+        assertEquals(2, h.cluster.dc(2).events.count { it == "bound temporary key" })
+    }
+
+    @Test
     fun aPtsGapIsFilledByTheDifference() = test { h ->
         val before = h.updates.pts
         h.updates.message(7, "lost", push = false)

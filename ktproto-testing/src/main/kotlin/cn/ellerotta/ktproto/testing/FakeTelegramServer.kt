@@ -32,6 +32,7 @@ import cn.ellerotta.ktproto.tl.toByteArray
 import cn.ellerotta.ktproto.transport.MtProtoTransport
 import cn.ellerotta.ktproto.transport.TcpConnection
 import cn.ellerotta.ktproto.transport.TransportPacket
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -234,9 +235,37 @@ public class FakeTelegramServer(
         temporaryKeys.keys.toList().forEach { forget(it) }
     }
 
-    /** pushes [update] to every connection that has an encrypted session */
+    // the connection that last carried an api call, by the permanent key it acts for
+    private val updatesConnections = ConcurrentHashMap<Long, ServerConnection>()
+
+    /**
+     * the call on [connection] makes it the one updates for [permanentKeyId] go to, as telegram
+     * does: "update events are sent to an authorized user into the last active connection"
+     * (https://core.telegram.org/api/updates#subscribing-to-updates)
+     */
+    internal fun subscribe(permanentKeyId: Long, connection: ServerConnection) {
+        if (updatesConnections.put(permanentKeyId, connection) !== connection) events += "updates connection for $permanentKeyId"
+    }
+
+    /** open connections that receive updates: per auth key the last one that carried an api call */
+    public fun updatesConnections(): Int = updatesConnections.values.toSet().count { it in connections }
+
+    /**
+     * pushes [update] like telegram: per auth key only to the connection that last carried an api
+     * call other than file transfers or `invokeWithoutUpdates`; pings do not count. if that
+     * connection is closed the update is lost, a client catches up with `updates.getDifference`
+     */
     public suspend fun push(update: TlObject) {
-        connections.forEach { it.push(update) }
+        updatesConnections.values.toSet().filter { it in connections }.forEach {
+            // a connection closing right now loses the update, as on telegram
+            try {
+                it.push(update)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                events += "push lost: ${e.message}"
+            }
+        }
     }
 
     /** sends [message] as a service message that is not content-related, such as `msgs_state_req`, to every encrypted session */

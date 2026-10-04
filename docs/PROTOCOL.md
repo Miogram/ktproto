@@ -138,7 +138,7 @@ https://core.telegram.org/mtproto/service_messages_about_messages
 | `msgs_ack` | sent for every content-related message; received ones mark requests delivered |
 | `bad_server_salt` | salt replaced, request re-sent with a new msg_id, future salts dropped and fetched again at once |
 | `bad_msg_notification` | 16 time sync + re-send; 17 time sync + new session (session_id, seq_no and msg_ids start over: the correct ids are lower than those already used) with everything unanswered re-sent; 20 re-send; 32/33 new session with everything unanswered re-sent; others fail |
-| `new_session_created` | salt replaced, requests older than `first_msg_id` re-sent except those inside a container from `first_msg_id` on (their ids are lower than the container's), `SessionEvent.NewSession` |
+| `new_session_created` | salt replaced, requests older than `first_msg_id` re-sent except those inside a container from `first_msg_id` on (their ids are lower than the container's), `SessionEvent.NewSession` unless a `SessionEvent.Connected` covers it (see reconnects) |
 | `future_salts` | asked for (`get_future_salts` 32) when fewer than two are valid, at most once a minute and never twice at a time; stored, salt chosen by validity window; the current and future salts are saved with the auth key (`SessionEvent.SaltsChanged`, `StoredSession.salts`) and used by a restored key |
 | `ping_delay_disconnect` / `pong` | keep-alive every 60 s with a 75 s disconnect delay |
 | `msg_detailed_info` | ack if the answer was received, `msg_resend_req` otherwise (sent once, not tracked: nothing acknowledges or answers it) |
@@ -158,6 +158,25 @@ source: https://core.telegram.org/mtproto/service_messages#deferred-connection-c
 - `MtProtoSession.reconnectNow` (`TelegramClient.reconnectNow`) ends a reconnect wait at once and
   resets the backoff, or drops the current connection; a connection opened while it was called
   is dropped as well, it may run over the network that went away
+- updates go only to "the last active connection" of the user, the one that last carried an api
+  call (https://core.telegram.org/api/updates#subscribing-to-updates); pings, acks and re-sends
+  do not move them. a session therefore reports every connection after its first with
+  `SessionEvent.Connected` once the server answered on it: without a new key a reconnect pings
+  at once and the pong (or any message of the session) makes it ready; with a new temporary key
+  (a reconnect after -404 or expiry, or the move to a key made ahead on its second connection)
+  the successful `auth.bindTempAuthKey` does. a new session the client starts on a connection
+  (bad msg 17, 32, 33) is reported the same way. the first connection is not reported, it carries
+  the call the session was opened for
+- a `new_session_created` before such a report, or for a message not later than the first one
+  sent after it, is folded into the report: the caller's call after `Connected` runs in the new
+  session and covers what the server lost. later ones are `SessionEvent.NewSession`
+- `TelegramClient`, for the main session of the home dc while logged in: `Connected` emits
+  `ClientEvent.UpdatesGap`; `UpdatesManager` answers with `updates.getDifference`, and without a
+  started `UpdatesManager` the client calls `updates.getState` itself (one at a time: one in
+  flight is sent again on the next connection). file sessions carry only file transfers, which
+  the page leaves out ("except for connections needed for downloading / uploading files"); the
+  key exchange of the next temporary key on its own connection is no api call, and the binding
+  on it comes only after the session moved there
 
 ## client
 
