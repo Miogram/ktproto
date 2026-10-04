@@ -272,3 +272,33 @@ BUILD SUCCESSFUL in 28s
 cd ../ktproto-poc && ./gradlew :app:testSandboxDebugUnitTest :app:assembleSandboxDebug
 BUILD SUCCESSFUL in 43s
 ```
+
+## channel polling, push notifications, version 0.2.0 (2026-10-04)
+
+journals 0072 to 0075
+
+```
+scripts/check-all.sh --no-integration
+exit 0
+tree shaking: ok (build/reports/tree-shaking.md)
+top-level api classes: 2592 generated, 77 kept
+dex size: release 325,052 bytes, debug (no r8) 11,861,848 bytes
+coverage TOTAL lines 92.8% (3157/3401)  branches 69.8% (1716/2460)
+tests TOTAL 271  skipped 2 (integration, ClientIT)  failed 0
+(build-logic 18, ktproto-client 108, ktproto-core 19, ktproto-session 52, ktproto-crypto 22)
+
+./gradlew :integration-tests:integrationTest --rerun
+AuthKeyExchangeIT: 6 PASSED
+ClientIT > configGzipAndPhoneMigration() SKIPPED, loginMessagesAndFiles() SKIPPED (no api id)
+BUILD SUCCESSFUL in 29s
+
+scripts/check-published.sh
+exit 0
+consumer ok: ktproto 0.2.0-009403a, layer 225, dc 2, user 2234
+
+cd ../ktproto-poc && ./gradlew :app:testSandboxDebugUnitTest --rerun :core:ui:testDebugUnitTest --rerun :app:assembleSandboxDebug :app:assembleProdDebug
+BUILD SUCCESSFUL in 50s
+app tests 9 failed 0 (PushFlowTest, LoginFlowTest with the library row), core ui tests 30 failed 0
+```
+
+not checked: a real fcm push (no device, no firebase project here)
