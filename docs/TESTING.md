@@ -197,6 +197,8 @@ exits with status 1 if anything failed
   account without password
 - `ThumbnailsTest`: a 40x24 two-color jpeg written by imageio at quality 0.2, stripped like the
   server does, expanded and decoded again with its size and colors; malformed input rejected
+- `WaveformTest`: 1..8 and 31, 0, 31 against hand-packed bytes (bit order and byte boundaries),
+  100 random samples round trip in 63 bytes, clamping and empty input
 - `QrLoginTest` against `FakeCluster`, whose `acceptLoginToken` plays the scanning phone: a
   token accepted on the same dc, one for an account on another dc (home dc moves, the token is
   imported there), expired tokens replaced, and a cloud password checked after the scan on the

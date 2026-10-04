@@ -43,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `encodeWaveform` and `decodeWaveform`: the 5 bit samples of a voice message's `documentAttributeAudio.waveform`, packed least significant bit first
 - perfect forward secrecy, on by default (`ClientConfig.perfectForwardSecrecy`): every session encrypts with a temporary key bound by `auth.bindTempAuthKey`, renewed before it expires and replaced when the server loses it; temporary keys and their binding checks in `FakeTelegramServer`
 - the server salts of each auth key are stored with it (`StoredSession.salts`, format version 2, version 1 files still load), so a restored session no longer starts with `bad_server_salt`; `SessionEvent.SaltsChanged` reports changes
 - cdn downloads: `upload.fileCdnRedirect` is followed to the cdn dc (own rsa keys from `help.getCdnConfig`, no authorization), parts are decrypted with aes-256-ctr and checked against the master dc's sha-256 hashes in constant time, `upload.reuploadCdnFile` on `cdnFileReuploadNeeded`, any cdn failure continues on the master dc; `downloadFile(cdn = false)` turns redirects off; `FakeCdn` in `ktproto-testing`

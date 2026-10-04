@@ -21,6 +21,8 @@ for android (minSdk 31), built to be tree-shakeable
 - qr code login (`qrLogin`): renewed tokens, dc migration, 2fa after the scan
 - file uploads (`uploadFile`): 512 kb parts in parallel on an upload session over the media
   address of the dc, md5 for small files, `saveBigFilePart` for big ones, retries per part
+- voice message waveforms (`encodeWaveform`, `decodeWaveform`) and stripped photo thumbnails
+  (`expandStrippedThumbnail`)
 - `UpdatesManager`: gap-free updates with pts, qts and seq checks, `updates.getDifference` and
   `updates.getChannelDifference`, a saved update state that catches up after a restart
 - `PeerCache`: access hashes of every user and channel the account sees, saved across
