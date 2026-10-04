@@ -141,6 +141,34 @@ class StoredSaltTest {
     }
 
     @Test
+    fun version2SessionLoadsWithoutKeyCreationTimes() {
+        val salts = ServerSalts(5L, listOf(FutureSalt(validSince = 100, validUntil = 1900, salt = 5L)))
+        val w = TlWriter()
+        w.writeInt(2)
+        w.writeInt(2)
+        w.writeBool(true)
+        w.writeBareVector(listOf(2 to ByteArray(256))) { writeInt(it.first); writeBytes(it.second) }
+        w.writeBareVector(emptyList<Int>()) { writeInt(it) }
+        w.writeLong(0L)
+        w.writeBareVector(emptyList<DcAddress>()) { writeInt(it.id) }
+        w.writeBareVector(listOf(2 to salts)) { (dc, s) ->
+            writeInt(dc)
+            writeLong(s.current)
+            writeBareVector(s.future) { writeInt(it.validSince); writeInt(it.validUntil); writeLong(it.salt) }
+        }
+        val session = StoredSession.decode(w.toByteArray())
+        assertEquals(salts, session.salts[2])
+        assertTrue(session.authKeyCreatedAt.isEmpty())
+        assertEquals(session, StoredSession.decode(session.encode()))
+    }
+
+    @Test
+    fun keyCreationTimesSurviveEncoding() {
+        val session = StoredSession(homeDcId = 2, testMode = false, authKeys = mapOf(2 to ByteArray(256)), authKeyCreatedAt = mapOf(2 to 1_700_000_000_123L))
+        assertEquals(mapOf(2 to 1_700_000_000_123L), StoredSession.decode(session.encode()).authKeyCreatedAt)
+    }
+
+    @Test
     fun saltsSurviveEncoding() {
         val salts = ServerSalts(5L, listOf(FutureSalt(validSince = 100, validUntil = 1900, salt = 5L), FutureSalt(1800, 3600, -7L)))
         val session = StoredSession(homeDcId = 2, testMode = false, authKeys = mapOf(2 to ByteArray(256)), salts = mapOf(2 to salts))

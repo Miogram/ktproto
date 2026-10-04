@@ -188,9 +188,6 @@ public class TelegramClient(public val config: ClientConfig) {
         )
     }
 
-    // creation time of the permanent keys made by this client, for the 60 s rule of /api/pfs
-    private val keyCreatedAt = HashMap<Int, Long>()
-
     /**
      * loads the stored session, makes sure the home dc has an auth key and fetches `help.getConfig`
      * to learn the current dc addresses
@@ -308,8 +305,8 @@ public class TelegramClient(public val config: ClientConfig) {
                 authorizedDcs = emptySet(),
                 authKeys = stored.authKeys - dropped,
                 salts = stored.salts - dropped,
+                authKeyCreatedAt = stored.authKeyCreatedAt - dropped,
             )
-            keyCreatedAt -= dropped
             sessions.keys.filter { it.first in dropped }.mapNotNull { sessions.remove(it) }
         }
         closed.forEach { it.close() }
@@ -441,17 +438,21 @@ public class TelegramClient(public val config: ClientConfig) {
                 key = result.authKey
                 salts = ServerSalts(result.serverSalt)
                 lock.withLock {
-                    stored = stored.copy(authKeys = stored.authKeys + (dcId to key.toByteArray()), salts = stored.salts + (dcId to salts))
+                    // with the creation time, for the 60 s rule of /api/pfs also after a restart
+                    stored = stored.copy(
+                        authKeys = stored.authKeys + (dcId to key.toByteArray()),
+                        salts = stored.salts + (dcId to salts),
+                        authKeyCreatedAt = stored.authKeyCreatedAt + (dcId to System.currentTimeMillis()),
+                    )
                 }
                 persist()
-                lock.withLock { keyCreatedAt[dcId] = System.currentTimeMillis() }
             }
             val temporaryKeys = if (config.perfectForwardSecrecy) {
                 TemporaryKeys(
                     config.serverKeys,
                     handshakeDcId = { dialer.address.handshakeDcId },
                     bind = { permAuthKeyId, nonce, expiresAt, encryptedMessage -> BindTempAuthKey(permAuthKeyId, nonce, expiresAt, encryptedMessage) },
-                    permanentKeyCreatedAtMillis = lock.withLock { keyCreatedAt[dcId] } ?: 0L,
+                    permanentKeyCreatedAtMillis = lock.withLock { stored.authKeyCreatedAt[dcId] } ?: 0L,
                 )
             } else {
                 null
@@ -563,10 +564,10 @@ public class TelegramClient(public val config: ClientConfig) {
                 stored = stored.copy(
                     authKeys = stored.authKeys - dcId,
                     salts = stored.salts - dcId,
+                    authKeyCreatedAt = stored.authKeyCreatedAt - dcId,
                     authorizedDcs = stored.authorizedDcs - dcId,
                     userId = if (dcId == stored.homeDcId) null else stored.userId,
                 )
-                keyCreatedAt -= dcId
                 sessions.keys.filter { it.first == dcId && sessions[it]?.authKeyId == storedId }.mapNotNull { sessions.remove(it) }
             }
         }

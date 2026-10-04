@@ -31,7 +31,8 @@ one more key exchange and one binding rpc per connection and per key renewal
   new temporary key; the permanent key and the login stay
 - `ENCRYPTED_MESSAGE_INVALID` drops the permanent key (`AuthKeyUnknownException`, the client
   creates a new one) unless this client created it less than 60 s ago; then it binds again.
-  keys loaded from storage count as old because their creation time is not stored
+  the creation time is stored with the key (`StoredSession.authKeyCreatedAt`, journal 0069);
+  keys saved before it count as old
 - `initConnection` moved from `TelegramClient` into the session (`ConnectionInit`): it wraps the
   first api call after each new or newly bound key, as /api/pfs asks after every binding
 

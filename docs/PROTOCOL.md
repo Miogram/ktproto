@@ -123,7 +123,7 @@ implementation: `MtProtoSession` with `TemporaryKeys`, `BindingMessages`, `MtPro
 | renewal | from 1 h before the end (a quarter of shorter lifetimes) minus up to 10 min at random: the next key is made on a second connection while calls go on; then new messages wait until every message of the old key has its answer (at most 30 s, else the next key is dropped and tried again a minute later), the session moves to the new connection with a new session, binds, sends the waiting calls and closes the old connection. in the last minute without a next key: close, reconnect, new key, new binding (/api/pfs: "a new key can also be generated in advance") |
 | -404, `AUTH_KEY_PERM_EMPTY` | new temporary key; the request that got `AUTH_KEY_PERM_EMPTY` is sent once more |
 | `TEMP_AUTH_KEY_EMPTY`, `TEMP_AUTH_KEY_ALREADY_BOUND`, `EXPIRES_AT_INVALID`, other binding errors | new temporary key |
-| `ENCRYPTED_MESSAGE_INVALID` | permanent key created by this client less than 60 s ago: bind again after 1 s; otherwise `AuthKeyUnknownException`, the client drops the permanent key (and on the home dc the login) and creates a new one |
+| `ENCRYPTED_MESSAGE_INVALID` | permanent key created by this client less than 60 s ago (the creation time is stored with the key, `StoredSession.authKeyCreatedAt`): bind again after 1 s; otherwise `AuthKeyUnknownException`, the client drops the permanent key (and on the home dc the login) and creates a new one |
 | salts | those of temporary keys are not stored (`SessionEvent.SaltsChanged` only without pfs) |
 
 ## service messages

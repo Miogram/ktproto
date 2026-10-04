@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- a permanent key created less than 60 s before a restart counted as old, so an `ENCRYPTED_MESSAGE_INVALID` on its first binding after the restart dropped it with the login; its creation time is now stored with it (`StoredSession.authKeyCreatedAt`, format version 3, versions 1 and 2 still load)
 - renewing a temporary key closed the connection (in the last minute even with calls in flight, which were sent again in a new session and could run twice); the next key is now made ahead, from about an hour before the end with a random offset, on a second connection, and the session moves to it once the old key's answers are in, without a reconnect
 - every session the client dropped (key reset, logout, closed session) left its event collector running until the client closed
 - `tcpo_only` dc options were used without their secret with obfuscated transports and, listed first, hid the regular address; they are dropped now, and every other address of a dc is kept as a fallback instead of the first one per kind

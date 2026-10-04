@@ -154,8 +154,9 @@ every change updates, in the same commit:
 - telegram does not let accounts log in on the test servers (journal 0017, NOTES "blockers");
   `ClientIT.loginMessagesAndFiles` is skipped for that reason. do not "fix" it by changing the
   code logic, it is a server side limit. logged-in paths are proven against `FakeCluster`
-- the salts of each key are stored with it (`StoredSession` version 2, journal 0040); a restored
-  key starts with them, but only without pfs: with pfs every connection starts with the salt of
+- the salts of each key are stored with it (`StoredSession` version 2, journal 0040), and since
+  version 3 its creation time (journal 0069); a restored
+  key starts with its salts, but only without pfs: with pfs every connection starts with the salt of
   a fresh temporary key. a `bad_server_salt` on start means the stored salts expired, not a bug.
   `StoredSession.decode` must keep reading every older version
 - `SESSION_PASSWORD_NEEDED` and `AUTH_KEY_PERM_EMPTY` are 401 but not logouts; only the errors in
@@ -164,9 +165,9 @@ every change updates, in the same commit:
 - perfect forward secrecy is on by default (ADR 0006, journal 0041): the permanent key never
   encrypts a message. fake server tests that clear `authKeys` or count handshakes must expect
   the temporary key exchanges (`temporary key <id>` events, `dh_gen_ok` only for permanent
-  keys); a lost permanent key shows as `ENCRYPTED_MESSAGE_INVALID` on binding, and a key this
-  client created less than 60 s ago is bound again instead of dropped, so such a test needs a
-  restored key or `perfectForwardSecrecy = false`
+  keys); a lost permanent key shows as `ENCRYPTED_MESSAGE_INVALID` on binding, and a key
+  created less than 60 s ago (the time is stored with it) is bound again instead of dropped, so
+  such a test needs a stored key dated back (`authKeyCreatedAt`) or `perfectForwardSecrecy = false`
 - `initConnection` is added by the session (`ConnectionInit`) to the first api call after each
   new or newly bound key; do not wrap calls in `TelegramClient` again
 - the protocol log prints request names only; full bodies need
@@ -214,8 +215,8 @@ commit) before starting the next
 10. **kotlin multiplatform** (only if asked): the protocol modules are jvm only because crypto
     uses `javax.crypto` and transport uses `java.net`. it would need expect/actual for aes, sha,
     random and sockets. do not start this without a decision record
-11. **pfs follow-ups**: renewal on a second connection: done (journal 0068). left: store the
-    creation time of permanent keys so the 60 s rule of /api/pfs also holds right after a restart
+11. **pfs follow-ups: done** (renewal on a second connection, journal 0068; stored key creation
+    times, journal 0069)
 
 ## definition of done
 

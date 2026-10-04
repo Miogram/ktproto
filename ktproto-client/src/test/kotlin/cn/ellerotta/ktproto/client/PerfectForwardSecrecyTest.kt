@@ -105,6 +105,26 @@ class PerfectForwardSecrecyTest {
     }
 
     @Test
+    fun newPermanentKeyIsBoundAgainAfterARestart() = test { cluster ->
+        val storage = InMemorySessionStorage()
+        val first = TelegramClient(config(cluster, storage))
+        first.connect()
+        val user = first.login("9996625555")
+        val key = permanentKeyId(storage, 2)
+        first.close()
+        // restarted within 60 s of creating the key, on a server that has not seen it yet
+        cluster.dc(2).behaviour.rejectBindOnce = true
+        val second = TelegramClient(config(cluster, storage))
+        val reset = async(start = CoroutineStart.UNDISPATCHED) { runCatching { withTimeout(3_000) { second.events.first { it is ClientEvent.AuthKeyReset } } } }
+        second.connect()
+        assertEquals(user.id, second.self())
+        assertTrue(reset.await().isFailure, "the key and the login stay")
+        assertEquals(key, permanentKeyId(storage, 2))
+        assertEquals(1, cluster.dc(2).events.count { it == "bind rejected: permanent key not replicated yet" })
+        second.close()
+    }
+
+    @Test
     fun unknownPermanentKeyIsReplaced() = test { cluster ->
         val storage = InMemorySessionStorage()
         val first = TelegramClient(config(cluster, storage))
@@ -112,6 +132,8 @@ class PerfectForwardSecrecyTest {
         first.login("9996625555")
         val old = permanentKeyId(storage, 2)
         first.close()
+        // a key created two minutes ago, so not one the server may still be replicating
+        storage.save(storage.load()!!.let { it.copy(authKeyCreatedAt = it.authKeyCreatedAt.mapValues { System.currentTimeMillis() - 120_000 }) })
 
         // the server forgot the permanent key: binding answers ENCRYPTED_MESSAGE_INVALID
         cluster.dc(2).authKeys.clear()

@@ -199,11 +199,13 @@ exits with status 1 if anything failed
   typed rpc errors, decoded updates, stored session encoding
 - `PerfectForwardSecrecyTest` against `FakeCluster`: the login belongs to the permanent key and
   survives lost temporary keys, a phone migration and a download on another dc bind keys to that
-  dc's permanent key, an unknown permanent key is replaced (`AuthKeyReset`, new login)
+  dc's permanent key, an unknown permanent key is replaced (`AuthKeyReset`, new login), a key
+  created less than 60 s before a restart bound again after `ENCRYPTED_MESSAGE_INVALID`
+  (`rejectBindOnce`) with the key and the login kept
 - `StoredSaltTest` against `FakeCluster`, whose servers keep one salt per auth key like telegram:
   a restored session sends its first rpc without `bad_server_salt`, a salt rotated while the app
-  was closed costs `bad_server_salt` once per message sent with it and is saved, version 1
-  session bytes still load (all without pfs)
+  was closed costs `bad_server_salt` once per message sent with it and is saved, version 1 and
+  version 2 session bytes still load, key creation times survive encoding (all without pfs)
 - `EncryptedSessionStorageTest`: no plaintext auth key on disk, fresh iv per save, tampering,
   wrong key and a renamed file load as no session, plaintext migration, concurrent saves
 - `PasswordTest`: 2fa login against `FakeCluster(password = ...)`, which verifies the srp proof
