@@ -12,6 +12,7 @@ import cn.ellerotta.ktproto.api.types.InputUserSelf
 import cn.ellerotta.ktproto.api.types.UpdatesTooLong
 import cn.ellerotta.ktproto.api.types.User
 import cn.ellerotta.ktproto.api.types.auth.SentCode
+import cn.ellerotta.ktproto.session.AuthKeyExchangeException
 import cn.ellerotta.ktproto.session.FloodWaitException
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.testing.FakeAnswer
@@ -170,6 +171,26 @@ class TelegramClientTest {
         assertEquals(2, client.invoke(GetNearestDc).thisDc)
         assertEquals(ClientEvent.AuthKeyReset(2), reset.await())
         assertEquals(2, cluster.dc(2).events.count { it.startsWith("dh_gen_ok") })
+        client.close()
+    }
+
+    @Test
+    fun permanentKeyExchangeIsRetriedAfterTransportErrors() = test { cluster ->
+        // -429 and a closed connection for the first two attempts, as on too many connections
+        cluster.dc(2).floodHandshakes.set(2)
+        val client = TelegramClient(config(cluster))
+        assertEquals(2, client.connect().thisDc)
+        assertEquals(2, cluster.dc(2).events.count { it == "transport flood" })
+        assertEquals(1, cluster.dc(2).events.count { it.startsWith("dh_gen_ok") })
+        client.close()
+    }
+
+    @Test
+    fun failedKeyExchangeChecksAreNotRetried() = test { cluster ->
+        // the server offers a key the client does not know: a failed check, not a network error
+        val client = TelegramClient(config(cluster).copy(serverKeys = listOf(FakeServerKey.generate().publicKey)))
+        assertFailsWith<AuthKeyExchangeException> { client.connect() }
+        assertEquals(1, cluster.dc(2).events.count { it == "req_pq_multi" })
         client.close()
     }
 

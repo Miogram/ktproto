@@ -14,6 +14,8 @@ import cn.ellerotta.ktproto.api.types.auth.Authorization
 import cn.ellerotta.ktproto.crypto.AuthKey
 import cn.ellerotta.ktproto.crypto.SecureRandomSource
 import cn.ellerotta.ktproto.session.AuthKeyExchange
+import cn.ellerotta.ktproto.session.AuthKeyExchangeException
+import cn.ellerotta.ktproto.session.AuthKeyResult
 import cn.ellerotta.ktproto.session.AuthKeyUnknownException
 import cn.ellerotta.ktproto.session.ConnectionInit
 import cn.ellerotta.ktproto.session.DcAddress
@@ -32,10 +34,12 @@ import cn.ellerotta.ktproto.session.TransportErrorException
 import cn.ellerotta.ktproto.tl.TlFunction
 import cn.ellerotta.ktproto.transport.MtProtoTransport
 import cn.ellerotta.ktproto.transport.TcpConnection
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
@@ -48,6 +52,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -349,19 +354,7 @@ public class TelegramClient(public val config: ClientConfig) {
                 // without a stored salt the server answers bad_server_salt with the right one
                 salts = lock.withLock { stored.salts[dcId] } ?: ServerSalts(0L)
             } else {
-                // the permanent key is created over a regular address, like the main connection
-                val regular = dialer(dcId, media = false)
-                val transport = regular.dial()
-                val address = regular.address
-                log("creating auth key for dc $dcId (${address.host}:${address.port})")
-                val result = try {
-                    AuthKeyExchange(
-                        transport, config.serverKeys, address.handshakeDcId, random, messageIds,
-                        listener = { log("handshake: $it") },
-                    ).run()
-                } finally {
-                    transport.close()
-                }
+                val result = createPermanentKey(dcId, messageIds)
                 key = result.authKey
                 salts = ServerSalts(result.serverSalt)
                 lock.withLock {
@@ -393,6 +386,42 @@ public class TelegramClient(public val config: ClientConfig) {
             session.start()
             watch(dcSession)
             dcSession
+        }
+    }
+
+    /**
+     * runs the key exchange for the permanent key of [dcId] over a regular address, like the main
+     * connection. timeouts, i/o and transport errors are tried again with backoff, a few times;
+     * failed checks are not (https://core.telegram.org/mtproto/security_guidelines)
+     */
+    private suspend fun createPermanentKey(dcId: Int, messageIds: MessageIdGenerator): AuthKeyResult {
+        val regular = dialer(dcId, media = false)
+        var backoff = config.session.reconnectDelayMillis
+        var attempt = 1
+        while (true) {
+            try {
+                val transport = regular.dial()
+                val address = regular.address
+                log("creating auth key for dc $dcId (${address.host}:${address.port})")
+                try {
+                    return AuthKeyExchange(
+                        transport, config.serverKeys, address.handshakeDcId, random, messageIds,
+                        listener = { log("handshake: $it") },
+                    ).run()
+                } finally {
+                    transport.close()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val transient = e is IOException || e is TransportErrorException ||
+                    (e is AuthKeyExchangeException && e.cause is TimeoutCancellationException)
+                if (!transient || attempt >= KEY_EXCHANGE_ATTEMPTS) throw e
+                log("auth key exchange with dc $dcId failed (${e.message}), trying again in $backoff ms")
+                delay(backoff)
+                backoff = minOf(backoff * 2, config.session.maxReconnectDelayMillis)
+                attempt++
+            }
         }
     }
 
@@ -492,6 +521,7 @@ public class TelegramClient(public val config: ClientConfig) {
     private companion object {
         const val MAX_MIGRATIONS = 5
         const val MAX_FLOOD_RETRIES = 3
+        const val KEY_EXCHANGE_ATTEMPTS = 4
 
         /** 401 errors that mean the authorization is gone, see https://core.telegram.org/api/errors#401-unauthorized */
         val LOGOUT_ERRORS = setOf(

@@ -112,6 +112,12 @@ public class FakeTelegramServer(
     @Volatile
     public var retryDhOnce: Boolean = false
 
+    /**
+     * the next n `req_pq_multi` get transport error -429 and a closed connection, as telegram
+     * answers too many connections in a short time (https://core.telegram.org/mtproto/mtproto-transports#transport-errors)
+     */
+    public val floodHandshakes: AtomicInteger = AtomicInteger()
+
     /** the server public key, to be passed to the client as its server key */
     public val publicKey: RsaPublicKey get() = key.publicKey
 
@@ -279,6 +285,12 @@ public class FakeTelegramServer(
                 ReqPqMulti.CONSTRUCTOR_ID -> {
                     val request = ReqPqMulti.decode(reader)
                     events += "req_pq_multi"
+                    if (floodHandshakes.getAndUpdate { maxOf(it - 1, 0) } > 0) {
+                        events += "transport flood"
+                        connection.sendTransportError(-429)
+                        connection.transport.close()
+                        return
+                    }
                     val p = BigInteger.probablePrime(31, java.security.SecureRandom())
                     var q = BigInteger.probablePrime(31, java.security.SecureRandom())
                     while (q == p) q = BigInteger.probablePrime(31, java.security.SecureRandom())

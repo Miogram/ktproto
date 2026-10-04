@@ -155,6 +155,8 @@ exits with status 1 if anything failed
 
 - `FakeServerHandshakeTest`: full handshake over loopback TCP for every transport, plain and
   obfuscated; `dh_gen_retry`; `-444` on a wrong DC id
+- `FakeTelegramServer.floodHandshakes` answers the next n `req_pq_multi` with transport error
+  -429 and closes the connection
 - `FakeTelegramServer.rotateSalts` changes the salt of every key like the 30 minute rotation;
   `SessionBehaviour.futureSaltCount` caps the salts `get_future_salts` returns
 - the fake server records the largest client message it decrypted (`largestMessageBytes`)
@@ -184,7 +186,8 @@ exits with status 1 if anything failed
   login again on a new key; with `AUTH_KEY_UNREGISTERED` the home key stays), `auth.logOut`
   dropping the key of a dc with an import (`FakeCluster` still accepts it there) so another
   account gets its own import, an imported authorization revoked on its dc only (imported again) and
-  then everywhere (logged out), rejected key replacement (without pfs),
+  then everywhere (logged out), rejected key replacement (without pfs), a permanent key exchange repeated after two -429s
+  (`FakeTelegramServer.floodHandshakes`) and one with an unknown rsa key not repeated,
   typed rpc errors, decoded updates, stored session encoding
 - `PerfectForwardSecrecyTest` against `FakeCluster`: the login belongs to the permanent key and
   survives lost temporary keys, a phone migration and a download on another dc bind keys to that

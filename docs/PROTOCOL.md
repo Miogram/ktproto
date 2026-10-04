@@ -83,7 +83,9 @@ source: https://core.telegram.org/mtproto/auth_key. implementation: `AuthKeyExch
 the first salt is `new_nonce[0..8] xor server_nonce[0..8]`; `server_time` sets the time offset of
 the msg_id generator. the DC id sent in `p_q_inner_data_dc` is +10000 for test DCs and negative
 for media DCs; permanent keys are created over the regular address, so the client sends the
-positive id
+positive id. `TelegramClient` tries a permanent key exchange up to 4 times, with the reconnect
+backoff in between, after a step timeout, an i/o error or a transport error; a failed check ends
+it at once
 
 ## message identifiers and sequence numbers
 
