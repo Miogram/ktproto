@@ -13,6 +13,8 @@ import cn.ellerotta.ktproto.testing.FakeAnswer
 import cn.ellerotta.ktproto.testing.FakeTelegramServer
 import cn.ellerotta.ktproto.tl.TlReader
 import cn.ellerotta.ktproto.tl.TlWriter
+import cn.ellerotta.ktproto.transport.Connection
+import cn.ellerotta.ktproto.transport.ConnectionFactory
 import cn.ellerotta.ktproto.transport.MtProtoTransport
 import cn.ellerotta.ktproto.transport.TcpConnection
 import cn.ellerotta.ktproto.transport.TransportClosedException
@@ -298,6 +300,45 @@ class FakeServerSessionTest {
         withTimeout(10_000) { while (synchronized(log) { log.none { it.startsWith("stored") } }) delay(50) }
         session.invoke(GetNearestDc)
         session.close()
+    }
+
+    @Test
+    fun aConnectionThatStopsAnsweringIsReplacedAfterThePingIntervalAndGrace() = test { server ->
+        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100)
+        assertEquals(20_000, config.pingIntervalMillis)
+        assertEquals(35, config.pingDisconnectDelaySeconds)
+        val clock = AtomicLong(System.currentTimeMillis())
+        val connections = CopyOnWriteArrayList<SilenceableConnection>()
+        val factory = ConnectionFactory { host, port -> SilenceableConnection(TcpConnection.factory().connect(host, port)).also { connections += it } }
+        val connect = suspend { MtProtoTransport.connect("127.0.0.1", server.port, TransportOptions(), factory, random) }
+        val session = openSession(server, config, clock = Clock { clock.get() }) { connect }
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        // the network drops everything from now on, without closing the socket
+        connections.single().silent.set(true)
+        clock.addAndGet(config.pingIntervalMillis + 9_000)
+        delay(1_000)
+        assertEquals(1, connections.size, "still within the grace")
+        assertTrue(server.events.contains("ping_delay_disconnect"))
+        clock.addAndGet(2_000)
+        withTimeout(5_000) { while (connections.size < 2) delay(20) }
+        assertEquals(server.dcId, withTimeout(5_000) { session.invoke(GetNearestDc) }.thisDc)
+        session.close()
+    }
+
+    /** a connection whose incoming data stops when [silent] is set, like a vpn that lost the route */
+    private class SilenceableConnection(private val inner: Connection) : Connection {
+        val silent = AtomicBoolean(false)
+
+        override suspend fun write(bytes: ByteArray) = inner.write(bytes)
+
+        override suspend fun readExactly(count: Int): ByteArray {
+            while (true) {
+                val bytes = inner.readExactly(count)
+                if (!silent.get()) return bytes
+            }
+        }
+
+        override fun close() = inner.close()
     }
 
     @Test

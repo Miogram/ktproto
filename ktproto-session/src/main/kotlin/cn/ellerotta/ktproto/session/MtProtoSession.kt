@@ -54,8 +54,13 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** tunables of an [MtProtoSession] */
 public data class SessionConfig(
-    val pingIntervalMillis: Long = 60_000,
-    val pingDisconnectDelaySeconds: Int = 75,
+    /**
+     * ping interval; no data for this long plus 10 s drops the connection
+     * see https://core.telegram.org/mtproto/service_messages#ping-messages-ping-pong
+     */
+    val pingIntervalMillis: Long = 20_000,
+    /** `disconnect_delay` of the pings: the server closes the connection when no ping follows within it */
+    val pingDisconnectDelaySeconds: Int = 35,
     val resendAfterMillis: Long = 20_000,
     val ackDelayMillis: Long = 1_000,
     val reconnectDelayMillis: Long = 1_000,
@@ -1222,7 +1227,9 @@ public class MtProtoSession(
         const val MAX_CONTAINER_SIZE = 1024
         const val MAX_TRACKED_CONTAINERS = 1000
         const val TICK_MILLIS = 250L
-        const val DEAD_CONNECTION_GRACE_MILLIS = 15_000L
+        // under the 35 s disconnect delay: with 20 s pings a dead connection is dropped after 30 s,
+        // before the server closes it, while a pong delayed by a slow network still counts
+        const val DEAD_CONNECTION_GRACE_MILLIS = 10_000L
         const val FRESH_SECONDS = 250L
         const val SALT_MARGIN_SECONDS = 60L
         const val MIN_FUTURE_SALTS = 2

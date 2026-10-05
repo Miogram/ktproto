@@ -145,7 +145,9 @@ exits with status 1 if anything failed
   answer in between (a new session each time, the key stays; `SessionBehaviour.notFoundOnce`), a
   reconnect reported once with `SessionEvent.Connected` after the ping it sends at once (not the
   first connection, no `NewSession` for the same session; a ping does not move the updates, a
-  call does)
+  call does), the default 20 s ping and 35 s disconnect delay, and a connection whose incoming
+  data stops without a close (`SilenceableConnection`, test clock) kept 29 s and replaced after
+  31 s
 - `MessageIdsTest`: msg_id rules, clock going backwards, fraction encoding, time sync, ids of a
   new session after the offset moved back, seq_no
   rules, plain message codec (golden bytes of step 1), RPC error classification, handshake DC

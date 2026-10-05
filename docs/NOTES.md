@@ -69,6 +69,14 @@ see [decisions/](decisions/) for ADRs
   (journal 0066)
 - download and upload sessions close after `ClientConfig.fileSessionIdleMillis` (60 s) without a
   call and open again on demand; main sessions never close by themselves (journal 0067)
+- sessions ping every 20 s with `disconnect_delay` 35 and drop a connection after 30 s without
+  data (journal 0092). with 60 s / 75 s a connection a vpn or a network change had cut without
+  a reset went unnoticed for 75 s, and updates sent meanwhile went to it. the page
+  (/mtproto/service_messages#deferred-connection-closure--ping) gives a ping every 60 s with
+  75 s as an example and leaves the values to the client; 35 s leaves the same 15 s for a late
+  ping as the example. the 10 s grace covers a slow pong and stays under the delay, so the
+  client notices a dead connection before the server closes it. download and upload sessions
+  ping alike and still close after `fileSessionIdleMillis` without a call
 - ipv6 addresses are kept but only tried after every ipv4 address of the dc failed to connect;
   there is no switch to prefer them. an address that worked is tried first on reconnects
 - downloads send `cdn_supported` by default (`downloadFile(cdn = false)` turns it off). any cdn
