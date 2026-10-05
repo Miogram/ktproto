@@ -64,6 +64,13 @@ caller --invoke(fn)--> event channel --> session actor --encrypt--> transport --
 the actor is the only owner of msg_ids, seq_no, salts, pending requests and acks, so the
 session needs no locks; callers suspend on a `CompletableDeferred` per request
 
+`close()` (and a fatal error) end the session in the actor: pending requests fail with
+`SessionClosedException`, the actor's connection and the one the connection loop is opening or
+making a temporary key on are closed, then the event channel closes and the scope is cancelled.
+the loop hands its events over with `trySend` and stops when that fails, so a report racing the
+shutdown neither throws out of the scope nor leaves a connection open, and its state changes
+no longer replace `Closed`
+
 with perfect forward secrecy ([ADR 0006](decisions/0006-perfect-forward-secrecy.md)) the
 connection loop runs a temporary key exchange on each new connection that needs a key and hands
 the key to the actor with the connection:

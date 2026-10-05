@@ -46,6 +46,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -324,7 +325,7 @@ public class MtProtoSession(
                 t = next.transport
                 loopTransport = t
             } else {
-                stateFlow.value = SessionState.Connecting
+                loopState(SessionState.Connecting)
                 id = connectionIds.incrementAndGet()
                 t = try {
                     connect()
@@ -332,7 +333,7 @@ public class MtProtoSession(
                     throw e
                 } catch (e: Exception) {
                     log("connect failed: ${e.message}")
-                    stateFlow.value = SessionState.Disconnected
+                    loopState(SessionState.Disconnected)
                     backoff = pause(backoff)
                     continue
                 }
@@ -352,21 +353,22 @@ public class MtProtoSession(
                     } catch (e: Exception) {
                         log("temporary key exchange failed: ${e.message}")
                         t.close()
-                        stateFlow.value = SessionState.Disconnected
+                        loopState(SessionState.Disconnected)
                         backoff = pause(backoff)
                         continue
                     }
                 } else {
                     null
                 }
-                events.send(Event.Connected(t, id, temporary))
+                // a connection that opened while the session closed: nobody is going to use it
+                if (!report(Event.Connected(t, id, temporary))) return t.close()
             }
             try {
                 while (true) {
                     when (val packet = t.receive()) {
                         is TransportPacket.Payload -> {
                             backoff = config.reconnectDelayMillis
-                            events.send(Event.Incoming(packet.bytes, id))
+                            if (!report(Event.Incoming(packet.bytes, id))) return t.close()
                         }
                         is TransportPacket.QuickAck -> Unit
                         is TransportPacket.Error -> throw TransportErrorException(-packet.code)
@@ -382,17 +384,29 @@ public class MtProtoSession(
                     log("temporary key unknown to the server, creating a new one")
                     temporaryKeyNeeded = true
                 }
-                events.send(Event.Disconnected(id, e))
-                if (e.code == 404 && temporaryKeys == null) events.send(Event.NotFound(e))
+                if (!report(Event.Disconnected(id, e))) return
+                if (e.code == 404 && temporaryKeys == null) report(Event.NotFound(e))
             } catch (e: Exception) {
                 t.close()
-                events.send(Event.Disconnected(id, e))
+                if (!report(Event.Disconnected(id, e))) return
             }
             loopTransport = null
             // the actor closes the old connection only after handing over the next one
             handed = handoff.tryReceive().getOrNull()
             if (handed == null) backoff = pause(backoff)
         }
+    }
+
+    /**
+     * hands [event] from the connection loop to the actor; false once the session is closed, the
+     * only way to fail on an unbounded channel. `send` would throw there if the scope is not
+     * cancelled yet, and the exception would escape the scope
+     */
+    private fun report(event: Event): Boolean = events.trySend(event).isSuccess
+
+    /** a state change of the connection loop; [SessionState.Closed] stays */
+    private fun loopState(state: SessionState) {
+        stateFlow.update { if (it == SessionState.Closed) it else state }
     }
 
     /** waits [backoff] or until [reconnectNow]; returns the next backoff */
@@ -448,6 +462,7 @@ public class MtProtoSession(
     private suspend fun handle(event: Event) {
         if (closed) {
             if (event is Event.Send) event.pending.deferred.completeExceptionally(SessionClosedException())
+            if (event is Event.Connected) event.transport.close()
             if (event is Event.NextKeyReady) event.next.transport.close()
             return
         }
@@ -707,6 +722,8 @@ public class MtProtoSession(
         resendSameId.clear()
         transport?.close()
         transport = null
+        // the actor may not know it yet: a connection just opened or making a temporary key
+        loopTransport?.close()
         events.close()
         scope.cancel()
     }

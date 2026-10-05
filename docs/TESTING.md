@@ -150,6 +150,13 @@ exits with status 1 if anything failed
   new session after the offset moved back, seq_no
   rules, plain message codec (golden bytes of step 1), RPC error classification, handshake DC
   ids, built-in key fingerprints
+- `SessionCloseTest`: closing a session while its connection loop is busy, against fake
+  connections: 600 sessions whose loop reports the connection the shutdown closed 0 to 4 µs
+  after the close (before the event channel closes, between that and the cancellation of the
+  scope, after both) let no exception reach the uncaught exception handler; with reads and a
+  connect that cancellation does not end, like those of a socket, a connection whose connect
+  ends after `close` is closed, and `close` during a temporary key exchange closes its
+  connection, fails the pending call with `SessionClosedException` and leaves the state `Closed`
 - `TemporaryKeysTest`: pfs against the fake server: calls run on a bound temporary key and
   count as the permanent key, the binding goes first and initConnection follows once; a
   temporary key the server forgot is replaced and initConnection sent again without touching the
