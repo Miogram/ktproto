@@ -29,7 +29,8 @@ for android (minSdk 31), built to be tree-shakeable
   [the links page](https://core.telegram.org/api/links) into a typed `TelegramLink`, without
   the network
 - `UpdatesManager`: gap-free updates with pts, qts and seq checks, `updates.getDifference` and
-  `updates.getChannelDifference`, a saved update state that catches up after a restart
+  `updates.getChannelDifference`, a saved update state that catches up after a restart, and an
+  `updates.getState` check every 5 min that fetches a difference only when something was missed
 - `PeerCache`: access hashes of every user and channel the account sees, saved across
   restarts, with the [min](https://core.telegram.org/api/min) rules (`input*FromMessage`
   instead of unusable hashes), lookups by id, username and phone

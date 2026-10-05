@@ -87,7 +87,7 @@ class UpdatesManagerTest {
 
     private fun test(
         storage: UpdateStateStorage = InMemoryUpdateStateStorage(),
-        idleTimeoutMillis: Long = 15 * 60_000L,
+        stateCheckMillis: Long = 5 * 60_000L,
         block: suspend CoroutineScope.(Harness) -> Unit,
     ) = runBlocking {
         FakeCluster().use { cluster ->
@@ -95,7 +95,7 @@ class UpdatesManagerTest {
                 val client = TelegramClient(config(cluster))
                 client.connect()
                 client.login()
-                val harness = start(cluster, client, storage, idleTimeoutMillis)
+                val harness = start(cluster, client, storage, stateCheckMillis)
                 block(harness)
                 harness.stop()
                 client.close()
@@ -103,8 +103,8 @@ class UpdatesManagerTest {
         }
     }
 
-    private suspend fun CoroutineScope.start(cluster: FakeCluster, client: TelegramClient, storage: UpdateStateStorage, idleTimeoutMillis: Long = 15 * 60_000L): Harness {
-        val manager = UpdatesManager(client, storage, gapTimeoutMillis = 300, idleTimeoutMillis = idleTimeoutMillis)
+    private suspend fun CoroutineScope.start(cluster: FakeCluster, client: TelegramClient, storage: UpdateStateStorage, stateCheckMillis: Long = 5 * 60_000L): Harness {
+        val manager = UpdatesManager(client, storage, gapTimeoutMillis = 300, stateCheckMillis = stateCheckMillis)
         val received = Channel<UpdateEvent>(Channel.UNLIMITED)
         val collector = launch(start = CoroutineStart.UNDISPATCHED) { manager.events.collect { received.send(it) } }
         manager.start()
@@ -395,9 +395,25 @@ class UpdatesManagerTest {
     }
 
     @Test
-    fun idleTimeoutCatchesUp() = test(idleTimeoutMillis = 1_000) { h ->
+    fun thePeriodicStateCheckCatchesUpWhatWasNotPushed() = test(stateCheckMillis = 1_000) { h ->
+        val states = h.updates.stateRequests.get()
         h.updates.message(7, "quiet", push = false)
-        assertEquals(listOf("quiet"), h.texts(1))
+        // 1 s plus at most a fifth of it
+        val texts = withTimeout(3_000) { h.texts(1) }
+        assertEquals(listOf("quiet"), texts)
+        assertTrue(h.updates.stateRequests.get() > states, "found by updates.getState")
+        assertEquals(1, h.updates.differenceRequests.size)
+        withTimeout(5_000) { h.manager.state.first { it?.pts == h.updates.pts } }
+    }
+
+    @Test
+    fun thePeriodicStateCheckWithNothingMissedSendsOnlyGetState() = test(stateCheckMillis = 500) { h ->
+        val states = h.updates.stateRequests.get()
+        val saved = h.manager.state.value
+        withTimeout(5_000) { while (h.updates.stateRequests.get() < states + 3) delay(20) }
+        h.quiet(300)
+        assertEquals(emptyList(), h.updates.differenceRequests)
+        assertEquals(saved, h.manager.state.value, "getState does not move the local state")
     }
 
     @Test

@@ -177,6 +177,16 @@ see [decisions/](decisions/) for ADRs
   and a `new_session_created` the call after the report covers is not reported again
 - not logged in, nothing is sent after a reconnect: `updateLoginToken` of a qr login may miss
   a new connection, `qrLogin` renews its token at least once a minute and sees the result then
+- `UpdatesManager` asks `updates.getState` every `stateCheckMillis` (5 min) plus a random fifth
+  of it (0 to 60 s), while logged in, with a known state and the home dc connected, and calls
+  `updates.getDifference` only when the server's pts, qts or seq is ahead (journal 0093). the
+  answer never moves the local state: taking its pts would skip whatever was missed. pushes
+  queued while the call ran are applied before comparing, so traffic alone does not cause a
+  difference. it replaces the `getDifference` after 15 min without updates, which only ran on a
+  quiet account: a private message lost on a dead connection while a busy supergroup (its own
+  pts box) kept sending waited for the next private message to show the gap, and the check
+  costs five ints, not a difference. a disconnected client skips the check, the reconnect
+  catches up anyway (`ClientEvent.UpdatesGap`), and every catch-up starts the interval again
 
 ## peers
 

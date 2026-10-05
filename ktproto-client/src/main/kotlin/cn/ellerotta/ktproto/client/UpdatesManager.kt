@@ -104,6 +104,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
+import kotlin.random.Random
 
 /** what an [UpdatesManager] delivers */
 public sealed interface UpdateEvent {
@@ -144,8 +145,10 @@ public sealed interface UpdateEvent {
  * moves them (`Updates`, `messages.affectedMessages` and friends), drops duplicates, waits
  * [gapTimeoutMillis] for missing updates and then fills the gap with `updates.getDifference` or
  * `updates.getChannelDifference`. it also catches up on start, after the server started a new
- * session, after a reconnect of the home dc (which also makes the new connection the one telegram
- * sends updates to) and after [idleTimeoutMillis] without updates. the state goes to [storage]
+ * session and after a reconnect of the home dc (which also makes the new connection the one
+ * telegram sends updates to). every [stateCheckMillis] plus a random fifth of it (5 min plus
+ * 0 to 60 s by default), while logged in and connected, it asks `updates.getState` and fetches the
+ * difference only when the server's pts, qts or seq is ahead. the state goes to [storage]
  *
  * collect [events] before calling [start]. channels are learned from the `chats` of updates;
  * channels the app knows from elsewhere (dialogs) can be added with [rememberChannel]
@@ -154,7 +157,7 @@ public class UpdatesManager(
     private val client: TelegramClient,
     private val storage: UpdateStateStorage = InMemoryUpdateStateStorage(),
     private val gapTimeoutMillis: Long = 500,
-    private val idleTimeoutMillis: Long = 15 * 60_000L,
+    private val stateCheckMillis: Long = 5 * 60_000L,
     private val channelDifferenceLimit: Int = 100,
     private val channelPollMillis: Long = 1_000,
 ) {
@@ -218,7 +221,8 @@ public class UpdatesManager(
     private var needDifference = false
     private var retryAt = 0L
     private var backoff = MIN_BACKOFF
-    private var lastActivity = 0L
+    private var needCheck = false
+    private var checkAt = 0L
     private var dirty = false
     private var lastSave = 0L
     private val outUpdates = mutableListOf<TypeUpdate>()
@@ -298,7 +302,7 @@ public class UpdatesManager(
             }
             else -> needState = true
         }
-        lastActivity = now()
+        scheduleCheck()
         while (true) {
             work()
             flush()
@@ -322,10 +326,10 @@ public class UpdatesManager(
     }
 
     private fun nextWakeUp(): Long {
-        var at = lastActivity + idleTimeoutMillis
+        var at = checkAt
         deadlines.values.minOrNull()?.let { at = minOf(at, it) }
         if (known) polled.values.minOrNull()?.let { at = minOf(at, it) }
-        if (loggedIn && (needState || needDifference)) at = minOf(at, retryAt)
+        if (loggedIn && (needState || needDifference || needCheck)) at = minOf(at, retryAt)
         if (loggedIn && !needState && !needDifference) channelsBehind.minOfOrNull { channelRetryAt[it] ?: 0L }?.let { at = minOf(at, it) }
         if (dirty) at = minOf(at, lastSave + SAVE_INTERVAL)
         return at
@@ -333,9 +337,10 @@ public class UpdatesManager(
 
     private fun expire() {
         val time = now()
-        if (time - lastActivity >= idleTimeoutMillis) {
-            if (loggedIn && known) needDifference = true
-            lastActivity = time
+        if (time >= checkAt) {
+            // disconnected or already catching up: the reconnect or the difference covers it
+            if (loggedIn && known && !needState && !needDifference && client.state.value == ClientState.Ready) needCheck = true
+            scheduleCheck()
         }
         if (known) {
             polled.filterValues { it <= time }.keys.forEach { id ->
@@ -353,7 +358,6 @@ public class UpdatesManager(
     private suspend fun handle(input: Input) {
         when (input) {
             is Input.Push, is Input.Result -> {
-                lastActivity = now()
                 if (!loggedIn) return
                 if (!known) {
                     if (early.size < MAX_EARLY) early += input
@@ -409,6 +413,7 @@ public class UpdatesManager(
         polled.clear()
         needState = false
         needDifference = false
+        needCheck = false
         dirty = false
     }
 
@@ -447,6 +452,7 @@ public class UpdatesManager(
                     known = true
                     needState = false
                     needDifference = false
+                    caughtUp()
                     save()
                     val buffered = early.toList()
                     early.clear()
@@ -455,7 +461,17 @@ public class UpdatesManager(
                 needDifference -> {
                     difference()
                     needDifference = false
+                    caughtUp()
                     save()
+                }
+                needCheck -> {
+                    // the state only tells whether something was missed; the difference moves it
+                    val server = client.invoke(GetState)
+                    needCheck = false
+                    // pushes that came before the answer wait in the inbox: apply them before comparing
+                    while (true) handle(inbox.tryReceive().getOrNull() ?: break)
+                    val behind = server.pts > pts || server.qts > qts || server.seq > seq
+                    if (loggedIn && known && !needState && behind) needDifference = true else scheduleCheck()
                 }
             }
             backoff = MIN_BACKOFF
@@ -548,6 +564,16 @@ public class UpdatesManager(
     private fun retryLater() {
         retryAt = now() + backoff
         backoff = minOf(backoff * 2, MAX_BACKOFF)
+    }
+
+    private fun caughtUp() {
+        needCheck = false
+        scheduleCheck()
+    }
+
+    /** the next `updates.getState`, see https://core.telegram.org/api/updates */
+    private fun scheduleCheck() {
+        checkAt = now() + stateCheckMillis + Random.nextLong(stateCheckMillis / STATE_CHECK_JITTER_DIVISOR + 1)
     }
 
     private fun applyState(state: State) {
@@ -917,6 +943,8 @@ public class UpdatesManager(
         const val SEQ = -2L
         private const val MIN_BACKOFF = 1_000L
         private const val MAX_BACKOFF = 60_000L
+        // the state check waits its interval plus up to a fifth of it, so clients do not ask in step
+        private const val STATE_CHECK_JITTER_DIVISOR = 5
         private const val SAVE_INTERVAL = 1_000L
         private const val MAX_ROUNDS = 100
         // channels short-polled at once, https://core.telegram.org/api/updates#subscribing-to-updates-of-channels-supergroups
