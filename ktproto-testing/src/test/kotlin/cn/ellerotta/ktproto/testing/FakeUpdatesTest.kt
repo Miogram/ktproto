@@ -5,7 +5,9 @@ import cn.ellerotta.ktproto.api.functions.updates.GetDifference
 import cn.ellerotta.ktproto.api.functions.updates.GetState
 import cn.ellerotta.ktproto.api.types.ChannelMessagesFilterEmpty
 import cn.ellerotta.ktproto.api.types.InputChannel
+import cn.ellerotta.ktproto.api.types.Message
 import cn.ellerotta.ktproto.api.types.UpdateDeleteMessages
+import cn.ellerotta.ktproto.api.types.UpdateEditMessage
 import cn.ellerotta.ktproto.api.types.updates.ChannelDifference
 import cn.ellerotta.ktproto.api.types.updates.ChannelDifferenceEmpty
 import cn.ellerotta.ktproto.api.types.updates.ChannelDifferenceTooLong
@@ -43,12 +45,14 @@ class FakeUpdatesTest {
 
             updates.message(fromId = 7, text = "one", push = false)
             updates.deleteMessages(listOf(1, 2), push = false)
-            updates.message(fromId = 8, text = "two", push = false)
-            assertEquals(start.pts + 4, updates.pts)
+            val two = updates.message(fromId = 8, text = "two", push = false)
+            updates.editMessage(Message(id = two.id, fromId = two.fromId, peerId = two.peerId, date = two.date, editDate = two.date + 1, message = "two, edited"), push = false)
+            assertEquals(start.pts + 5, updates.pts)
 
             val difference = assertIs<Difference>(cluster.call(GetDifference(pts = start.pts, date = start.date, qts = 0)))
             assertEquals(listOf("one", "two"), difference.newMessages.map { (it as cn.ellerotta.ktproto.api.types.Message).message })
-            assertIs<UpdateDeleteMessages>(difference.otherUpdates.single())
+            assertIs<UpdateDeleteMessages>(difference.otherUpdates[0])
+            assertEquals("two, edited", (assertIs<UpdateEditMessage>(difference.otherUpdates[1]).message as Message).message)
             assertEquals(setOf(7L, 8L), difference.users.map { (it as cn.ellerotta.ktproto.api.types.User).id }.toSet())
             assertEquals(updates.pts, difference.state.pts)
             assertEquals(listOf(start.pts, start.pts), updates.differenceRequests)

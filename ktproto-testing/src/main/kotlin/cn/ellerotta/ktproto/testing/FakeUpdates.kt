@@ -30,6 +30,7 @@ import cn.ellerotta.ktproto.api.types.TypeUpdates
 import cn.ellerotta.ktproto.api.types.UpdateChannelTooLong
 import cn.ellerotta.ktproto.api.types.UpdateDeleteChannelMessages
 import cn.ellerotta.ktproto.api.types.UpdateDeleteMessages
+import cn.ellerotta.ktproto.api.types.UpdateEditMessage
 import cn.ellerotta.ktproto.api.types.UpdateNewChannelMessage
 import cn.ellerotta.ktproto.api.types.UpdateNewMessage
 import cn.ellerotta.ktproto.api.types.UpdatePtsChanged
@@ -166,6 +167,21 @@ public class FakeUpdates internal constructor(
             UpdateDeleteMessages(ids, pts, ids.size).also { events += Event(pts, ids.size, it, null) }
         }
         val pushed = UpdateShort(update, now())
+        last = pushed
+        if (push) push(pushed)
+    }
+
+    /**
+     * [message] edited, a common pts event (`updateEditMessage`) that `updates.getDifference` lists
+     * among its other updates; pushed in an `updates` container with [users], without a seq
+     */
+    public suspend fun editMessage(message: Message, users: List<User> = emptyList(), push: Boolean = true) {
+        val pushed = synchronized(lock) {
+            pts += 1
+            val update = UpdateEditMessage(message, pts, 1)
+            events += Event(pts, 1, update, null)
+            Updates(listOf(update), users, emptyList(), now(), 0)
+        }
         last = pushed
         if (push) push(pushed)
     }

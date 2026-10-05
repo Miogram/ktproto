@@ -200,8 +200,9 @@ exits with status 1 if anything failed
   permanent key or `msg_key`, `EXPIRES_AT_INVALID`, `TEMP_AUTH_KEY_EMPTY` for a permanent key,
   -404 for a forgotten temporary key
 - `FakeUpdatesTest`: the update boxes of `FakeCluster.updates` called without a client:
-  `updates.getState`, a difference with messages and other updates, slices, `differenceTooLong`,
-  channel differences, `channelDifferenceTooLong` and a wrong access hash
+  `updates.getState`, a difference with messages and other updates (a deletion, an edit from
+  `editMessage`), slices, `differenceTooLong`, channel differences, `channelDifferenceTooLong` and
+  a wrong access hash
 
 ### ktproto-client
 
