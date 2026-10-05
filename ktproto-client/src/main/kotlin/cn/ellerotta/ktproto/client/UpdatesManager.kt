@@ -287,7 +287,8 @@ public class UpdatesManager(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun run() {
-        loggedIn = client.userId != null
+        // the client may not have loaded its stored session yet: an app starts the manager at launch
+        loggedIn = client.loadedUserId() != null
         val saved = storage.load()
         when {
             !loggedIn -> if (saved != null) storage.clear()

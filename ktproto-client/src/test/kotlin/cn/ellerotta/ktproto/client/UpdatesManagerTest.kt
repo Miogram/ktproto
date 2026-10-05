@@ -401,6 +401,44 @@ class UpdatesManagerTest {
     }
 
     @Test
+    fun aManagerStartedBeforeTheStoredSessionLoadsFollowsTheLogin() = runBlocking {
+        // like an app: client and manager created at launch, before any call loads the stored session
+        val sessionFile = Files.createTempFile("ktproto", ".session").toFile().also { it.delete() }
+        val stateFile = Files.createTempFile("ktproto", ".updates").toFile().also { it.delete() }
+        FakeCluster().use { cluster ->
+            withTimeout(90_000) {
+                val first = TelegramClient(config(cluster).copy(storage = FileSessionStorage(sessionFile)))
+                first.connect()
+                first.login()
+                val h = start(cluster, first, FileUpdateStateStorage(stateFile))
+                h.updates.message(7, "seen", container = true)
+                assertEquals(listOf("seen"), h.texts(1))
+                h.stop()
+                first.close()
+                val saved = assertNotNull(FileUpdateStateStorage(stateFile).load())
+                cluster.updates.message(7, "while away", push = false)
+
+                val client = TelegramClient(config(cluster).copy(storage = FileSessionStorage(sessionFile)))
+                val manager = UpdatesManager(client, FileUpdateStateStorage(stateFile), gapTimeoutMillis = 300)
+                val received = Channel<UpdateEvent>(Channel.UNLIMITED)
+                val collector = launch(start = CoroutineStart.UNDISPATCHED) { manager.events.collect { received.send(it) } }
+                manager.start()
+                client.connect()
+                val second = Harness(cluster, client, manager, received, collector)
+                assertEquals(listOf("while away"), second.texts(1))
+                assertEquals(listOf(saved.pts), cluster.updates.differenceRequests)
+                second.updates.message(7, "live", container = true)
+                assertEquals(listOf("live"), second.texts(1))
+                second.stop()
+                client.close()
+            }
+        }
+        sessionFile.delete()
+        stateFile.delete()
+        Unit
+    }
+
+    @Test
     fun aRestartCatchesUpFromTheSavedState() = runBlocking {
         val file = Files.createTempFile("ktproto", ".updates").toFile().also { it.delete() }
         FakeCluster().use { cluster ->

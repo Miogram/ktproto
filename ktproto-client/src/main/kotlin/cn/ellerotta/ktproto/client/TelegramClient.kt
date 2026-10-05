@@ -362,6 +362,12 @@ public class TelegramClient(public val config: ClientConfig) {
         }
     }
 
+    /** the logged in user of the stored session, loaded from storage first if no call did that yet */
+    internal suspend fun loadedUserId(): Long? {
+        ensureLoaded()
+        return userId
+    }
+
     private suspend fun persist() {
         config.storage.save(lock.withLock { stored })
     }
