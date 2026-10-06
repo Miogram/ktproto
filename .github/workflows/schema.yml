@@ -14,13 +14,26 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: download the current schemas
-        run: scripts/update-schema.py
-      - name: fail when telegram published a new layer
+      - name: download the schemas from the configured source
+        run: scripts/update-schema.py --source-file schema/source.txt
+      - name: fail when the source changed
         run: |
           if ! git diff --quiet -- schema/; then
             git diff --stat -- schema/
-            grep -h "^// LAYER" schema/api.tl
+            grep -h "^// \(Source\|LAYER\)" schema/api.tl
             echo "::error::the tl schema changed, update it (see AGENTS.md, recipe 'update the tl schema')"
             exit 1
+          fi
+      - name: fail when core.telegram.org publishes a newer layer
+        if: ${{ !cancelled() }}
+        run: |
+          ours=$(sed -n 's|^// LAYER \([0-9]*\)$|\1|p' schema/api.tl)
+          official=$(scripts/update-schema.py --official-layer)
+          echo "schema/api.tl: layer $ours, core.telegram.org: layer $official"
+          if [ "$official" -gt "$ours" ]; then
+            echo "::error::core.telegram.org publishes layer $official, newer than $ours (see AGENTS.md, recipe 'update the tl schema')"
+            exit 1
+          fi
+          if [ -s schema/source.txt ] && [ "$official" -eq "$ours" ]; then
+            echo "::warning::core.telegram.org now publishes layer $official; delete schema/source.txt and update from there"
           fi

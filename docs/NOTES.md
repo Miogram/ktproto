@@ -18,6 +18,27 @@ contains `server_DH_params_ok#d0e8075c`. the generated code therefore represents
 `ServerDHParamsOk` class directly. a failed `req_DH_params` is reported by the server as a
 transport error (-404), which the transport layer surfaces
 
+### layer 229 is not on core.telegram.org
+
+core.telegram.org still serves layer 225 (https://core.telegram.org/api/layers lists 225 as the
+newest) while telegram's apps already speak 229. `schema/api.tl` therefore comes from a pinned
+commit of the TGScheme schema repository (`schema/source.txt`,
+https://github.com/TGScheme/Schema), a `.tl` file extracted from telegram's client apps.
+`scripts/update-schema.py` drops its comment lines and moves its trailing `// LAYER 229` into the
+header next to the source url. the weekly check compares against the pinned file and fails once
+core.telegram.org publishes a newer layer, and warns when it publishes the pinned one, so the pin
+goes away
+
+the file is a superset of what core.telegram.org lists: besides layer 229 it keeps constructors
+and methods the official page dropped long ago or never had (client-only or legacy):
+`userStatusHidden`, `premiumGiftOption`, `messages.webViewResult`, `updateTranscribeAudio`,
+`updateBotSubscriptionExpire` and `updateBotStarsSubscription` (both with a `qts`),
+`contacts.importCard`, `messages.forwardMessage`, `messages.getAllChats`, `messages.getStatsURL`,
+`folders.deleteFolder`, `messages.getWebViewResult`, `messages.setWebViewResult`,
+`payments.requestRecurringPayment`, and the old `kicked` flag of `chat`. they do not break the
+generator (0 skipped) and cost nothing in apps thanks to tree shaking, so the file is kept as
+published
+
 ### test DC addresses
 
 the docs say the test DC addresses are shown in the API development tools panel on

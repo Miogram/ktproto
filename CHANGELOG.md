@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SessionEvent.Connected`: a session reports each connection after its first once the server answered on it (with pfs once its temporary key is bound), and a new session it started on a connection; a reconnect pings at once so the report does not wait for a call
 - `FakeUpdates.editMessage`: an edited message as a common pts event (`updateEditMessage`), pushed in an `updates` container with the given users and listed among the other updates of `updates.getDifference`
 - `FakeTelegramServer.updatesConnections()` counts the open connections updates go to
+- `scripts/update-schema.py --url URL` takes the api schema from a pinned raw `.tl` file for a layer core.telegram.org does not publish yet, `--source-file schema/source.txt` from the url in that file, `--official-layer` prints the layer on core.telegram.org; the header of `schema/api.tl` records the source url and the layer
 
 ### Fixed
 
@@ -25,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `FakeTelegramServer.push` (and `FakeUpdates`) pushes like telegram: per auth key only to the connection that last carried an api call other than file transfers and `invokeWithoutUpdates`, not to every connection; pings and the binding of a temporary key do not count
 - sessions ping every 20 s with a 35 s `disconnect_delay` (was 60 s and 75 s, `SessionConfig.pingIntervalMillis`, `pingDisconnectDelaySeconds`) and drop a connection after the ping interval plus 10 s without data (30 s, was 75 s), so a connection a vpn or network change cut silently is replaced before the server gives up on it and before updates are lost to it
 - `UpdatesManager` asks `updates.getState` every 5 min plus a random 0 to 60 s while logged in and connected and fetches `updates.getDifference` only when the server's pts, qts or seq is ahead; the answer never moves the local state. the constructor parameter `stateCheckMillis` (default 300 s) replaces `idleTimeoutMillis`: the `getDifference` after 15 min without updates is gone, the check covers it and also finds an update lost while other boxes kept getting updates
+- `schema/api.tl` is layer 229 from a pinned commit of the TGScheme schema repository (`schema/source.txt`), since core.telegram.org still publishes 225
+- the weekly schema check compares against the pinned source while `schema/source.txt` is set, fails when core.telegram.org publishes a newer layer than ours and warns when it publishes the pinned one
 
 ## [0.2.0] - 2026-10-04
 

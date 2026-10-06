@@ -97,7 +97,7 @@ cd ../ktproto-poc && ./gradlew :app:testSandboxDebugUnitTest :app:assembleSandbo
 | `integration-tests` | `AuthKeyExchangeIT`, `ClientIT` against the real test dcs |
 | `samples/r8-probe` | app calling one method, proves tree shaking |
 | `build-logic` | convention plugins (`ktproto.version` generates `KtprotoVersion` from `gradle.properties` and git) and the tl parser and generator (`cn/ellerotta/ktproto/build/tl`) |
-| `schema/` | the tl schemas, updated by `scripts/update-schema.py` |
+| `schema/` | the tl schemas, updated by `scripts/update-schema.py`; `source.txt` pins the api schema url while a layer is not on core.telegram.org |
 | `docs/` | `PLAN.md`, `PROGRESS.md`, `ARCHITECTURE.md`, `PROTOCOL.md`, `TESTING.md`, `NOTES.md`, `decisions/`, `journal/` |
 
 ## how the client works, in one paragraph
@@ -113,11 +113,18 @@ bytes on `rawUpdates` and are decoded by the `updates()` extension. see `docs/AR
 
 **update the tl schema (new layer)**
 
-1. `scripts/update-schema.py`, then `git diff schema/` and read what changed
-2. `./gradlew -p build-logic test build`; fix generator issues in `build-logic`, not in output
+1. `scripts/update-schema.py --source-file schema/source.txt`, then `git diff schema/` and read
+   what changed. the api schema comes from core.telegram.org unless `schema/source.txt` holds a
+   pinned url (a raw `.tl` file for a layer telegram has not published there yet, e.g. a commit
+   of https://github.com/TGScheme/Schema); `--url URL` pins a new one, write the same url into
+   `schema/source.txt`. once core.telegram.org publishes the pinned layer (the weekly check
+   warns), delete `schema/source.txt` and run the script without it. the first two lines of
+   `api.tl` record the source and the layer
+2. `./gradlew -p build-logic test build`; fix generator issues in `build-logic`, not in output.
+   read `ktproto-api/build/reports/tl/tl-generation.txt`: the skipped list must be empty
 3. if a constructor used by `ktproto-client` or the app changed shape, fix the call sites
 4. run `scripts/check-all.sh --no-integration` (round trips cover every constructor) and the app
-5. update the layer number in README and the changelog
+5. update the layer number in README, PROTOCOL and the changelog
 
 **add a client feature (e.g. a helper over several rpcs)**
 
@@ -227,7 +234,8 @@ commit) before starting the next
 ### p2
 
 8. **store the server salt: done** (`StoredSession.salts`, journal 0040)
-9. **schema cadence: done** (`.github/workflows/schema.yml`, journal 0035)
+9. **schema cadence: done** (`.github/workflows/schema.yml`, journal 0035; pinned sources,
+   journal 0095)
 10. **kotlin multiplatform** (only if asked): the protocol modules are jvm only because crypto
     uses `javax.crypto` and transport uses `java.net`. it would need expect/actual for aes, sha,
     random and sockets. do not start this without a decision record
