@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `FakeUpdates.editMessage`: an edited message as a common pts event (`updateEditMessage`), pushed in an `updates` container with the given users and listed among the other updates of `updates.getDifference`
 - `FakeTelegramServer.updatesConnections()` counts the open connections updates go to
 - `scripts/update-schema.py --url URL` takes the api schema from a pinned raw `.tl` file for a layer core.telegram.org does not publish yet, `--source-file schema/source.txt` from the url in that file, `--official-layer` prints the layer on core.telegram.org; the header of `schema/api.tl` records the source url and the layer
+- `FakeUpdates` answers `channels.joinChannel` and `messages.importChatInvite` (hashes in `invites`) with `messages.chatInviteJoinResultOk`, or `messages.chatInviteJoinResultWebView` for channels in `joinGuards`
 
 ### Fixed
 
@@ -28,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `UpdatesManager` asks `updates.getState` every 5 min plus a random 0 to 60 s while logged in and connected and fetches `updates.getDifference` only when the server's pts, qts or seq is ahead; the answer never moves the local state. the constructor parameter `stateCheckMillis` (default 300 s) replaces `idleTimeoutMillis`: the `getDifference` after 15 min without updates is gone, the check covers it and also finds an update lost while other boxes kept getting updates
 - `schema/api.tl` is layer 229 from a pinned commit of the TGScheme schema repository (`schema/source.txt`), since core.telegram.org still publishes 225
 - the weekly schema check compares against the pinned source while `schema/source.txt` is set, fails when core.telegram.org publishes a newer layer than ours and warns when it publishes the pinned one
+- `ktproto-api` is layer 229 (1663 constructors, 821 functions): rich messages, ephemeral messages, communities, keyboard buttons as `keyboardButton` with a `ButtonType` and inline rows of `keyboardInlineButton` with an `InlineButtonType` (`TypeKeyboardButton` and the `keyboardButton*` subclasses are gone), `messages.importChatInvite` and `channels.joinChannel` returning `messages.ChatInviteJoinResult`; the session sends `invokeWithLayer(229, ...)`
+- `UpdatesManager` and `PeerCache` read the updates inside `messages.chatInviteJoinResultOk`, so a join moves pts and its chats get their access hashes; `UpdatesManager` sequences the qts updates `updateBotStarsSubscription` and `updateBotSubscriptionExpire`
+- `PeerCache` keeps the access hashes of `community` and `communityForbidden` with the channels, since communities are addressed by `InputChannel`
 
 ## [0.2.0] - 2026-10-04
 

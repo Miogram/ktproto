@@ -1,8 +1,10 @@
 package cn.ellerotta.ktproto.testing
 
 import cn.ellerotta.ktproto.api.functions.channels.DeleteMessages as DeleteChannelMessages
+import cn.ellerotta.ktproto.api.functions.channels.JoinChannel
 import cn.ellerotta.ktproto.api.functions.messages.GetDialogs
 import cn.ellerotta.ktproto.api.functions.messages.GetHistory
+import cn.ellerotta.ktproto.api.functions.messages.ImportChatInvite
 import cn.ellerotta.ktproto.api.functions.messages.ReadHistory
 import cn.ellerotta.ktproto.api.functions.messages.SendMessage
 import cn.ellerotta.ktproto.api.functions.updates.GetChannelDifference
@@ -19,6 +21,8 @@ import cn.ellerotta.ktproto.api.types.InputPeerSelf
 import cn.ellerotta.ktproto.api.types.InputPeerUser
 import cn.ellerotta.ktproto.api.types.InputPeerUserFromMessage
 import cn.ellerotta.ktproto.api.types.Message
+import cn.ellerotta.ktproto.api.types.MessageActionChatAddUser
+import cn.ellerotta.ktproto.api.types.MessageService
 import cn.ellerotta.ktproto.api.types.PeerChannel
 import cn.ellerotta.ktproto.api.types.PeerChat
 import cn.ellerotta.ktproto.api.types.PeerNotifySettings
@@ -27,6 +31,7 @@ import cn.ellerotta.ktproto.api.types.TypeInputPeer
 import cn.ellerotta.ktproto.api.types.TypePeer
 import cn.ellerotta.ktproto.api.types.TypeUpdate
 import cn.ellerotta.ktproto.api.types.TypeUpdates
+import cn.ellerotta.ktproto.api.types.UpdateChannel
 import cn.ellerotta.ktproto.api.types.UpdateChannelTooLong
 import cn.ellerotta.ktproto.api.types.UpdateDeleteChannelMessages
 import cn.ellerotta.ktproto.api.types.UpdateDeleteMessages
@@ -42,8 +47,11 @@ import cn.ellerotta.ktproto.api.types.Updates
 import cn.ellerotta.ktproto.api.types.UpdatesTooLong
 import cn.ellerotta.ktproto.api.types.User
 import cn.ellerotta.ktproto.api.types.messages.AffectedMessages
+import cn.ellerotta.ktproto.api.types.messages.ChatInviteJoinResultOk
+import cn.ellerotta.ktproto.api.types.messages.ChatInviteJoinResultWebView
 import cn.ellerotta.ktproto.api.types.messages.Dialogs
 import cn.ellerotta.ktproto.api.types.messages.Messages
+import cn.ellerotta.ktproto.api.types.messages.TypeChatInviteJoinResult
 import cn.ellerotta.ktproto.api.types.updates.ChannelDifference
 import cn.ellerotta.ktproto.api.types.updates.ChannelDifferenceEmpty
 import cn.ellerotta.ktproto.api.types.updates.ChannelDifferenceTooLong
@@ -67,6 +75,7 @@ import java.util.concurrent.atomic.AtomicInteger
 public class FakeUpdates internal constructor(
     private val servers: List<FakeTelegramServer>,
     private val revoked: (authKeyId: Long) -> String? = { null },
+    private val account: (authKeyId: Long) -> Long? = { null },
 ) {
     private class Event(val pts: Int, val count: Int, val update: TypeUpdate, val message: Message?)
 
@@ -113,6 +122,12 @@ public class FakeUpdates internal constructor(
 
     /** every `updates.getChannelDifference` request as `channel id to pts`, in order */
     public val channelDifferenceRequests: MutableList<Pair<Long, Int>> = CopyOnWriteArrayList()
+
+    /** invite link hashes `messages.importChatInvite` accepts, with the channel each joins */
+    public val invites: MutableMap<String, Long> = ConcurrentHashMap()
+
+    /** channels whose joins a guard bot checks first, with the bot's id: joins answer `messages.chatInviteJoinResultWebView` */
+    public val joinGuards: MutableMap<Long, Long> = ConcurrentHashMap()
 
     private fun now() = (System.currentTimeMillis() / 1000).toInt()
 
@@ -296,8 +311,41 @@ public class FakeUpdates internal constructor(
                 FakeAnswer.Result(AffectedMessages(channel.pts, call.id.size))
             }
         }
+        // since layer 229 both joins answer messages.ChatInviteJoinResult
+        on(JoinChannel.CONSTRUCTOR_ID) { request ->
+            val input = JoinChannel.decode(request).channel as? InputChannel
+            val known = synchronized(lock) { input?.let { channels[it.channelId] }?.takeIf { it.accessHash == input.accessHash } }
+                ?: return@on FakeAnswer.Error(400, "CHANNEL_INVALID")
+            FakeAnswer.Result(join(known.id, account(authKeyId)))
+        }
+        on(ImportChatInvite.CONSTRUCTOR_ID) { request ->
+            val channelId = invites[ImportChatInvite.decode(request).hash] ?: return@on FakeAnswer.Error(400, "INVITE_HASH_INVALID")
+            FakeAnswer.Result(join(channelId, account(authKeyId)))
+        }
         rpc.on(GetDialogs.CONSTRUCTOR_ID) { FakeAnswer.Result(synchronized(lock) { dialogs() }) }
         rpc.on(GetHistory.CONSTRUCTOR_ID) { request -> synchronized(lock) { history(GetHistory.decode(request)) } }
+    }
+
+    /**
+     * the answer to a join of [channelId]: the web view of its guard bot when [joinGuards] has one,
+     * otherwise `updateChannel` with the channel and, in a supergroup, the service message of the
+     * join as the channel's next pts event
+     */
+    private fun join(channelId: Long, self: Long?): TypeChatInviteJoinResult {
+        val bot = joinGuards[channelId]
+        if (bot != null) return ChatInviteJoinResultWebView(botId = bot, queryId = channelId * 13, users = listOf(user(bot)))
+        return synchronized(lock) {
+            val channel = channels.getValue(channelId)
+            val updates = mutableListOf<TypeUpdate>(UpdateChannel(channelId))
+            if (channel.megagroup && self != null) {
+                channel.pts += 1
+                val joined = MessageService(id = channel.pts, fromId = PeerUser(self), peerId = PeerChannel(channelId), date = now(), action = MessageActionChatAddUser(listOf(self)))
+                val update = UpdateNewChannelMessage(joined, channel.pts, 1)
+                channel.events += Event(channel.pts, 1, update, null)
+                updates += update
+            }
+            ChatInviteJoinResultOk(Updates(updates, emptyList(), listOf(channelOf(channel)), now(), 0))
+        }
     }
 
     /** every chat with its newest message: private chats with full users, channels and groups with min senders */

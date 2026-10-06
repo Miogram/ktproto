@@ -20,8 +20,11 @@ coverage and test summaries. ci (`.github/workflows/ci.yml`) runs the same scrip
 ## schema check
 
 `.github/workflows/schema.yml` runs every monday (and on demand): it downloads the schemas with
-`scripts/update-schema.py` and fails when `schema/` changed, so a new layer is noticed. run the
-same locally: `scripts/update-schema.py && git diff --stat -- schema/`
+`scripts/update-schema.py --source-file schema/source.txt` (core.telegram.org, or the pinned url
+in `schema/source.txt`) and fails when `schema/` changed; it also fails when core.telegram.org
+publishes a layer newer than `schema/api.tl` and warns when it publishes the pinned one. run the
+same locally: `scripts/update-schema.py --source-file schema/source.txt && git diff --stat -- schema/`
+and `scripts/update-schema.py --official-layer`
 
 ## published artifacts
 
@@ -201,8 +204,10 @@ exits with status 1 if anything failed
   -404 for a forgotten temporary key
 - `FakeUpdatesTest`: the update boxes of `FakeCluster.updates` called without a client:
   `updates.getState`, a difference with messages and other updates (a deletion, an edit from
-  `editMessage`), slices, `differenceTooLong`, channel differences, `channelDifferenceTooLong` and
-  a wrong access hash
+  `editMessage`), slices, `differenceTooLong`, channel differences, `channelDifferenceTooLong`, a
+  wrong access hash, and joins: `channels.joinChannel` and `messages.importChatInvite`
+  (`invites`) answering `messages.chatInviteJoinResultOk` with `updateChannel`, their errors, and
+  `messages.chatInviteJoinResultWebView` for a channel with a guard bot (`joinGuards`)
 
 ### ktproto-client
 
@@ -279,7 +284,9 @@ exits with status 1 if anything failed
   `updatePtsChanged` (`FakeUpdates.ptsChanged`) followed by `updates.getState`, a pts gap filled by `updates.getDifference`,
   a seq gap and `updatesTooLong`, rpc results (`updateShortSentMessage`,
   `messages.affectedMessages`) moving pts without a difference, the `affectedMessages` of
-  `channels.deleteMessages` moving the channel's pts (the fake answers it), a channel pts the
+  `channels.deleteMessages` moving the channel's pts (the fake answers it), the
+  `messages.chatInviteJoinResultOk` of `channels.joinChannel` moving a supergroup's pts with the
+  service message of the join, a channel pts the
   fake refuses with `PERSISTENT_TIMESTAMP_INVALID` resetting that channel only (`ChannelResync`,
   one request, no `updates.getState`), a channel failing with `PERSISTENT_TIMESTAMP_OUTDATED` not
   holding back another channel or the common difference and fetched once it recovers, a channel
@@ -306,7 +313,9 @@ exits with status 1 if anything failed
   full hash of another and reached through its message while its min hash is rejected, a restart
   from the peer file (before `connect`), another account on the same file, an encrypted file with
   the right and a wrong key, log out clearing the peers and their file, and peers learned from
-  `UpdatesManager` events (containers, channel posts, a difference)
+  `UpdatesManager` events (containers, channel posts, a difference), communities and community
+  forbidden from `communities.getJoinedCommunities` as `InputChannel`s, and a supergroup joined
+  through `messages.importChatInvite` (`messages.chatInviteJoinResultOk`)
 - `PushTest`: a payload encrypted by `encryptPushPayload` (`ktproto-testing`, written from
   /api/push-updates#notification-encryption) decrypted into its typed fields, a push without a
   `data` object and with `custom` as a json string, a flipped bit in `msg_key` or the

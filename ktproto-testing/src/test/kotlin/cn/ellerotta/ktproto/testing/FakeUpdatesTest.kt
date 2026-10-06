@@ -1,13 +1,19 @@
 package cn.ellerotta.ktproto.testing
 
+import cn.ellerotta.ktproto.api.functions.channels.JoinChannel
+import cn.ellerotta.ktproto.api.functions.messages.ImportChatInvite
 import cn.ellerotta.ktproto.api.functions.updates.GetChannelDifference
 import cn.ellerotta.ktproto.api.functions.updates.GetDifference
 import cn.ellerotta.ktproto.api.functions.updates.GetState
 import cn.ellerotta.ktproto.api.types.ChannelMessagesFilterEmpty
 import cn.ellerotta.ktproto.api.types.InputChannel
 import cn.ellerotta.ktproto.api.types.Message
+import cn.ellerotta.ktproto.api.types.UpdateChannel
 import cn.ellerotta.ktproto.api.types.UpdateDeleteMessages
 import cn.ellerotta.ktproto.api.types.UpdateEditMessage
+import cn.ellerotta.ktproto.api.types.Updates
+import cn.ellerotta.ktproto.api.types.messages.ChatInviteJoinResultOk
+import cn.ellerotta.ktproto.api.types.messages.ChatInviteJoinResultWebView
 import cn.ellerotta.ktproto.api.types.updates.ChannelDifference
 import cn.ellerotta.ktproto.api.types.updates.ChannelDifferenceEmpty
 import cn.ellerotta.ktproto.api.types.updates.ChannelDifferenceTooLong
@@ -97,6 +103,28 @@ class FakeUpdatesTest {
 
             val wrongHash = cluster.call(GetChannelDifference(channel = InputChannel(100, 1), filter = ChannelMessagesFilterEmpty, pts = 1, limit = 100))
             assertEquals(FakeAnswer.Error(400, "CHANNEL_INVALID"), wrongHash)
+        }
+    }
+
+    @Test
+    fun joinsAnswerAJoinResult() = runBlocking {
+        FakeCluster().use { cluster ->
+            val updates = cluster.updates
+            val channel = updates.channel(100)
+            val joined = assertIs<ChatInviteJoinResultOk>(cluster.call(JoinChannel(InputChannel(channel.id, channel.accessHash!!))))
+            val box = assertIs<Updates>(joined.updates)
+            assertEquals(100, assertIs<UpdateChannel>(box.updates.single()).channelId)
+            assertEquals(listOf(100L), box.chats.map { (it as cn.ellerotta.ktproto.api.types.Channel).id })
+            assertEquals(FakeAnswer.Error(400, "CHANNEL_INVALID"), cluster.call(JoinChannel(InputChannel(100, 1))))
+
+            updates.invites["abc"] = 100
+            assertIs<ChatInviteJoinResultOk>(cluster.call(ImportChatInvite("abc")))
+            assertEquals(FakeAnswer.Error(400, "INVITE_HASH_INVALID"), cluster.call(ImportChatInvite("nope")))
+
+            updates.joinGuards[100] = 9
+            val check = assertIs<ChatInviteJoinResultWebView>(cluster.call(ImportChatInvite("abc")))
+            assertEquals(9, check.botId)
+            assertEquals(listOf(9L), check.users.map { (it as cn.ellerotta.ktproto.api.types.User).id })
         }
     }
 }

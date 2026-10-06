@@ -2,6 +2,8 @@ package cn.ellerotta.ktproto.client
 
 import cn.ellerotta.ktproto.api.types.Channel
 import cn.ellerotta.ktproto.api.types.ChannelForbidden
+import cn.ellerotta.ktproto.api.types.Community
+import cn.ellerotta.ktproto.api.types.CommunityForbidden
 import cn.ellerotta.ktproto.api.types.InputChannel
 import cn.ellerotta.ktproto.api.types.InputChannelFromMessage
 import cn.ellerotta.ktproto.api.types.InputPeerChannel
@@ -37,6 +39,7 @@ import cn.ellerotta.ktproto.api.types.WithChats
 import cn.ellerotta.ktproto.api.types.WithMessages
 import cn.ellerotta.ktproto.api.types.WithUsers
 import cn.ellerotta.ktproto.api.types.auth.Authorization
+import cn.ellerotta.ktproto.api.types.messages.ChatInviteJoinResultOk
 import cn.ellerotta.ktproto.tl.TlDecodeException
 import cn.ellerotta.ktproto.tl.TlFunction
 import cn.ellerotta.ktproto.tl.TlReader
@@ -214,6 +217,8 @@ public class PeerCache(
     private fun learn(value: Any?) {
         val self = client.userId ?: return
         when (value) {
+            // messages.importChatInvite and channels.joinChannel wrap the updates of a join
+            is ChatInviteJoinResultOk -> learn(value.updates)
             is UpdateEvent.Batch -> update(self) {
                 value.users.forEach(::rememberUser)
                 value.chats.forEach(::rememberChat)
@@ -327,6 +332,17 @@ public class PeerCache(
             is ChannelForbidden -> {
                 val entry = channels.getOrPut(chat.id) { changed = true; Entry(channel = true, id = chat.id) }
                 setHash(entry, chat.accessHash, minHash = false)
+                setMin(entry, false)
+            }
+            // communities are addressed as InputChannel with their id (communities.*, inputNotifyCommunity)
+            is Community -> {
+                val entry = channels.getOrPut(chat.id) { changed = true; Entry(channel = true, id = chat.id) }
+                chat.accessHash?.let { hash -> if (!chat.min || entry.accessHash == null || entry.minHash) setHash(entry, hash, chat.min) }
+                if (!chat.min || entry.min) setMin(entry, chat.min)
+            }
+            is CommunityForbidden -> {
+                val entry = channels.getOrPut(chat.id) { changed = true; Entry(channel = true, id = chat.id) }
+                chat.accessHash?.let { setHash(entry, it, minHash = false) }
                 setMin(entry, false)
             }
             else -> Unit

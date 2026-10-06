@@ -69,7 +69,7 @@ public class FakeCluster(
     private val revokedKeys = ConcurrentHashMap<Long, String>() // auth key id -> 401 error
 
     /** the update boxes of the account, see [FakeUpdates] */
-    public val updates: FakeUpdates = FakeUpdates(servers) { revokedKeys[it] }
+    public val updates: FakeUpdates = FakeUpdates(servers, revoked = { revokedKeys[it] }, account = { authorizedKeys[it] })
 
     /** registered push devices and encrypted pushes for them, see [FakePush] */
     public val push: FakePush = FakePush()

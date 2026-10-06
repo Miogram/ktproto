@@ -37,7 +37,8 @@ and methods the official page dropped long ago or never had (client-only or lega
 `folders.deleteFolder`, `messages.getWebViewResult`, `messages.setWebViewResult`,
 `payments.requestRecurringPayment`, and the old `kicked` flag of `chat`. they do not break the
 generator (0 skipped) and cost nothing in apps thanks to tree shaking, so the file is kept as
-published
+published. `updateBotStarsSubscription` and `updateBotSubscriptionExpire` carry a `qts`, so
+`UpdatesManager` sequences them like the other qts updates
 
 ### test DC addresses
 
@@ -222,6 +223,14 @@ see [decisions/](decisions/) for ADRs
   mentions through `messageEntityMentionName` are not used. without a context the lookup is
   null, never a guessed hash or 0
 - basic groups need no hash: `inputPeer(PeerChat(id))` is always `inputPeerChat`
+- communities (layer 229, `community`, `communityForbidden`) have no peer or input peer of their
+  own: `communities.*`, `inputNotifyCommunity` and `inputDialogPeerCommunity` take an
+  `InputChannel` with the community's id, so their access hashes are kept with the channels and
+  `inputChannel(id)` serves them
+- `messages.importChatInvite` and `channels.joinChannel` return
+  `messages.chatInviteJoinResultOk` since layer 229; the cache and `UpdatesManager` read the
+  `updates` inside it like any other `Updates` result. `messages.chatInviteJoinResultWebView`
+  (a guard bot checks the join first) carries only users, which the cache keeps
 - the cache stores its owner's user id. a client that is not loaded yet (before `connect`)
   reports no user, so the saved entries are served until the client says another user is
   logged in; a different user gets nothing and the first result or login event of that user

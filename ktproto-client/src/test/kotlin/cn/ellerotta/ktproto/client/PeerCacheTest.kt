@@ -3,9 +3,14 @@ package cn.ellerotta.ktproto.client
 import cn.ellerotta.ktproto.api.functions.auth.LogOut
 import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
+import cn.ellerotta.ktproto.api.functions.communities.GetJoinedCommunities
 import cn.ellerotta.ktproto.api.functions.messages.GetDialogs
 import cn.ellerotta.ktproto.api.functions.messages.GetHistory
+import cn.ellerotta.ktproto.api.functions.messages.ImportChatInvite
+import cn.ellerotta.ktproto.api.types.ChatPhotoEmpty
 import cn.ellerotta.ktproto.api.types.CodeSettings
+import cn.ellerotta.ktproto.api.types.Community
+import cn.ellerotta.ktproto.api.types.CommunityForbidden
 import cn.ellerotta.ktproto.api.types.InputChannel
 import cn.ellerotta.ktproto.api.types.InputPeerChannel
 import cn.ellerotta.ktproto.api.types.InputPeerEmpty
@@ -19,9 +24,11 @@ import cn.ellerotta.ktproto.api.types.PeerChannel
 import cn.ellerotta.ktproto.api.types.PeerUser
 import cn.ellerotta.ktproto.api.types.TypeInputPeer
 import cn.ellerotta.ktproto.api.types.auth.SentCode
+import cn.ellerotta.ktproto.api.types.messages.Chats
 import cn.ellerotta.ktproto.api.types.messages.Messages
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.SessionConfig
+import cn.ellerotta.ktproto.testing.FakeAnswer
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.delay
@@ -218,6 +225,29 @@ class PeerCacheTest {
         assertEquals(InputPeerUser(602, 602 * 3), eventually { peers.inputPeer(PeerUser(602)) })
         assertTrue(cluster.updates.differenceRequests.isNotEmpty())
         manager.close()
+        peers.close()
+        client.close()
+    }
+
+    @Test
+    fun communitiesAndJoinedChatsGiveUsablePeers() = test { cluster ->
+        cluster.servers.forEach { server ->
+            server.rpc.on(GetJoinedCommunities.CONSTRUCTOR_ID) {
+                FakeAnswer.Result(Chats(listOf(Community(id = 800, accessHash = 88, title = "Community", photo = ChatPhotoEmpty, date = 0), CommunityForbidden(id = 801, accessHash = 81, title = "Gone"))))
+            }
+        }
+        cluster.updates.megagroup(300)
+        cluster.updates.invites["join"] = 300
+        val client = loggedIn(cluster)
+        val peers = PeerCache(client).also { it.start() }
+
+        client.invoke(GetJoinedCommunities)
+        // communities are addressed like channels (communities.*, inputNotifyCommunity take an InputChannel)
+        assertEquals(InputChannel(800, 88), peers.inputChannel(800))
+        assertEquals(InputChannel(801, 81), peers.inputChannel(801))
+        // a join answers messages.chatInviteJoinResultOk with the updates that bring the group
+        client.invoke(ImportChatInvite("join"))
+        assertEquals(InputPeerChannel(300, 300 * 11), peers.inputPeer(PeerChannel(300)))
         peers.close()
         client.close()
     }

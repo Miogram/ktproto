@@ -5,7 +5,7 @@
 a pure kotlin implementation of telegram's [mtproto 2.0](https://core.telegram.org/mtproto)
 for android (minSdk 31), built to be tree-shakeable
 
-- tl runtime and a code generator for the current schema (layer 225, 1569 constructors and 783
+- tl runtime and a code generator for the current schema (layer 229, 1663 constructors and 821
   methods), with no constructor registry and no reflection, so r8 keeps only what an app calls
 - auth key exchange with every check of the security guidelines, perfect forward secrecy with
   temporary keys bound by `auth.bindTempAuthKey` (on by default)

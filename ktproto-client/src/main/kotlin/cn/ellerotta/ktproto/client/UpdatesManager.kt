@@ -41,7 +41,9 @@ import cn.ellerotta.ktproto.api.types.UpdateBotMessageReaction
 import cn.ellerotta.ktproto.api.types.UpdateBotMessageReactions
 import cn.ellerotta.ktproto.api.types.UpdateBotNewBusinessMessage
 import cn.ellerotta.ktproto.api.types.UpdateBotPurchasedPaidMedia
+import cn.ellerotta.ktproto.api.types.UpdateBotStarsSubscription
 import cn.ellerotta.ktproto.api.types.UpdateBotStopped
+import cn.ellerotta.ktproto.api.types.UpdateBotSubscriptionExpire
 import cn.ellerotta.ktproto.api.types.UpdateChannelParticipant
 import cn.ellerotta.ktproto.api.types.UpdateChannelTooLong
 import cn.ellerotta.ktproto.api.types.UpdateChannelWebPage
@@ -75,6 +77,7 @@ import cn.ellerotta.ktproto.api.types.WithUsers
 import cn.ellerotta.ktproto.api.types.messages.AffectedFoundMessages
 import cn.ellerotta.ktproto.api.types.messages.AffectedHistory
 import cn.ellerotta.ktproto.api.types.messages.AffectedMessages
+import cn.ellerotta.ktproto.api.types.messages.ChatInviteJoinResultOk
 import cn.ellerotta.ktproto.api.types.updates.ChannelDifference
 import cn.ellerotta.ktproto.api.types.updates.ChannelDifferenceEmpty
 import cn.ellerotta.ktproto.api.types.updates.ChannelDifferenceTooLong
@@ -180,7 +183,9 @@ public class UpdatesManager(
     private val inbox = Inbox<Input>(Inbox.UNLIMITED)
     private val eventFlow = MutableSharedFlow<UpdateEvent>(extraBufferCapacity = 1024)
     private val stateFlow = MutableStateFlow<UpdateState?>(null)
-    private val listener: (TlFunction<*>, Any?) -> Unit = { function, result ->
+    private val listener: (TlFunction<*>, Any?) -> Unit = { function, value ->
+        // messages.importChatInvite and channels.joinChannel wrap the updates of a join
+        val result = if (value is ChatInviteJoinResultOk) value.updates else value
         if (result is TypeUpdates || result is AffectedMessages || result is AffectedHistory || result is AffectedFoundMessages) {
             inbox.trySend(Input.Result(result, affectedChannel(function)))
         } else if (result is WithUsers || result is WithChats) {
@@ -995,6 +1000,8 @@ internal fun ptsInfo(update: TypeUpdate): PtsInfo? {
         is UpdateBotPurchasedPaidMedia -> PtsInfo(qts, update.qts, 1)
         is UpdateManagedBot -> PtsInfo(qts, update.qts, 1)
         is UpdateBotGuestChatQuery -> PtsInfo(qts, update.qts, 1)
+        is UpdateBotStarsSubscription -> PtsInfo(qts, update.qts, 1)
+        is UpdateBotSubscriptionExpire -> PtsInfo(qts, update.qts, 1)
         else -> null
     }
 }
@@ -1044,4 +1051,6 @@ private fun chatId(chat: TypeChat): Long = when (chat) {
     is cn.ellerotta.ktproto.api.types.ChatForbidden -> chat.id
     is cn.ellerotta.ktproto.api.types.ChannelForbidden -> chat.id
     is cn.ellerotta.ktproto.api.types.ChatEmpty -> chat.id
+    is cn.ellerotta.ktproto.api.types.Community -> chat.id
+    is cn.ellerotta.ktproto.api.types.CommunityForbidden -> chat.id
 }

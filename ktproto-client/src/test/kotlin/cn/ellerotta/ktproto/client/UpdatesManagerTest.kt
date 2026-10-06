@@ -4,6 +4,7 @@ import cn.ellerotta.ktproto.api.functions.auth.LogOut
 import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
 import cn.ellerotta.ktproto.api.functions.channels.DeleteMessages as DeleteChannelMessages
+import cn.ellerotta.ktproto.api.functions.channels.JoinChannel
 import cn.ellerotta.ktproto.api.functions.messages.ReadHistory
 import cn.ellerotta.ktproto.api.functions.messages.SendMessage
 import cn.ellerotta.ktproto.api.types.CodeSettings
@@ -17,6 +18,7 @@ import cn.ellerotta.ktproto.api.types.UpdateNewChannelMessage
 import cn.ellerotta.ktproto.api.types.UpdateNewMessage
 import cn.ellerotta.ktproto.api.types.User
 import cn.ellerotta.ktproto.api.types.auth.SentCode
+import cn.ellerotta.ktproto.api.types.messages.ChatInviteJoinResultOk
 import cn.ellerotta.ktproto.session.SessionConfig
 import cn.ellerotta.ktproto.testing.FakeAnswer
 import cn.ellerotta.ktproto.testing.FakeCluster
@@ -231,6 +233,18 @@ class UpdatesManagerTest {
         h.quiet(800)
         assertEquals(emptyList(), h.updates.differenceRequests, "the common box has no gap")
         assertEquals(emptyList(), h.updates.channelDifferenceRequests, "the channel box moved with the result")
+    }
+
+    @Test
+    fun theUpdatesOfAJoinMoveTheChannelBox() = test { h ->
+        h.updates.groupMessage(300, 7, "g1")
+        assertEquals(listOf("g1"), h.texts(1))
+        // messages.chatInviteJoinResultOk carries the service message of the join, the group's next pts
+        assertTrue(h.client.invoke(JoinChannel(InputChannel(300, 300L * 11))) is ChatInviteJoinResultOk)
+        h.updates.groupMessage(300, 7, "g2")
+        assertEquals(listOf("g2"), h.texts(1))
+        h.quiet(800)
+        assertEquals(emptyList(), h.updates.channelDifferenceRequests, "the channel box moved with the join")
     }
 
     @Test
@@ -550,7 +564,7 @@ class UpdatesManagerTest {
             assertEquals(expected, info.box, name)
             checked++
         }
-        assertEquals(30, checked)
+        assertEquals(32, checked)
     }
 }
 
