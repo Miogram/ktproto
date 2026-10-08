@@ -159,6 +159,9 @@ source: https://core.telegram.org/mtproto/service_messages#deferred-connection-c
 - `MtProtoSession.reconnectNow` (`TelegramClient.reconnectNow`) ends a reconnect wait at once and
   resets the backoff, or drops the current connection; a connection opened while it was called
   is dropped as well, it may run over the network that went away
+- `TelegramClient.disconnect` closes every session but keeps the client; calls wait until
+  `connect`, whose new home session is a gap the updates manager fills with
+  `updates.getDifference` (https://core.telegram.org/api/updates#recovering-gaps)
 - updates go only to "the last active connection" of the user, the one that last carried an api
   call (https://core.telegram.org/api/updates#subscribing-to-updates); pings, acks and re-sends
   do not move them. a session therefore reports every connection after its first with

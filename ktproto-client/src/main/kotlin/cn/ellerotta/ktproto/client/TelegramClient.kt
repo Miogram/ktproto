@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -124,6 +125,9 @@ public class TelegramClient(public val config: ClientConfig) {
     private var homeJob: Job? = null
 
     private val stateFlow = MutableStateFlow(ClientState.Disconnected)
+
+    // set by disconnect() until the next connect(); calls wait meanwhile instead of opening connections
+    private val offline = MutableStateFlow(false)
 
     /** connection state of the home dc */
     public val state: StateFlow<ClientState> = stateFlow.asStateFlow()
@@ -208,6 +212,7 @@ public class TelegramClient(public val config: ClientConfig) {
      * to learn the current dc addresses
      */
     public suspend fun connect(): Config {
+        offline.value = false
         stateFlow.value = ClientState.Connecting
         ensureLoaded()
         val result = invoke(GetConfig)
@@ -232,6 +237,10 @@ public class TelegramClient(public val config: ClientConfig) {
         var keyResets = 0
         var reimports = 0
         while (true) {
+            if (offline.value) {
+                offline.first { !it }
+                if (stateFlow.value == ClientState.Closed) throw SessionClosedException("the client was closed")
+            }
             val follow = dcId == null && kind == Kind.Main
             val user = stored.userId
             var used: DcSession? = null
@@ -266,7 +275,10 @@ public class TelegramClient(public val config: ClientConfig) {
                 if (++keyResets > 1) throw e
                 resetKey(target, used?.authKeyId)
             } catch (e: SessionClosedException) {
-                if (stateFlow.value == ClientState.Closed || ++keyResets > 1) throw e
+                if (stateFlow.value == ClientState.Closed) throw e
+                // disconnect() closed it: the call waits for connect() and goes out on the new connection
+                if (offline.value) continue
+                if (++keyResets > 1) throw e
                 // only the closed session goes; another one of the dc may have replaced it already
                 used?.let { forget(it) }
             }
@@ -500,14 +512,14 @@ public class TelegramClient(public val config: ClientConfig) {
             val dcSession = DcSession(dcId, kind, session, key.id)
             val current = lock.withLock {
                 // a logout or a key reset may have dropped the key meanwhile; a session on it could act for the old login
-                (stored.authKeys[dcId]?.let { AuthKey(it).id } == key.id).also {
+                (!offline.value && stored.authKeys[dcId]?.let { AuthKey(it).id } == key.id).also {
                     if (!it) return@also
                     sessions[dcId to kind] = dcSession
                     dcSession.calls.incrementAndGet()
                     if (kind != Kind.Main && reaper == null && config.fileSessionIdleMillis > 0) reaper = scope.launch { closeIdleFileSessions() }
                 }
             }
-            if (!current) throw SessionClosedException("the auth key of dc $dcId was dropped")
+            if (!current) throw SessionClosedException(if (offline.value) "disconnected" else "the auth key of dc $dcId was dropped")
             session.start()
             watch(dcSession)
             dcSession
@@ -684,9 +696,30 @@ public class TelegramClient(public val config: ClientConfig) {
         scope.launch { lock.withLock { sessions.values.toList() }.forEach { it.session.reconnectNow() } }
     }
 
+    /**
+     * closes every connection but keeps the client: the stored session, keys, salts and dc
+     * addresses stay, and calls made meanwhile (including the ones the closing interrupted) wait
+     * until [connect] opens the home connection again. the new session there is a gap, so a
+     * started [UpdatesManager] catches up with `updates.getDifference` (https://core.telegram.org/api/updates)
+     */
+    public suspend fun disconnect() {
+        if (stateFlow.value == ClientState.Closed) return
+        offline.value = true
+        val all = lock.withLock { sessions.values.toList().also { sessions.clear() } }
+        homeJob?.cancel()
+        homeJob = null
+        all.forEach { it.close() }
+        extensions.values.forEach { it.close() }
+        extensions.clear()
+        if (stateFlow.value != ClientState.Closed) stateFlow.value = ClientState.Disconnected
+        log("disconnected")
+    }
+
     /** closes every session; the client cannot be used afterwards */
     public suspend fun close() {
         stateFlow.value = ClientState.Closed
+        // calls waiting for a connect() after disconnect() fail now
+        offline.value = false
         val all = lock.withLock { sessions.values.toList().also { sessions.clear() } }
         all.forEach { it.close() }
         extensions.values.forEach { it.close() }

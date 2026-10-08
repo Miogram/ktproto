@@ -7,6 +7,7 @@ import cn.ellerotta.ktproto.api.functions.channels.DeleteMessages as DeleteChann
 import cn.ellerotta.ktproto.api.functions.channels.JoinChannel
 import cn.ellerotta.ktproto.api.functions.messages.ReadHistory
 import cn.ellerotta.ktproto.api.functions.messages.SendMessage
+import cn.ellerotta.ktproto.api.functions.updates.GetState
 import cn.ellerotta.ktproto.api.types.CodeSettings
 import cn.ellerotta.ktproto.api.types.InputChannel
 import cn.ellerotta.ktproto.api.types.InputPeerUser
@@ -148,6 +149,30 @@ class UpdatesManagerTest {
         assertEquals(listOf("after"), h.texts(1))
         h.quiet(800)
         assertEquals(1, h.updates.differenceRequests.size)
+        assertEquals(1, h.cluster.dc(2).updatesConnections())
+    }
+
+    @Test
+    fun disconnectClosesTheConnectionsUntilConnectWhichCatchesUp() = test { h ->
+        h.updates.message(7, "before", container = true)
+        assertEquals(listOf("before"), h.texts(1))
+        h.client.disconnect()
+        assertEquals(ClientState.Disconnected, h.client.state.value)
+        withTimeout(10_000) { while (h.cluster.dc(2).openConnections() > 0) delay(20) }
+        h.updates.message(7, "missed", push = false)
+        // a call made meanwhile waits instead of opening a connection
+        val call = async { h.client.invoke(GetState) }
+        h.quiet(1_000)
+        assertTrue(call.isActive)
+        assertEquals(0, h.cluster.dc(2).openConnections())
+        assertEquals(emptyList(), h.updates.differenceRequests)
+
+        h.client.connect()
+        assertEquals(listOf("missed"), h.texts(1))
+        assertEquals(h.updates.pts, withTimeout(10_000) { call.await() }.pts)
+        h.updates.message(7, "after")
+        assertEquals(listOf("after"), h.texts(1))
+        assertTrue(h.updates.differenceRequests.isNotEmpty())
         assertEquals(1, h.cluster.dc(2).updatesConnections())
     }
 

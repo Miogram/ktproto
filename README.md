@@ -13,7 +13,7 @@ for android (minSdk 31), built to be tree-shakeable
   re-sends, pings, bad_msg_notification handling, reconnects
 - abridged, intermediate and padded intermediate transports over tcp, optional obfuscation
 - `TelegramClient`: coroutine based calls, dc migration, flood waits, authorization transfer,
-  session storage, updates as a `Flow`
+  session storage, updates as a `Flow`, `disconnect` and `connect` again without losing state
 - file downloads (`downloadFile`): 512 kb parts in parallel and in order on a download session
   over the media address of the dc, resume or seek with a start offset, `FILE_MIGRATE_X`,
   retries per part, file reference refresh, cdn redirects with sha-256 checks of every part;

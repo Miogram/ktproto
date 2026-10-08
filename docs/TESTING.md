@@ -296,6 +296,8 @@ exits with status 1 if anything failed
   `updates.getChannelDifference` after a gap and `updateChannelTooLong`, slices and
   `differenceTooLong` (`Resync`), polling an open channel and stopping after `closeChannel`, every
   second without a `timeout` and after the `timeout` the fake returns (`channelDifferenceTimeout`),
+  `disconnect` closing every connection with a call made meanwhile waiting and nothing fetched until
+  `connect`, which fetches the missed message with `updates.getDifference` and answers the call,
   only the first 10 open channels with the eleventh starting when one closes, an open channel
   without a pts polled only once `rememberChannel` gives one, the periodic state check
   (`stateCheckMillis` 1 s: a message the fake did not push found by `updates.getState` and
