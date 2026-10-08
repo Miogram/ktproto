@@ -209,13 +209,14 @@ public class TelegramClient(public val config: ClientConfig) {
 
     /**
      * loads the stored session, makes sure the home dc has an auth key and fetches `help.getConfig`
-     * to learn the current dc addresses
+     * to learn the current dc addresses. after [disconnect] it opens the connections again; a
+     * [disconnect] before it is done makes it fail with [SessionClosedException]
      */
     public suspend fun connect(): Config {
         offline.value = false
         stateFlow.value = ClientState.Connecting
         ensureLoaded()
-        val result = invoke(GetConfig)
+        val result = invokeOn(null, GetConfig, Kind.Main, waitWhileOffline = false)
         updateDcs(result)
         fetchConfig = { updateDcs(invoke(GetConfig)) }
         // the session state watcher may not have caught up yet, the call itself proves the dc is ready
@@ -229,7 +230,8 @@ public class TelegramClient(public val config: ClientConfig) {
     /** calls [function] on [dcId], importing the authorization there first if the user is logged in */
     public suspend fun <R> invokeOn(dcId: Int, function: TlFunction<R>): R = invokeOn(dcId, function, Kind.Main)
 
-    internal suspend fun <R> invokeOn(dcId: Int?, function: TlFunction<R>, kind: Kind): R {
+    // waitWhileOffline: a call while disconnect() holds the client offline waits for connect(), or fails without it
+    internal suspend fun <R> invokeOn(dcId: Int?, function: TlFunction<R>, kind: Kind, waitWhileOffline: Boolean = true): R {
         ensureLoaded()
         var target = dcId ?: homeDcId
         var migrations = 0
@@ -238,6 +240,7 @@ public class TelegramClient(public val config: ClientConfig) {
         var reimports = 0
         while (true) {
             if (offline.value) {
+                if (!waitWhileOffline) throw SessionClosedException("disconnected")
                 offline.first { !it }
                 if (stateFlow.value == ClientState.Closed) throw SessionClosedException("the client was closed")
             }
@@ -277,7 +280,8 @@ public class TelegramClient(public val config: ClientConfig) {
             } catch (e: SessionClosedException) {
                 if (stateFlow.value == ClientState.Closed) throw e
                 // disconnect() closed it: the call waits for connect() and goes out on the new connection
-                if (offline.value) continue
+                if (offline.value && waitWhileOffline) continue
+                if (offline.value) throw e
                 if (++keyResets > 1) throw e
                 // only the closed session goes; another one of the dc may have replaced it already
                 used?.let { forget(it) }

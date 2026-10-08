@@ -127,6 +127,7 @@ an app in the background closes the network without dropping the client:
 disconnect(): offline, every session and cdn connection closed, state Disconnected; keys, salts, storage stay
 invoke while offline --> waits (calls the closing interrupted too, SessionClosedException is not thrown to them)
 connect(): online --> help.getConfig on a new home session --> UpdatesGap --> updates.getDifference
+disconnect() before connect() is done --> connect() fails with SessionClosedException, it never waits
 close() while offline --> waiting calls fail with SessionClosedException
 ```
 

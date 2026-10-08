@@ -4,6 +4,7 @@ import cn.ellerotta.ktproto.api.functions.auth.ExportAuthorization
 import cn.ellerotta.ktproto.api.functions.auth.LogOut
 import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
+import cn.ellerotta.ktproto.api.functions.help.GetConfig
 import cn.ellerotta.ktproto.api.functions.help.GetNearestDc
 import cn.ellerotta.ktproto.api.functions.users.GetUsers
 import cn.ellerotta.ktproto.api.types.CodeSettings
@@ -16,9 +17,11 @@ import cn.ellerotta.ktproto.api.types.auth.SentCode
 import cn.ellerotta.ktproto.session.AuthKeyExchangeException
 import cn.ellerotta.ktproto.session.FloodWaitException
 import cn.ellerotta.ktproto.session.RpcException
+import cn.ellerotta.ktproto.session.SessionClosedException
 import cn.ellerotta.ktproto.testing.FakeAnswer
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -80,6 +83,28 @@ class TelegramClientTest {
         assertEquals(1, cluster.dc(2).events.count { it.startsWith("initConnection") })
         client.close()
         assertEquals(ClientState.Closed, client.state.value)
+    }
+
+    @Test
+    fun disconnectDuringConnectFailsItAndAWaitingCallGoesOutAfterTheNextConnect() = test { cluster ->
+        val client = TelegramClient(config(cluster))
+        client.connect()
+        val gate = CompletableDeferred<Unit>()
+        cluster.dc(2).rpc.on(GetConfig.CONSTRUCTOR_ID) {
+            gate.await()
+            FakeAnswer.Error(400, "LATE")
+        }
+        client.disconnect()
+        val waiting = async { client.invoke(GetNearestDc) }
+        val connecting = async { runCatching { client.connect() } }
+        withTimeout(10_000) { while (cluster.dc(2).executions[GetConfig.CONSTRUCTOR_ID] != 2) delay(20) }
+        client.disconnect()
+        assertIs<SessionClosedException>(withTimeout(10_000) { connecting.await() }.exceptionOrNull())
+        assertTrue(waiting.isActive, "a call waits while the client is offline")
+        gate.complete(Unit)
+        assertEquals("LATE", assertFailsWith<RpcException> { client.connect() }.errorMessage)
+        assertEquals(2, withTimeout(10_000) { waiting.await() }.thisDc)
+        client.close()
     }
 
     @Test

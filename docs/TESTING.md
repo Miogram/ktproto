@@ -214,7 +214,8 @@ exits with status 1 if anything failed
 `./gradlew :ktproto-client:test`
 
 - `TelegramClientTest` against `FakeCluster` (two fake dcs over tcp): connect and config, one
-  initConnection per session, phone migration and login, cross-dc file download with exported
+  initConnection per session, a `disconnect` during `connect` failing it with `SessionClosedException`
+  while a call made offline waits for the next `connect`, phone migration and login, cross-dc file download with exported
   authorization, flood waits, restore from a session file, log out, a session ended elsewhere
   (`FakeCluster.revokeAuthorization`: one `AuthorizationChanged(null)`, user gone from the stored
   session, the keys of both dcs dropped, the other dc no longer answering for the old account,
