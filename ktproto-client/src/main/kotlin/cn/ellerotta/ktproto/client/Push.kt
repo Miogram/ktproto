@@ -22,17 +22,19 @@ public object PushTokenType {
  * (not sandboxed) and a 256 byte secret, so telegram encrypts the payloads. the secret is made
  * once and stored with the session ([StoredSession.pushSecret]) when the call succeeds, so
  * [decryptPush] works after a restart; calling this again (telegram asks for once a day and on
- * every start) keeps it. a logout or [unregisterPushDevice] drops it
+ * every start) keeps it. a logout or [unregisterPushDevice] drops it. [noMuted] sets `no_muted`:
+ * telegram then sends no silent background pushes for muted chats, which saves battery
  * see https://core.telegram.org/method/account.registerDevice
  */
 public suspend fun TelegramClient.registerPushDevice(
     token: String,
     tokenType: Int = PushTokenType.FCM,
     otherUserIds: List<Long> = emptyList(),
+    noMuted: Boolean = false,
 ): Boolean {
     val stored = pushSecret()
     val secret = stored ?: SecureRandomSource().bytes(PushNotification.SECRET_SIZE)
-    val result = invoke(RegisterDevice(tokenType = tokenType, token = token, appSandbox = false, secret = secret, otherUids = otherUserIds))
+    val result = invoke(RegisterDevice(noMuted = noMuted, tokenType = tokenType, token = token, appSandbox = false, secret = secret, otherUids = otherUserIds))
     if (stored == null) setPushSecret(secret)
     return result
 }

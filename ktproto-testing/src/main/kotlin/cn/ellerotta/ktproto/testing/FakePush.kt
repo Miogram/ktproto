@@ -18,7 +18,7 @@ import kotlin.random.Random
  * see https://core.telegram.org/api/push-updates
  */
 public class FakePush internal constructor() {
-    /** a registered device */
+    /** a registered device; [noMuted] is the `no_muted` flag of its last registration */
     public class Device(
         public val userId: Long,
         public val tokenType: Int,
@@ -26,6 +26,7 @@ public class FakePush internal constructor() {
         public val appSandbox: Boolean,
         public val secret: ByteArray,
         public val otherUids: List<Long>,
+        public val noMuted: Boolean = false,
     )
 
     private val registered = CopyOnWriteArrayList<Device>()
@@ -60,7 +61,7 @@ public class FakePush internal constructor() {
                 r.token.isEmpty() -> FakeAnswer.Error(400, "TOKEN_EMPTY")
                 r.tokenType !in 1..13 -> FakeAnswer.Error(400, "TOKEN_TYPE_INVALID")
                 else -> {
-                    val device = Device(userId, r.tokenType, r.token, r.appSandbox, r.secret, r.otherUids)
+                    val device = Device(userId, r.tokenType, r.token, r.appSandbox, r.secret, r.otherUids, r.noMuted)
                     registered.removeAll { it.token == r.token && it.tokenType == r.tokenType }
                     registered += device
                     registerRequests += device

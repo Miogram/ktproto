@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `registerPushDevice(noMuted = true)` sets `no_muted` of `account.registerDevice`, so telegram sends no silent background pushes for muted chats (https://core.telegram.org/method/account.registerDevice); `FakePush.Device.noMuted` records the flag
 - `parseTelegramLink` reads `tg:` uris and `t.me`, `telegram.me`, `telegram.dog` and `<username>.t.me` links into a sealed `TelegramLink`: usernames with draft text, profile and bot parameters, phone numbers, public, private and topic message links, invites, sticker and emoji sets, share, proxy and socks, login codes, boosts, folders, stories, invoices, mini apps, settings and every other `tg:` and `t.me` type on https://core.telegram.org/api/links; unknown and malformed links are null
 - `SessionEvent.Connected`: a session reports each connection after its first once the server answered on it (with pfs once its temporary key is bound), and a new session it started on a connection; a reconnect pings at once so the report does not wait for a call
 - `FakeUpdates.editMessage`: an edited message as a common pts event (`updateEditMessage`), pushed in an `updates` container with the given users and listed among the other updates of `updates.getDifference`

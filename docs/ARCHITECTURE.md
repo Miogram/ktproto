@@ -161,7 +161,7 @@ an app that never downloads does not keep the cdn classes
 ## push
 
 ```
-registerPushDevice --account.registerDevice(secret)--> home dc
+registerPushDevice --account.registerDevice(secret, no_muted)--> home dc
         +--> TelegramClient.setPushSecret --> StoredSession.pushSecret --> SessionStorage
 fcm data["p"] --> decryptPush --> TelegramClient.pushSecret (storage, no connection)
         --> PushNotification.decrypt: auth_key_id, msg_key, aes-ige, length --> json --> PushNotification

@@ -20,7 +20,7 @@ for android (minSdk 31), built to be tree-shakeable
   ipv6 addresses as a fallback for every session
 - qr code login (`qrLogin`): renewed tokens, dc migration, 2fa after the scan
 - push notifications (`registerPushDevice`, `decryptPush`): fcm registration with a secret kept
-  in the session and decryption of encrypted pushes into a typed `PushNotification`
+  in the session, optionally without the silent pushes of muted chats (`noMuted`), and decryption of encrypted pushes into a typed `PushNotification`
 - file uploads (`uploadFile`): 512 kb parts in parallel on an upload session over the media
   address of the dc, md5 for small files, `saveBigFilePart` for big ones, retries per part
 - voice message waveforms (`encodeWaveform`, `decodeWaveform`) and stripped photo thumbnails

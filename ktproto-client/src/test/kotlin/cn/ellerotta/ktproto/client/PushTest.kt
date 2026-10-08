@@ -118,6 +118,7 @@ class PushTest {
                 val device = assertNotNull(cluster.push.device("fcm-token"))
                 assertEquals(PushTokenType.FCM, device.tokenType)
                 assertEquals(false, device.appSandbox)
+                assertEquals(false, device.noMuted)
                 assertEquals(256, device.secret.size)
                 assertContentEquals(device.secret, storage.load()?.pushSecret)
                 val first = device.secret
@@ -127,9 +128,11 @@ class PushTest {
                 assertEquals("MESSAGE_TEXT", push.locKey)
                 assertEquals(7L, push.fromId)
 
-                // registering again, as telegram asks on every start, keeps the secret
-                client.registerPushDevice("fcm-token")
+                // registering again, as telegram asks on every start, keeps the secret; no_muted is sent when asked
+                client.registerPushDevice("fcm-token", noMuted = true)
                 assertContentEquals(first, cluster.push.device("fcm-token")?.secret)
+                assertEquals(true, cluster.push.device("fcm-token")?.noMuted)
+                assertEquals(listOf(false, true), cluster.push.registerRequests.map { it.noMuted })
                 client.close()
 
                 // a restarted client decrypts with the stored secret, without connecting

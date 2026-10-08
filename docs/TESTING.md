@@ -322,7 +322,8 @@ exits with status 1 if anything failed
   ciphertext and a cut payload rejected as a `msg_key` mismatch, another secret rejected by its
   `auth_key_id`, length prefixes leaving fewer than 12 or more than 1024 bytes of padding
   rejected; against `FakeCluster.push`: `account.registerDevice` with token type 2, no sandbox and
-  a 256 byte secret that is stored with the session, kept by a second registration, used by a
+  a 256 byte secret that is stored with the session, kept by a second registration, `no_muted`
+  off by default and sent by the second one with `noMuted = true` (`FakePush.Device.noMuted`), used by a
   restarted client before `connect`, and dropped by `unregisterPushDevice` and by `auth.logOut`;
   401 before the login and `TOKEN_EMPTY`; version 3 session bytes loading without a secret
 
