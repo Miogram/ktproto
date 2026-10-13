@@ -5,7 +5,7 @@ first edit. the rules in "hard rules" are not suggestions: a change that breaks 
 wrong even if it builds
 
 ktproto is a pure kotlin mtproto 2.0 library for android (minSdk 31). it is consumed by the app
-in the sibling repository `ktproto-poc` through `includeBuild("../ktproto")`, so a breaking
+Miogram in the sibling repository `ktproto-poc` through `includeBuild("../ktproto")`, so a breaking
 change here breaks the app: build both
 
 ## hard rules

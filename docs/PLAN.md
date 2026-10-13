@@ -95,7 +95,7 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 - [x] coverage report (Kover)
 - [x] GitHub Actions workflow
 
-## M11. proof-of-concept app (separate repository `ktproto-poc`, done)
+## M11. proof-of-concept app, now Miogram (repository folder `ktproto-poc`, done)
 
 - [x] Compose + Material 3 Expressive app depending on the library through an included build
 - [x] theme from the provided files: `MioTheme` (dynamic color, expressive motion), `Shapes` and
@@ -123,7 +123,7 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 - [x] srp 6a password check (`PasswordSrp`) with a golden sample from an independent implementation
 - [x] `checkPassword` after `SESSION_PASSWORD_NEEDED`, `passwordCheck` for other methods
 - [x] password support in `FakeCluster`, server side checked like the real server
-- [x] password screen and test/prod flavors in the proof-of-concept app
+- [x] password screen and test/prod flavors in the app (Miogram)
 
 ## M14. update gap recovery
 
@@ -132,7 +132,7 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 - [x] rpc results that move pts (`Updates`, `messages.affected*`) through a client result hook
 - [x] catch up on start, on a new server session, on `updatesTooLong` and after 15 idle minutes
 - [x] saved update state (`FileUpdateStateStorage`, `androidUpdateStateStorage`)
-- [x] the proof-of-concept app consumes `UpdatesManager` instead of raw updates
+- [x] the app (Miogram) consumes `UpdatesManager` instead of raw updates
 
 ## M15. file uploads
 

@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- docs call the app Miogram; its repository folder stays `ktproto-poc`
 - `FakeTelegramServer.push` (and `FakeUpdates`) pushes like telegram: per auth key only to the connection that last carried an api call other than file transfers and `invokeWithoutUpdates`, not to every connection; pings and the binding of a temporary key do not count
 - sessions ping every 20 s with a 35 s `disconnect_delay` (was 60 s and 75 s, `SessionConfig.pingIntervalMillis`, `pingDisconnectDelaySeconds`) and drop a connection after the ping interval plus 10 s without data (30 s, was 75 s), so a connection a vpn or network change cut silently is replaced before the server gives up on it and before updates are lost to it
 - `UpdatesManager` asks `updates.getState` every 5 min plus a random 0 to 60 s while logged in and connected and fetches `updates.getDifference` only when the server's pts, qts or seq is ahead; the answer never moves the local state. the constructor parameter `stateCheckMillis` (default 300 s) replaces `idleTimeoutMillis`: the `getDifference` after 15 min without updates is gone, the check covers it and also finds an update lost while other boxes kept getting updates
