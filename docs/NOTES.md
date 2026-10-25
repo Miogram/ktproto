@@ -105,7 +105,9 @@ see [decisions/](decisions/) for ADRs
   failure (unreachable, handshake, `FILE_TOKEN_INVALID`, `REQUEST_TOKEN_INVALID`, a bad hash)
   moves the rest of that download to the master dc without `cdn_supported`, so a broken or
   hostile cdn costs speed, not the file. cdn keys and sessions live in memory only (a cdn may
-  drop keys at any time); its `initConnection` carries the api id and app version but
+  drop keys at any time). a cdn session closes after `fileSessionIdleMillis` without a call like a
+  download session; its key stays in memory until the client disconnects, so the next redirect to
+  that cdn only reconnects (a -404 still drops it); its `initConnection` carries the api id and app version but
   `unknown` instead of the device model and system version
 - the salts of each auth key are stored with it: the current salt and the future salts with
   their validity. a restored key starts with a future salt valid now, otherwise the stored

@@ -13,6 +13,7 @@ import cn.ellerotta.ktproto.api.types.upload.CdnFile
 import cn.ellerotta.ktproto.api.types.upload.CdnFileReuploadNeeded
 import cn.ellerotta.ktproto.api.types.upload.FileCdnRedirect
 import cn.ellerotta.ktproto.crypto.AesCtr
+import cn.ellerotta.ktproto.crypto.AuthKey
 import cn.ellerotta.ktproto.crypto.RsaPublicKey
 import cn.ellerotta.ktproto.crypto.SecureRandomSource
 import cn.ellerotta.ktproto.crypto.constantTimeEquals
@@ -27,10 +28,18 @@ import cn.ellerotta.ktproto.session.TransportErrorException
 import cn.ellerotta.ktproto.tl.TlFunction
 import cn.ellerotta.ktproto.transport.MtProtoTransport
 import cn.ellerotta.ktproto.transport.TcpConnection
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /** a cdn answer failed a check; the download goes back to the master dc */
 internal class CdnCheckException(message: String) : MtProtoException(message)
@@ -120,11 +129,20 @@ internal class CdnDownload(
     }
 }
 
-/** cdn dc connections of a client: their own keys (checked against `help.getCdnConfig`), no user data, no updates */
+/**
+ * cdn dc connections of a client: their own keys (checked against `help.getCdnConfig`), no user
+ * data, no updates. a session without a call for [ClientConfig.fileSessionIdleMillis] is closed
+ * like a download session; its key stays in memory, so the next call only reconnects
+ */
 internal class CdnConnections(private val client: TelegramClient) : AutoCloseable {
     private val random = SecureRandomSource()
     private val lock = Mutex()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    // changed under lock, read without it by close
     private val sessions = ConcurrentHashMap<Int, CdnSession>()
+    private val authKeys = ConcurrentHashMap<Int, CdnAuthKey>()
+    private var reaper: Job? = null
     private var addresses: List<DcAddress> = emptyList()
     private var keys: Map<Int, List<RsaPublicKey>> = emptyMap()
 
@@ -137,37 +155,73 @@ internal class CdnConnections(private val client: TelegramClient) : AutoCloseabl
                 return session.call(function)
             } catch (e: TransportErrorException) {
                 if (e.code != 404 || ++resets > 1) throw e
-                drop(dcId, session)
+                drop(dcId, session, forgetKey = true)
             } catch (e: SessionClosedException) {
                 if (++resets > 1) throw e
-                drop(dcId, session)
+                drop(dcId, session, forgetKey = false)
+            } finally {
+                session.release()
             }
         }
     }
 
-    private fun drop(dcId: Int, session: CdnSession) {
-        if (sessions.remove(dcId, session)) session.session.close()
+    private suspend fun drop(dcId: Int, session: CdnSession, forgetKey: Boolean) {
+        val removed = lock.withLock {
+            if (forgetKey) authKeys.remove(dcId, session.key)
+            sessions.remove(dcId, session)
+        }
+        if (removed) session.session.close()
     }
 
+    // the returned session counts the call; CdnSession.release ends it
     private suspend fun session(dcId: Int): CdnSession = lock.withLock {
-        sessions[dcId]?.let { return@withLock it }
+        sessions[dcId]?.let {
+            it.calls.incrementAndGet()
+            return@withLock it
+        }
         val config = client.config
         val addresses = cdnAddresses(dcId)
         val dialer = Dialer({ addresses }, { MtProtoTransport.connect(it.host, it.port, config.transport, TcpConnection.factory(), random) }) {
             config.logger?.log(it)
         }
+        val key = authKeys[dcId] ?: newAuthKey(dcId, dialer).also { authKeys[dcId] = it }
+        val session = MtProtoSession(key.authKey, key.serverSalt, key.messageIds, random, dialer::dial, config.session, config.logger, connectionInit = connectionInit)
+        session.start()
+        val idle = config.fileSessionIdleMillis
+        if (reaper == null && idle > 0) reaper = scope.launch { closeIdle(idle) }
+        CdnSession(session, key).also {
+            it.calls.incrementAndGet()
+            sessions[dcId] = it
+        }
+    }
+
+    // keys of cdn dcs live in memory only: a cdn may drop them at any time
+    private suspend fun newAuthKey(dcId: Int, dialer: Dialer): CdnAuthKey {
         val messageIds = MessageIdGenerator()
         val transport = dialer.dial()
-        config.logger?.log("creating auth key for cdn dc $dcId")
-        // keys of cdn dcs live in memory only: a cdn may drop them at any time
+        client.config.logger?.log("creating auth key for cdn dc $dcId")
         val result = try {
             AuthKeyExchange(transport, cdnKeys(dcId), dialer.address.handshakeDcId, random, messageIds).run()
         } finally {
             transport.close()
         }
-        val session = MtProtoSession(result.authKey, result.serverSalt, messageIds, random, dialer::dial, config.session, config.logger, connectionInit = connectionInit)
-        session.start()
-        CdnSession(session).also { sessions[dcId] = it }
+        return CdnAuthKey(result.authKey, result.serverSalt, messageIds)
+    }
+
+    /** closes the sessions without a call for [idle] milliseconds, like the client's file sessions */
+    private suspend fun closeIdle(idle: Long) {
+        while (true) {
+            delay(maxOf(idle / 4, MIN_IDLE_CHECK_MILLIS))
+            val now = System.currentTimeMillis()
+            val closed = lock.withLock {
+                val idleDcs = sessions.filterValues { it.calls.get() == 0 && now - it.idleSince >= idle }.keys
+                idleDcs.associateWith { sessions.remove(it) }
+            }
+            closed.forEach { (dcId, session) ->
+                client.config.logger?.log("closing the idle session of cdn dc $dcId")
+                session?.session?.close()
+            }
+        }
     }
 
     private suspend fun cdnAddresses(dcId: Int): List<DcAddress> {
@@ -186,13 +240,32 @@ internal class CdnConnections(private val client: TelegramClient) : AutoCloseabl
     }
 
     override fun close() {
-        sessions.values.forEach { it.session.close() }
+        scope.cancel()
+        val open = sessions.values.toList()
         sessions.clear()
+        authKeys.clear()
+        open.forEach { it.session.close() }
     }
 
-    /** a cdn session; the session puts `initConnection` without the device details of the app on its first call */
-    private class CdnSession(val session: MtProtoSession) {
+    /** a cdn dc's auth key with its first salt and the message ids sent with it */
+    private class CdnAuthKey(val authKey: AuthKey, val serverSalt: Long, val messageIds: MessageIdGenerator)
+
+    /**
+     * a cdn session on [key], with the calls in flight and when the last one ended; the session
+     * puts `initConnection` without the device details of the app on its first call
+     */
+    private class CdnSession(val session: MtProtoSession, val key: CdnAuthKey) {
+        val calls = AtomicInteger()
+
+        @Volatile
+        var idleSince: Long = System.currentTimeMillis()
+
         suspend fun <R> call(function: TlFunction<R>): R = session.invoke(function)
+
+        fun release() {
+            idleSince = System.currentTimeMillis()
+            calls.decrementAndGet()
+        }
     }
 
     private val connectionInit = object : ConnectionInit {
@@ -213,6 +286,7 @@ internal class CdnConnections(private val client: TelegramClient) : AutoCloseabl
 
     private companion object {
         const val CDN_PLACEHOLDER = "unknown"
+        const val MIN_IDLE_CHECK_MILLIS = 100L
     }
 }
 

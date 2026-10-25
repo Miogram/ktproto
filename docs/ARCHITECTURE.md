@@ -164,7 +164,9 @@ every session dials its dc through a `Dialer` over the candidate addresses (ipv4
 the media address first for downloads and uploads), read from the current config on every dial;
 `MTPROTO_CLUSTER_INVALID` on a part fetches the config once for all parts (`configGeneration`)
 and closes the dc's file sessions. download and upload sessions count their running calls and
-close after `ClientConfig.fileSessionIdleMillis` without one; the next file call opens a new one. the cdn code lives in `Cdn.kt` and is reached only from
+close after `ClientConfig.fileSessionIdleMillis` without one; the next file call opens a new one.
+cdn sessions do the same (`CdnConnections`' own reaper), keeping their keys in memory for the
+next one. the cdn code lives in `Cdn.kt` and is reached only from
 `downloadFile`: `TelegramClient` keeps a map of `AutoCloseable` extensions that it closes, so
 an app that never downloads does not keep the cdn classes
 

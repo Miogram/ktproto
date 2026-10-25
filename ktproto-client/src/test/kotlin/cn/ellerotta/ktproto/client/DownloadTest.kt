@@ -297,6 +297,21 @@ class DownloadTest {
     }
 
     @Test
+    fun idleCdnSessionsAreClosedAndKeepTheirKey() = test(fileSessionIdleMillis = 500) { cluster, client ->
+        val cdn = cluster.enableCdn()
+        val size = cluster.fileBytes.size.toLong()
+        assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size).toList().joined())
+        assertEquals(1, cdn.server.openConnections())
+        // half a second without calls closes the cdn session too
+        withTimeout(5_000) { while (cdn.server.openConnections() > 0) delay(50) }
+        // the next download connects again on the key it made before
+        cdn.servedOffsets.clear()
+        assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size).toList().joined())
+        assertEquals(8, cdn.servedOffsets.size)
+        assertEquals(1, cdn.server.events.count { it == "req_pq_multi" })
+    }
+
+    @Test
     fun missingCdnPartsAreReuploadedByTheMasterDc() = test { cluster, client ->
         val cdn = cluster.enableCdn()
         cdn.missingRanges += 5L * FakeCdn.HASH_RANGE

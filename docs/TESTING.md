@@ -278,7 +278,8 @@ exits with status 1 if anything failed
   working refresh; against the fake cdn dc of `FakeCluster.enableCdn()` (its own rsa key,
   aes-256-ctr parts, master dc hashes and reuploads): a redirected download with and without a
   size, cdn turned off, a reupload, a tampered part rejected and fetched from the master dc, an
-  expired file token
+  expired file token, an idle cdn session closed and the next download reconnecting on the same
+  key (one `req_pq_multi`)
 - `UpdatesManagerTest` against `FakeCluster.updates`: live updates once and in order (short,
   container, a repeated push dropped by pts and seq), a short message from a user never seen
   fetched by `updates.getDifference` with the user and the next one applied as it is,
