@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `help.getConfig` is fetched again each time its `expires` passes while the client is connected, not only before a new session, so the dc addresses stay current on a client whose sessions stay open
 - cdn sessions close after `ClientConfig.fileSessionIdleMillis` without a call, like download sessions; their keys stay in memory, so the next redirect to that cdn reconnects without a new key exchange
 - `TelegramClient.disconnect()` closes every connection but keeps the client, its stored session and the updates manager; calls made meanwhile, and the ones it interrupted, wait for the next `connect()`, whose new home session makes a started `UpdatesManager` catch up with `updates.getDifference`; a `connect()` that `disconnect()` interrupts fails with `SessionClosedException` instead of waiting; for apps that go offline in the background
 - `registerPushDevice(noMuted = true)` sets `no_muted` of `account.registerDevice`, so telegram sends no silent background pushes for muted chats (https://core.telegram.org/method/account.registerDevice); `FakePush.Device.noMuted` records the flag

@@ -81,9 +81,10 @@ see [decisions/](decisions/) for ADRs
   `help.getConfig` announces one, and to the regular address when it does not or cannot be
   reached. the permanent key is still created over a regular address with the positive dc id,
   like the main connection; the media address uses the same key
-- the config is fetched by `connect()` and again, lazily, before the next new session once its
-  `expires` passed (not by a timer: a client that keeps its sessions open learns new addresses
-  on its next `connect()` or file error). `MTPROTO_CLUSTER_INVALID` is not on core.telegram.org;
+- the config is fetched by `connect()`, and again whenever its `expires` passes while the client
+  is connected: a timer started by `connect()` and stopped by `disconnect()` (journal 0102; at
+  most once a second, a failure tried again a minute later), and before a new session when the
+  timer has not caught up. `MTPROTO_CLUSTER_INVALID` is not on core.telegram.org;
   it is taken as "this media address moved": new config, new file sessions, the part again
   (journal 0065)
 - `tcpo_only` options are dropped: they need the option's `secret` for obfuscation, which the

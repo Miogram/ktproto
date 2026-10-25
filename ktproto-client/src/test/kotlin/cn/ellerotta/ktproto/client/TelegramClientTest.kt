@@ -86,6 +86,26 @@ class TelegramClientTest {
     }
 
     @Test
+    fun anExpiredConfigIsFetchedAgainWithoutAnyCall() = test { cluster ->
+        val dc = cluster.dc(2)
+        dc.configSeconds = 1
+        val client = TelegramClient(config(cluster))
+        client.connect()
+        fun configs() = dc.executions[GetConfig.CONSTRUCTOR_ID] ?: 0
+        // no call and no new session: the timer fetches it each time it expires
+        val first = configs()
+        withTimeout(10_000) { while (configs() < first + 2) delay(50) }
+        // a disconnected client fetches nothing, connect starts the timer again
+        client.disconnect()
+        val offline = configs()
+        delay(2_500)
+        assertEquals(offline, configs())
+        client.connect()
+        withTimeout(10_000) { while (configs() < offline + 2) delay(50) }
+        client.close()
+    }
+
+    @Test
     fun disconnectDuringConnectFailsItAndAWaitingCallGoesOutAfterTheNextConnect() = test { cluster ->
         val client = TelegramClient(config(cluster))
         client.connect()

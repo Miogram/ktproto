@@ -124,6 +124,10 @@ public class TelegramClient(public val config: ClientConfig) {
     private var loaded = false
     private var homeJob: Job? = null
 
+    // refreshes help.getConfig when it expires while the client is connected
+    @Volatile
+    private var configTimer: Job? = null
+
     private val stateFlow = MutableStateFlow(ClientState.Disconnected)
 
     // set by disconnect() until the next connect(); calls wait meanwhile instead of opening connections
@@ -219,6 +223,8 @@ public class TelegramClient(public val config: ClientConfig) {
         val result = invokeOn(null, GetConfig, Kind.Main, waitWhileOffline = false)
         updateDcs(result)
         fetchConfig = { updateDcs(invoke(GetConfig)) }
+        configTimer?.cancel()
+        configTimer = scope.launch { refreshConfigOnTime() }
         // the session state watcher may not have caught up yet, the call itself proves the dc is ready
         stateFlow.compareAndSet(ClientState.Connecting, ClientState.Ready)
         return result
@@ -441,6 +447,17 @@ public class TelegramClient(public val config: ClientConfig) {
                 log("help.getConfig failed: ${e.message}")
                 configExpiresAt = System.currentTimeMillis() / 1000 + CONFIG_RETRY_SECONDS
             }
+        }
+    }
+
+    /**
+     * fetches `help.getConfig` each time its `expires` passes while connected, so the addresses
+     * stay current also when no new session opens; at most once a second
+     */
+    private suspend fun refreshConfigOnTime() {
+        while (true) {
+            delay(maxOf(configExpiresAt * 1000 - System.currentTimeMillis(), MIN_CONFIG_WAIT_MILLIS))
+            refreshConfigIfExpired()
         }
     }
 
@@ -712,6 +729,8 @@ public class TelegramClient(public val config: ClientConfig) {
         val all = lock.withLock { sessions.values.toList().also { sessions.clear() } }
         homeJob?.cancel()
         homeJob = null
+        configTimer?.cancel()
+        configTimer = null
         all.forEach { it.close() }
         extensions.values.forEach { it.close() }
         extensions.clear()
@@ -736,6 +755,7 @@ public class TelegramClient(public val config: ClientConfig) {
         const val MAX_FLOOD_RETRIES = 3
         const val KEY_EXCHANGE_ATTEMPTS = 4
         const val CONFIG_RETRY_SECONDS = 60L
+        const val MIN_CONFIG_WAIT_MILLIS = 1_000L
         const val MIN_IDLE_CHECK_MILLIS = 100L
 
         /** 401 errors that mean the authorization is gone, see https://core.telegram.org/api/errors#401-unauthorized */

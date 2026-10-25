@@ -213,7 +213,9 @@ exits with status 1 if anything failed
 
 `./gradlew :ktproto-client:test`
 
-- `TelegramClientTest` against `FakeCluster` (two fake dcs over tcp): connect and config, one
+- `TelegramClientTest` against `FakeCluster` (two fake dcs over tcp): connect and config, an
+  expiring config (`configSeconds = 1`) fetched again without any call, nothing while
+  disconnected, again after the next `connect`, one
   initConnection per session, a `disconnect` during `connect` failing it with `SessionClosedException`
   while a call made offline waits for the next `connect`, phone migration and login, cross-dc file download with exported
   authorization, flood waits, restore from a session file, log out, a session ended elsewhere

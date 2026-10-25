@@ -208,7 +208,8 @@ class DownloadTest {
         delay(2_100)
         val size = cluster.fileBytes.size.toLong()
         assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size).toList().joined())
-        assertEquals(configs + 1, dc.executions.getValue(GetConfig.CONSTRUCTOR_ID))
+        // the timer may have fetched it already
+        assertTrue(dc.executions.getValue(GetConfig.CONSTRUCTOR_ID) > configs)
         assertTrue("cluster invalid" !in dc.events, "the new download session dialed the new media address")
     }
 
