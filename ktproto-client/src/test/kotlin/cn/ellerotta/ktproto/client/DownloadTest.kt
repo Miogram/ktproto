@@ -13,11 +13,13 @@ import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
 import cn.ellerotta.ktproto.api.types.auth.SentCode
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.SessionConfig
+import cn.ellerotta.ktproto.testing.FakeAnswer
 import cn.ellerotta.ktproto.testing.FakeCdn
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.toList
@@ -25,6 +27,7 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -66,6 +69,20 @@ class DownloadTest {
     }
 
     private fun List<FilePart>.joined(): ByteArray = fold(ByteArray(0)) { acc, part -> acc + part.bytes }
+
+    @Test
+    fun premiumFloodWaitsAreAnnouncedOncePerDownload() = test { cluster, client ->
+        // https://core.telegram.org/api/files: FLOOD_PREMIUM_WAIT_X slows down non-premium downloads
+        val events = ConcurrentLinkedQueue<ClientEvent>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) { client.events.collect { events += it } }
+        cluster.downloadPartErrors[0L] = ConcurrentLinkedQueue(List(2) { FakeAnswer.Error(420, "FLOOD_PREMIUM_WAIT_1") })
+        cluster.downloadPartErrors[DOWNLOAD_PART_SIZE.toLong()] = ConcurrentLinkedQueue(listOf(FakeAnswer.Error(420, "FLOOD_PREMIUM_WAIT_1")))
+        val size = cluster.fileBytes.size.toLong()
+        assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size).toList().joined())
+        client.downloadFile(location, dcId = 2, size = size).toList()
+        collector.cancel()
+        assertEquals(listOf(ClientEvent.PremiumSpeedLimited(upload = false, seconds = 1)), events.filterIsInstance<ClientEvent.PremiumSpeedLimited>())
+    }
 
     @Test
     fun parallelPartsAreEmittedInFileOrder() = test { cluster, client ->

@@ -90,6 +90,7 @@ public fun TelegramClient.uploadFile(name: String, source: UploadSource, paralle
     val md5 = if (big) null else md5Of(source)
     val next = AtomicInteger(0)
     val uploaded = AtomicLong(0)
+    val premium = PremiumWaitNotice(upload = true)
     val workers = List(minOf(parallel, parts)) {
         launch {
             while (true) {
@@ -98,7 +99,7 @@ public fun TelegramClient.uploadFile(name: String, source: UploadSource, paralle
                 val offset = part.toLong() * UPLOAD_PART_SIZE
                 val bytes = source.read(offset, minOf(UPLOAD_PART_SIZE.toLong(), source.size - offset).toInt())
                 val request = if (big) SaveBigFilePart(fileId, part, parts, bytes) else SaveFilePart(fileId, part, bytes)
-                savePart(request, retries)
+                savePart(request, retries, premium)
                 send(Upload.Progress(uploaded.addAndGet(bytes.size.toLong()), source.size))
             }
         }
@@ -108,7 +109,7 @@ public fun TelegramClient.uploadFile(name: String, source: UploadSource, paralle
     send(Upload.Done(file, source.size))
 }
 
-private suspend fun TelegramClient.savePart(request: cn.ellerotta.ktproto.tl.TlFunction<Boolean>, retries: Int) {
+private suspend fun TelegramClient.savePart(request: cn.ellerotta.ktproto.tl.TlFunction<Boolean>, retries: Int, premium: PremiumWaitNotice) {
     var attempt = 0
     var clusterRefreshes = 0
     while (true) {
@@ -119,13 +120,13 @@ private suspend fun TelegramClient.savePart(request: cn.ellerotta.ktproto.tl.TlF
             return
         } catch (e: RpcException) {
             if (e.errorMessage != CLUSTER_INVALID) {
-                attempt = backOff(e, attempt, retries)
+                attempt = backOff(e, attempt, retries, premium)
             } else {
                 if (++clusterRefreshes > MAX_CLUSTER_REFRESHES) throw e
                 clusterInvalid(dcId, generation)
             }
         } catch (e: TransportErrorException) {
-            attempt = backOff(e, attempt, retries)
+            attempt = backOff(e, attempt, retries, premium)
         }
     }
 }

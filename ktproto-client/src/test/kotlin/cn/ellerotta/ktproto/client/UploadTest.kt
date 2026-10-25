@@ -13,8 +13,10 @@ import cn.ellerotta.ktproto.testing.FakeAnswer
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.nio.file.Files
@@ -141,11 +143,16 @@ class UploadTest {
     fun premiumFloodWaitsOfPartsAreWaitedOut() = test(floodWaitThresholdSeconds = 0) { cluster, client ->
         // https://core.telegram.org/api/files: the part must be repeated after X seconds, whatever the threshold
         cluster.uploadPartErrors[0] = ConcurrentLinkedQueue(List(4) { FakeAnswer.Error(420, "FLOOD_PREMIUM_WAIT_1") })
+        val events = ConcurrentLinkedQueue<ClientEvent>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) { client.events.collect { events += it } }
         val bytes = Random(6).nextBytes(700_000)
         val started = System.nanoTime()
         val file = (client.uploadFile("doc.bin", UploadSource.of(bytes)).last() as Upload.Done).file as InputFile
         assertTrue(System.nanoTime() - started >= 4_000_000_000L, "each wait was waited out")
         assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
+        collector.cancel()
+        // one upsell per upload, not one per wait
+        assertEquals(listOf(ClientEvent.PremiumSpeedLimited(upload = true, seconds = 1)), events.filterIsInstance<ClientEvent.PremiumSpeedLimited>())
     }
 
     @Test

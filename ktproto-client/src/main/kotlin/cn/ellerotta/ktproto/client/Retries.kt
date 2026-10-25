@@ -5,6 +5,7 @@ import cn.ellerotta.ktproto.session.MtProtoException
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.TransportErrorException
 import kotlinx.coroutines.delay
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * waits before retrying a file part that failed with [e] and returns the failures counted so
@@ -12,10 +13,12 @@ import kotlinx.coroutines.delay
  * transient: server errors (5xx and every code that is not a client error, such as -503,
  * https://core.telegram.org/api/errors#other-error-codes), transport errors and flood waits up
  * to the threshold. `FLOOD_PREMIUM_WAIT_X` is always waited out (up to 5 minutes) and not
- * counted: the part must be repeated after X seconds (https://core.telegram.org/api/files)
+ * counted: the part must be repeated after X seconds (https://core.telegram.org/api/files); the
+ * first one of a transfer emits [ClientEvent.PremiumSpeedLimited] through [premium]
  */
-internal suspend fun TelegramClient.backOff(e: MtProtoException, failures: Int, retries: Int): Int {
+internal suspend fun TelegramClient.backOff(e: MtProtoException, failures: Int, retries: Int, premium: PremiumWaitNotice): Int {
     if (e is FloodWaitException && e.type == "FLOOD_PREMIUM_WAIT") {
+        premium.limited(this, e.seconds)
         if (e.seconds > MAX_PREMIUM_WAIT_SECONDS) throw e
         delay(e.waitMillis)
         return failures
@@ -29,6 +32,15 @@ internal suspend fun TelegramClient.backOff(e: MtProtoException, failures: Int, 
         else -> throw e
     }
     return attempt
+}
+
+/** emits [ClientEvent.PremiumSpeedLimited] once per download or upload */
+internal class PremiumWaitNotice(private val upload: Boolean) {
+    private val sent = AtomicBoolean(false)
+
+    fun limited(client: TelegramClient, seconds: Int) {
+        if (sent.compareAndSet(false, true)) client.emit(ClientEvent.PremiumSpeedLimited(upload, seconds))
+    }
 }
 
 /** the wait of a flood error; `FLOOD_WAIT_0` waits a second instead of retrying at once */

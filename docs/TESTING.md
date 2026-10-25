@@ -260,11 +260,12 @@ exits with status 1 if anything failed
   parallel workers with equal parts, parts failing once with `500 INTERNAL` retried, a file read
   in place, empty, unauthorized and too big uploads, parts sent over the media address when the
   dc announces one, `-503 Timeout` retried, `FLOOD_PREMIUM_WAIT_1` waited out four times under a
-  0 s threshold, `FLOOD_WAIT_0` waiting a second, a 406 not retried
+  0 s threshold with one `ClientEvent.PremiumSpeedLimited` for the upload, `FLOOD_WAIT_0` waiting a second, a 406 not retried
   (`FakeCluster.uploadPartErrors` answers queued errors per part), a media address moved under
   an open upload session (`MTPROTO_CLUSTER_INVALID`, one new config, the file completes)
 - `DownloadTest` against `FakeCluster`, which enforces the offset and limit rules of
-  `upload.getFile` like the server: a multi-mb file of odd size in 4 parallel parts emitted in
+  `upload.getFile` like the server: `FLOOD_PREMIUM_WAIT_1` on two parts announced once per
+  download (`FakeCluster.downloadPartErrors` answers queued errors per offset), a multi-mb file of odd size in 4 parallel parts emitted in
   order while the first part is retried, resume at an unaligned offset and without a size, the
   file moving to another dc mid download, 8 parallel parts on a fresh dc with one export and one
   import; the media address used by downloads only, an idle download session closed after

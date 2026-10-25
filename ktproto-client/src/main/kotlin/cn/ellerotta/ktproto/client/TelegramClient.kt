@@ -79,6 +79,12 @@ public sealed interface ClientEvent {
 
     /** the user logged in (`auth.authorization` received) or out, also when the session was ended elsewhere */
     public data class AuthorizationChanged(val userId: Long?) : ClientEvent
+
+    /**
+     * a download ([upload] false) or upload was slowed down by `FLOOD_PREMIUM_WAIT_X` and waits
+     * [seconds]; sent once per transfer, a cue to offer premium, see https://core.telegram.org/api/files
+     */
+    public data class PremiumSpeedLimited(val upload: Boolean, val seconds: Int) : ClientEvent
 }
 
 /**
@@ -145,6 +151,10 @@ public class TelegramClient(public val config: ClientConfig) {
 
     /** client events */
     public val events: SharedFlow<ClientEvent> = eventFlow.asSharedFlow()
+
+    internal fun emit(event: ClientEvent) {
+        eventFlow.tryEmit(event)
+    }
 
     /** current home dc */
     public val homeDcId: Int get() = stored.homeDcId
@@ -275,6 +285,8 @@ public class TelegramClient(public val config: ClientConfig) {
                 if (follow && e.kind in setOf("PHONE", "NETWORK", "USER")) setHomeDc(e.dcId)
                 target = e.dcId
             } catch (e: FloodWaitException) {
+                // file parts wait out premium waits themselves and announce them (backOff)
+                if (kind != Kind.Main && e.type == "FLOOD_PREMIUM_WAIT") throw e
                 if (e.seconds > config.floodWaitThresholdSeconds || ++floodRetries > MAX_FLOOD_RETRIES) throw e
                 log("flood wait ${e.seconds} s")
                 delay(e.waitMillis)

@@ -83,6 +83,9 @@ public class FakeCluster(
     /** file offsets whose first `upload.getFile` fails with `500 INTERNAL` */
     public val failDownloadOffsetsOnce: MutableSet<Long> = ConcurrentHashMap.newKeySet()
 
+    /** errors the next `upload.getFile` calls of a file offset get, one per call in order, such as `FLOOD_PREMIUM_WAIT_X` */
+    public val downloadPartErrors: MutableMap<Long, ConcurrentLinkedQueue<FakeAnswer.Error>> = ConcurrentHashMap()
+
     /** offsets of the `upload.getFile` calls that returned data, in the order they were answered */
     public val downloadedOffsets: MutableList<Long> = java.util.concurrent.CopyOnWriteArrayList()
 
@@ -330,6 +333,7 @@ public class FakeCluster(
             }
             fileRangeError(call.offset, call.limit, call.precise)?.let { return@on FakeAnswer.Error(400, it) }
             if (failDownloadOffsetsOnce.remove(call.offset)) return@on FakeAnswer.Error(500, "INTERNAL")
+            downloadPartErrors[call.offset]?.poll()?.let { return@on it }
             val cdn = cdn
             if (call.cdnSupported && cdn != null) return@on FakeAnswer.Result(cdn.redirect())
             val start = minOf(call.offset, fileBytes.size.toLong()).toInt()

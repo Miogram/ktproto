@@ -181,6 +181,7 @@ private class Download(
 
     @Volatile private var cdnAllowed = cdn
     @Volatile private var cdnDownload: CdnDownload? = null
+    private val premium = PremiumWaitNotice(upload = false)
 
     suspend fun part(offset: Long): ByteArray {
         var failures = 0
@@ -212,14 +213,14 @@ private class Download(
                         if (++clusterRefreshes > MAX_CLUSTER_REFRESHES) throw e
                         client.clusterInvalid(target, generation)
                     }
-                    !e.errorMessage.startsWith("FILE_REFERENCE_") -> failures = client.backOff(e, failures, retries)
+                    !e.errorMessage.startsWith("FILE_REFERENCE_") -> failures = client.backOff(e, failures, retries, premium)
                     else -> {
                         if (refresh == null || ++refreshes > MAX_REFRESHES_PER_PART) throw e
                         refreshFrom(used, refresh)
                     }
                 }
             } catch (e: TransportErrorException) {
-                failures = client.backOff(e, failures, retries)
+                failures = client.backOff(e, failures, retries, premium)
             }
         }
     }
