@@ -16,12 +16,16 @@ import cn.ellerotta.ktproto.session.SessionConfig
 import cn.ellerotta.ktproto.testing.FakeCdn
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -165,6 +169,36 @@ class DownloadTest {
         assertContentEquals(cluster.fileBytes, parts.joined())
         // only the download session went to the media address
         assertEquals(1, dc.events.count { it == "media connection" })
+    }
+
+    @Test
+    fun onlyAFewFilesDownloadAtOnceFromADc() = test(fileSize = 2 * DOWNLOAD_PART_SIZE) { cluster, client ->
+        client.setDownloadQueueLimits(small = 2, large = 1)
+        val size = cluster.fileBytes.size.toLong()
+        val gate = CompletableDeferred<Unit>()
+        val parts = AtomicInteger()
+        // each collector holds its download open after the first part
+        val downloads = List(3) { launch { client.downloadFile(location, dcId = 2, size = size).collect { parts.incrementAndGet(); gate.await() } } }
+        withTimeout(10_000) { while (parts.get() < 2) delay(20) }
+        delay(500)
+        assertEquals(2, parts.get(), "the third file waits for a slot")
+        gate.complete(Unit)
+        downloads.joinAll()
+        assertEquals(6, parts.get())
+    }
+
+    @Test
+    fun downloadQueuesAreKeptPerDcAndSize() {
+        val queues = DownloadQueues()
+        assertEquals(DEFAULT_SMALL_DOWNLOADS, queues.slots(2, large = false).availablePermits)
+        assertEquals(DEFAULT_LARGE_DOWNLOADS, queues.slots(2, large = true).availablePermits)
+        assertTrue(queues.slots(1, large = false) !== queues.slots(2, large = false))
+        val small = queues.slots(2, large = false)
+        assertTrue(small === queues.slots(2, large = false))
+        // a new limit makes new slots; downloads holding the old ones keep them
+        queues.small = 7
+        assertEquals(7, queues.slots(2, large = false).availablePermits)
+        assertTrue(small !== queues.slots(2, large = false))
     }
 
     @Test

@@ -281,7 +281,8 @@ exits with status 1 if anything failed
   aes-256-ctr parts, master dc hashes and reuploads): a redirected download with and without a
   size, cdn turned off, a reupload, a tampered part rejected and fetched from the master dc, an
   expired file token, an idle cdn session closed and the next download reconnecting on the same
-  key (one `req_pq_multi`)
+  key (one `req_pq_multi`); with two small slots a third file waits until the first two are
+  collected, the queues kept per dc and size and made anew when a limit changes
 - `UpdatesManagerTest` against `FakeCluster.updates`: live updates once and in order (short,
   container, a repeated push dropped by pts and seq), a short message from a user never seen
   fetched by `updates.getDifference` with the user and the next one applied as it is,

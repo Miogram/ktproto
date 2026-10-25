@@ -24,6 +24,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * one downloaded part of a file
@@ -59,6 +61,9 @@ public const val DOWNLOAD_PART_SIZE: Int = 512 * 1024
  * emitted. any cdn failure (unreachable, expired token, bad hash) moves the rest of the download
  * back to the master dc
  *
+ * only a few files download at once from one dc, the rest wait for a slot while their flows are
+ * collected: see [setDownloadQueueLimits]
+ *
  * see https://core.telegram.org/api/files#downloading-files,
  * https://core.telegram.org/api/file-references and https://core.telegram.org/cdn
  */
@@ -78,34 +83,77 @@ public fun TelegramClient.downloadFile(
     if (size != null && offset >= size) return@flow
     val download = Download(this@downloadFile, location, dcId ?: homeDcId, size, retries, refresh, cdn)
     val first = offset - offset % DOWNLOAD_PART_SIZE
-    coroutineScope {
-        // a failed part surfaces only when its turn to be emitted comes, after every earlier part
-        val workers = CoroutineScope(coroutineContext + SupervisorJob(coroutineContext.job))
-        val slots = Semaphore(if (size == null) 1 else parallel)
-        val parts = Channel<Deferred<ByteArray>>(Channel.UNLIMITED)
-        workers.launch {
-            var next = first
-            while (size == null || next < size) {
-                slots.acquire()
-                val partOffset = next
-                parts.send(workers.async { download.part(partOffset) })
-                next += DOWNLOAD_PART_SIZE
+    val queue = downloadQueues.slots(dcId ?: homeDcId, large = size != null && size > LARGE_DOWNLOAD_SIZE)
+    queue.withPermit {
+        coroutineScope {
+            // a failed part surfaces only when its turn to be emitted comes, after every earlier part
+            val workers = CoroutineScope(coroutineContext + SupervisorJob(coroutineContext.job))
+            val slots = Semaphore(if (size == null) 1 else parallel)
+            val parts = Channel<Deferred<ByteArray>>(Channel.UNLIMITED)
+            workers.launch {
+                var next = first
+                while (size == null || next < size) {
+                    slots.acquire()
+                    val partOffset = next
+                    parts.send(workers.async { download.part(partOffset) })
+                    next += DOWNLOAD_PART_SIZE
+                }
+                parts.close()
             }
-            parts.close()
-        }
-        try {
-            var partOffset = first
-            for (pending in parts) {
-                val bytes = pending.await()
-                val skip = (offset - partOffset).coerceIn(0L, bytes.size.toLong()).toInt()
-                if (bytes.size > skip) emit(FilePart(partOffset + skip, if (skip == 0) bytes else bytes.copyOfRange(skip, bytes.size), size))
-                if (bytes.size < DOWNLOAD_PART_SIZE) break
-                slots.release()
-                partOffset += DOWNLOAD_PART_SIZE
+            try {
+                var partOffset = first
+                for (pending in parts) {
+                    val bytes = pending.await()
+                    val skip = (offset - partOffset).coerceIn(0L, bytes.size.toLong()).toInt()
+                    if (bytes.size > skip) emit(FilePart(partOffset + skip, if (skip == 0) bytes else bytes.copyOfRange(skip, bytes.size), size))
+                    if (bytes.size < DOWNLOAD_PART_SIZE) break
+                    slots.release()
+                    partOffset += DOWNLOAD_PART_SIZE
+                }
+            } finally {
+                workers.coroutineContext.job.cancel()
             }
-        } finally {
-            workers.coroutineContext.job.cancel()
         }
+    }
+}
+
+/**
+ * sets how many files [downloadFile] downloads at once from one dc: [small] files up to
+ * [LARGE_DOWNLOAD_SIZE] (and files of unknown size), [large] bigger ones; more wait for a slot.
+ * pass the app config's `small_queue_max_active_operations_count` and
+ * `large_queue_max_active_operations_count` (https://core.telegram.org/api/config); until then
+ * [DEFAULT_SMALL_DOWNLOADS] and [DEFAULT_LARGE_DOWNLOADS] apply. a soft limit: downloads already
+ * running keep their slots when it changes
+ */
+public fun TelegramClient.setDownloadQueueLimits(small: Int, large: Int) {
+    require(small >= 1 && large >= 1) { "limits must be at least 1" }
+    downloadQueues.small = small
+    downloadQueues.large = large
+}
+
+/** files bigger than this count against the large download queue of their dc: 20 mb */
+public const val LARGE_DOWNLOAD_SIZE: Long = 20L * 1024 * 1024
+
+/** small files downloading at once per dc until [setDownloadQueueLimits] is called, the example value on https://core.telegram.org/api/config */
+public const val DEFAULT_SMALL_DOWNLOADS: Int = 5
+
+/** large files downloading at once per dc until [setDownloadQueueLimits] is called, the example value on https://core.telegram.org/api/config */
+public const val DEFAULT_LARGE_DOWNLOADS: Int = 2
+
+/** the slots of the files downloading from each dc, small and large apart */
+internal class DownloadQueues {
+    @Volatile var small: Int = DEFAULT_SMALL_DOWNLOADS
+
+    @Volatile var large: Int = DEFAULT_LARGE_DOWNLOADS
+
+    private class Queue(val limit: Int, val slots: Semaphore)
+
+    private val queues = ConcurrentHashMap<Pair<Int, Boolean>, Queue>()
+
+    /** the slots of [dcId]'s small or [large] files; a changed limit starts new ones */
+    fun slots(dcId: Int, large: Boolean): Semaphore {
+        val limit = if (large) this.large else small
+        return queues.compute(dcId to large) { _, old -> old?.takeIf { it.limit == limit } ?: Queue(limit, Semaphore(limit)) }!!.slots
     }
 }
 

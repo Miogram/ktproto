@@ -167,6 +167,9 @@ public class TelegramClient(public val config: ClientConfig) {
     /** optional features with their own connections (cdn dcs), created on first use and closed with the client */
     internal val extensions = ConcurrentHashMap<Any, AutoCloseable>()
 
+    /** the files downloading from each dc, see [setDownloadQueueLimits] */
+    internal val downloadQueues = DownloadQueues()
+
     internal enum class Kind { Main, Download, Upload }
 
     private inner class DcSession(val dcId: Int, val kind: Kind, val session: MtProtoSession, val authKeyId: Long) {
