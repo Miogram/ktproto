@@ -14,7 +14,7 @@ scripts/check-all.sh --no-integration
 
 runs build-logic tests, `./gradlew build` (unit and fake server tests of every module, android
 unit tests, lint-free compilation with warnings as errors), the aggregated coverage report and
-its 80 % line bound, the r8 probe and tree-shaking report, the integration tests, and prints the
+its 80 % line and 72 % branch bounds, the r8 probe and tree-shaking report, the integration tests, and prints the
 coverage and test summaries. ci (`.github/workflows/ci.yml`) runs the same script
 
 ## schema check

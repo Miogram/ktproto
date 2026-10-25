@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- the coverage check also needs 72 % branch coverage over all modules, next to the 80 % line bound
 - docs call the app Miogram; its repository folder stays `ktproto-poc`
 - `FakeTelegramServer.push` (and `FakeUpdates`) pushes like telegram: per auth key only to the connection that last carried an api call other than file transfers and `invokeWithoutUpdates`, not to every connection; pings and the binding of a temporary key do not count
 - sessions ping every 20 s with a 35 s `disconnect_delay` (was 60 s and 75 s, `SessionConfig.pingIntervalMillis`, `pingDisconnectDelaySeconds`) and drop a connection after the ping interval plus 10 s without data (30 s, was 75 s), so a connection a vpn or network change cut silently is replaced before the server gives up on it and before updates are lost to it

@@ -18,6 +18,7 @@ kover {
         verify {
             rule {
                 minBound(80)
+                minBound(72, kotlinx.kover.gradle.plugin.dsl.CoverageUnit.BRANCH)
             }
         }
     }
