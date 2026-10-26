@@ -181,7 +181,9 @@ exits with status 1 if anything failed
 - `SessionBehaviour.notFoundOnce` answers the next encrypted message with -404 although the key
   is known, as telegram does for incorrect fields
 - `FakeTelegramServer.openConnections()` and `openMediaConnections()` count the client
-  connections open now; `updatesConnections()` those updates go to: `push` sends, like telegram,
+  connections open now, `connectionsAccepted()` (and `FakeCluster.connectionsAccepted()` over
+  all dcs) every one accepted so far, also the ones that closed again, so a test can say that
+  nothing connected; `updatesConnections()` those updates go to: `push` sends, like telegram,
   per auth key only to the connection that last carried an api call other than file transfers
   and `invokeWithoutUpdates` (https://core.telegram.org/api/updates#subscribing-to-updates);
   pings and `auth.bindTempAuthKey` do not count, and a closed one loses the update

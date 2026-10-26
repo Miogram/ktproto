@@ -159,15 +159,18 @@ class UpdatesManagerTest {
         h.client.disconnect()
         assertEquals(ClientState.Disconnected, h.client.state.value)
         withTimeout(10_000) { while (h.cluster.dc(2).openConnections() > 0) delay(20) }
+        val accepted = h.cluster.connectionsAccepted()
         h.updates.message(7, "missed", push = false)
         // a call made meanwhile waits instead of opening a connection
         val call = async { h.client.invoke(GetState) }
         h.quiet(1_000)
         assertTrue(call.isActive)
         assertEquals(0, h.cluster.dc(2).openConnections())
+        assertEquals(accepted, h.cluster.connectionsAccepted(), "no connection opened and closed again meanwhile")
         assertEquals(emptyList(), h.updates.differenceRequests)
 
         h.client.connect()
+        assertTrue(h.cluster.connectionsAccepted() > accepted, "connect opens a connection")
         assertEquals(listOf("missed"), h.texts(1))
         assertEquals(h.updates.pts, withTimeout(10_000) { call.await() }.pts)
         h.updates.message(7, "after")

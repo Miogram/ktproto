@@ -183,6 +183,9 @@ public class FakeCluster(
     /** the server of dc [id] */
     public fun dc(id: Int): FakeTelegramServer = servers[id - 1]
 
+    /** client connections every dc accepted so far, closed ones included */
+    public fun connectionsAccepted(): Int = servers.sumOf { it.connectionsAccepted() }
+
     /** true if the key [authKeyId] is logged in */
     public fun isAuthorized(authKeyId: Long): Boolean = authorizedKeys.containsKey(authKeyId)
 

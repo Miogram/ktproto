@@ -170,6 +170,11 @@ public class FakeTelegramServer(
     /** client connections open now */
     public fun openConnections(): Int = connections.size
 
+    private val accepted = java.util.concurrent.atomic.AtomicInteger()
+
+    /** client connections accepted so far, closed ones included, so a test sees a connection that opened and closed again */
+    public fun connectionsAccepted(): Int = accepted.get()
+
     /** client connections open now over a media address */
     public fun openMediaConnections(): Int = connections.count { it.media }
 
@@ -315,6 +320,7 @@ public class FakeTelegramServer(
         }
         val connection = ServerConnection(this, transport, random, media, socket.localPort)
         connections += connection
+        accepted.incrementAndGet()
         try {
             while (true) {
                 val packet = transport.receive()
