@@ -13,6 +13,7 @@ import cn.ellerotta.ktproto.crypto.longToBytesLe
 import cn.ellerotta.ktproto.session.DcAddress
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.SessionConfig
+import cn.ellerotta.ktproto.testing.FakeAnswer
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
 import cn.ellerotta.ktproto.testing.encryptPushPayload
@@ -145,6 +146,25 @@ class PushTest {
                 assertNull(storage.load()?.pushSecret)
                 assertNull(restarted.decryptPush(data.getValue("p")))
                 restarted.close()
+            }
+        }
+    }
+
+    @Test
+    fun aRefusedRegistrationStoresNoSecretAndTheNextOneWorks() = runBlocking {
+        FakeCluster().use { cluster ->
+            withTimeout(60_000) {
+                val storage = InMemorySessionStorage()
+                val client = TelegramClient(config(cluster, storage))
+                client.connect()
+                client.login()
+                cluster.push.registerErrors += FakeAnswer.Error(400, "TOKEN_INVALID")
+                assertEquals("TOKEN_INVALID", assertFailsWith<RpcException> { client.registerPushDevice("fcm-token") }.errorMessage)
+                assertTrue(cluster.push.registerRequests.isEmpty())
+                assertNull(storage.load()?.pushSecret)
+                assertTrue(client.registerPushDevice("fcm-token"))
+                assertContentEquals(cluster.push.device("fcm-token")?.secret, storage.load()?.pushSecret)
+                client.close()
             }
         }
     }

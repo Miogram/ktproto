@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `FakePush.registerErrors` queues errors the next `account.registerDevice` calls answer with, for tests of a registration that is refused and tried again
 - `FakeTelegramServer.connectionsAccepted()` and `FakeCluster.connectionsAccepted()` count the client connections accepted so far, closed ones included, for tests that say nothing connected
 - `ClientEvent.PremiumSpeedLimited(upload, seconds)`: the first `FLOOD_PREMIUM_WAIT_X` of a download or upload is announced once, for a premium upsell; download and upload sessions no longer wait out short premium waits inside `invokeOn`, the part loops do; `FakeCluster.downloadPartErrors` queues errors per download offset
 - `downloadFile` downloads at most a few files at once from one dc, the rest wait for a slot: 5 files up to 20 mb and 2 bigger ones by default (`DEFAULT_SMALL_DOWNLOADS`, `DEFAULT_LARGE_DOWNLOADS`, `LARGE_DOWNLOAD_SIZE`), `setDownloadQueueLimits` takes the app config's `small_queue_max_active_operations_count` and `large_queue_max_active_operations_count`

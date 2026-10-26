@@ -34,6 +34,9 @@ public class FakePush internal constructor() {
     /** every `account.registerDevice` request that succeeded, in order */
     public val registerRequests: MutableList<Device> = CopyOnWriteArrayList()
 
+    /** errors the next `account.registerDevice` calls of logged in keys answer with, one each and in order, before any device is registered */
+    public val registerErrors: java.util.Queue<FakeAnswer.Error> = java.util.concurrent.ConcurrentLinkedQueue()
+
     /** tokens of every `account.unregisterDevice` request, in order */
     public val unregisterRequests: MutableList<String> = CopyOnWriteArrayList()
 
@@ -56,6 +59,7 @@ public class FakePush internal constructor() {
     internal fun install(rpc: FakeRpcHandler, userOf: (Long) -> Long?, unauthorized: FakeCall.() -> FakeAnswer) {
         rpc.on(RegisterDevice.CONSTRUCTOR_ID) { request ->
             val userId = userOf(authKeyId) ?: return@on unauthorized()
+            registerErrors.poll()?.let { return@on it }
             val r = RegisterDevice.decode(request)
             when {
                 r.token.isEmpty() -> FakeAnswer.Error(400, "TOKEN_EMPTY")

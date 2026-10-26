@@ -187,6 +187,7 @@ exits with status 1 if anything failed
   per auth key only to the connection that last carried an api call other than file transfers
   and `invokeWithoutUpdates` (https://core.telegram.org/api/updates#subscribing-to-updates);
   pings and `auth.bindTempAuthKey` do not count, and a closed one loses the update
+- `FakePush.registerErrors` queues errors for the next `account.registerDevice` calls (one each, before a device is registered)
 - `FakeTelegramServer.moveMediaAddress` moves the media address; file calls over the old one
   get `MTPROTO_CLUSTER_INVALID`. `configSeconds` sets the lifetime of `help.getConfig`
 - `FakeTelegramServer.floodHandshakes` answers the next n `req_pq_multi` with transport error
