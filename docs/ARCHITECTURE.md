@@ -178,6 +178,9 @@ registerPushDevice --account.registerDevice(secret, no_muted)--> home dc
         +--> TelegramClient.setPushSecret --> StoredSession.pushSecret --> SessionStorage
 fcm data["p"] --> decryptPush --> TelegramClient.pushSecret (storage, no connection)
         --> PushNotification.decrypt: auth_key_id, msg_key, aes-ige, length --> json --> PushNotification
+DC_UPDATE push --> applyDcUpdate(dc, "host:port") --> TelegramClient.amendSession | SessionStorage (no client)
+        --> StoredSession.withDcAddress: first of the dc's addresses --> the next dial tries it (Dialer, candidates)
+SESSION_REVOKE push --> forgetLogin --> TelegramClient.loggedOut(user = null, dropHomeKey = true) --> AuthorizationChanged(null)
 ```
 
 `Push.kt` holds extension functions and the decoder, so an app without pushes keeps none of it;

@@ -349,7 +349,7 @@ public class TelegramClient(public val config: ClientConfig) {
      * their sessions, so a later login cannot inherit their imported authorizations; the home key
      * goes too with [dropHomeKey]. false if a newer login replaced [user] meanwhile
      */
-    private suspend fun loggedOut(user: Long?, dropHomeKey: Boolean): Boolean {
+    internal suspend fun loggedOut(user: Long?, dropHomeKey: Boolean): Boolean {
         val closed = lock.withLock {
             if (user != null && stored.userId != user) return false
             val dropped = stored.authKeys.keys.filter { it != stored.homeDcId || dropHomeKey }.toSet()
@@ -407,6 +407,13 @@ public class TelegramClient(public val config: ClientConfig) {
 
     private suspend fun persist() {
         config.storage.save(lock.withLock { stored })
+    }
+
+    /** changes the stored session with [change] and saves it, loading it from the storage first */
+    internal suspend fun amendSession(change: (StoredSession) -> StoredSession) {
+        ensureLoaded()
+        lock.withLock { stored = change(stored) }
+        persist()
     }
 
     /** the secret of encrypted pushes stored with the session, see [registerPushDevice] */

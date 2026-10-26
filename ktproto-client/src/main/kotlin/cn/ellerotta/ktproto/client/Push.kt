@@ -9,6 +9,7 @@ import cn.ellerotta.ktproto.crypto.SecureRandomSource
 import cn.ellerotta.ktproto.crypto.SecurityCheckException
 import cn.ellerotta.ktproto.crypto.constantTimeEquals
 import cn.ellerotta.ktproto.crypto.longToBytesLe
+import cn.ellerotta.ktproto.session.DcAddress
 import java.util.Base64
 
 /** token types of `account.registerDevice`, see https://core.telegram.org/api/push-updates#subscribing-to-notifications */
@@ -61,6 +62,68 @@ public suspend fun TelegramClient.unregisterPushDevice(
  */
 public suspend fun TelegramClient.decryptPush(payload: String): PushNotification? =
     pushSecret()?.let { PushNotification.decrypt(payload, it) }
+
+/**
+ * adds the address of a `DC_UPDATE` push (`custom.dc`, `custom.addr` as `host:port`) to the
+ * addresses the client knows for [dcId], first in line, so the next connection to that dc tries it
+ * (the next `help.getConfig` replaces the list with the server's). false for an address that is
+ * no `host:port` or a dc id below 1
+ * see https://core.telegram.org/api/push-updates
+ */
+public suspend fun TelegramClient.applyDcUpdate(dcId: Int, address: String): Boolean {
+    val (host, port) = parseDcAddress(address)?.takeIf { dcId > 0 } ?: return false
+    amendSession { it.withDcAddress(dcId, host, port) }
+    return true
+}
+
+/**
+ * [TelegramClient.applyDcUpdate] for a session in [this] storage without a client, e.g. in a
+ * process that only handles a push; false without a stored session or for a bad address
+ */
+public suspend fun SessionStorage.applyDcUpdate(dcId: Int, address: String): Boolean {
+    val (host, port) = parseDcAddress(address)?.takeIf { dcId > 0 } ?: return false
+    val session = load()?.takeIf { it.dcs.isNotEmpty() } ?: return false
+    save(session.withDcAddress(dcId, host, port))
+    return true
+}
+
+/** this session with the address [host]:[port] of [dcId] before the other addresses; unchanged without addresses (the client then uses its config's) */
+public fun StoredSession.withDcAddress(dcId: Int, host: String, port: Int = 443): StoredSession {
+    if (dcs.isEmpty()) return this
+    val added = DcAddress(dcId, host, port, test = testMode)
+    return copy(dcs = listOf(added) + dcs.filter { it != added })
+}
+
+/**
+ * forgets the login without telling telegram, as after a `401` logout error: for the push
+ * `SESSION_REVOKE`, which says the session was ended elsewhere. the keys and the push secret go
+ * and [ClientEvent.AuthorizationChanged] with null is emitted; false when nobody was logged in
+ * see https://core.telegram.org/api/push-updates
+ */
+public suspend fun TelegramClient.forgetLogin(): Boolean {
+    if (loadedUserId() == null) return false
+    return loggedOut(user = null, dropHomeKey = true)
+}
+
+/** `host:port` (the host of an ipv6 address in brackets) of a dc address, null when it is neither */
+internal fun parseDcAddress(text: String): Pair<String, Int>? {
+    val value = text.trim()
+    val host: String
+    val rest: String
+    if (value.startsWith("[")) {
+        val end = value.indexOf(']')
+        if (end < 0) return null
+        host = value.substring(1, end)
+        rest = value.substring(end + 1).removePrefix(":")
+    } else {
+        val colon = value.lastIndexOf(':')
+        if (colon < 0) return null
+        host = value.substring(0, colon)
+        rest = value.substring(colon + 1)
+    }
+    val port = rest.toIntOrNull()?.takeIf { it in 1..65_535 } ?: return null
+    return if (host.isEmpty() || host.any { it.isWhitespace() }) null else host to port
+}
 
 /**
  * a push notification, see https://core.telegram.org/api/push-updates#notification-structure

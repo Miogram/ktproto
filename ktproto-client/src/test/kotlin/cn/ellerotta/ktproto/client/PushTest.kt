@@ -18,6 +18,10 @@ import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
 import cn.ellerotta.ktproto.testing.encryptPushPayload
 import cn.ellerotta.ktproto.tl.TlWriter
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.util.Base64
@@ -25,6 +29,7 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -164,6 +169,75 @@ class PushTest {
                 assertNull(storage.load()?.pushSecret)
                 assertTrue(client.registerPushDevice("fcm-token"))
                 assertContentEquals(cluster.push.device("fcm-token")?.secret, storage.load()?.pushSecret)
+                client.close()
+            }
+        }
+    }
+
+    @Test
+    fun aPushedDcAddressIsTriedFirstByTheNextConnection() = runBlocking {
+        FakeCluster().use { cluster ->
+            withTimeout(60_000) {
+                // the only address the client has for dc 2 is dead; the push brings the live one
+                val dead = DcAddress(2, "127.0.0.1", 1, test = true)
+                val live = cluster.dc(2).address
+                val deadConfig = config(cluster, InMemorySessionStorage()).copy(dcs = listOf(dead))
+                val blind = TelegramClient(deadConfig)
+                assertFailsWith<Exception> { withTimeout(3_000) { blind.connect() } }
+                blind.close()
+
+                val storage = InMemorySessionStorage()
+                val client = TelegramClient(deadConfig.copy(storage = storage))
+                assertTrue(client.applyDcUpdate(2, "${live.host}:${live.port}"))
+                assertEquals(listOf(DcAddress(2, live.host, live.port, test = true), dead), client.dcs)
+                assertEquals(live.port, storage.load()?.dcs?.first()?.port, "kept for the next process")
+                client.connect()
+                assertEquals(ClientState.Ready, client.state.value)
+                client.close()
+            }
+        }
+    }
+
+    @Test
+    fun aPushedDcAddressCanBeStoredWithoutAClient() = runBlocking {
+        val known = listOf(DcAddress(1, "149.154.175.50", 443), DcAddress(2, "149.154.167.51", 443))
+        val storage = InMemorySessionStorage(StoredSession(homeDcId = 2, testMode = false, userId = 7, dcs = known))
+        assertTrue(storage.applyDcUpdate(2, "91.108.56.1:5222"))
+        assertEquals(listOf(DcAddress(2, "91.108.56.1", 5222), known[0], known[1]), storage.load()?.dcs)
+        assertEquals(7L, storage.load()?.userId)
+        // the same address again moves to the front once, it is not listed twice
+        assertTrue(storage.applyDcUpdate(1, "149.154.175.50:443"))
+        assertEquals(listOf(known[0], DcAddress(2, "91.108.56.1", 5222), known[1]), storage.load()?.dcs)
+        // an ipv6 address in brackets
+        assertTrue(storage.applyDcUpdate(2, "[2001:b28:f23d:f001::a]:443"))
+        assertEquals(DcAddress(2, "2001:b28:f23d:f001::a", 443, ipv6 = true), storage.load()?.dcs?.first())
+
+        // refused: no address, a port out of range, an empty host, a dc id below 1, nothing stored
+        for (bad in listOf("", "no-port", "1.2.3.4:0", "1.2.3.4:70000", ":443", "1.2.3.4:x", "[::1")) assertFalse(storage.applyDcUpdate(2, bad), bad)
+        assertFalse(storage.applyDcUpdate(0, "1.2.3.4:443"))
+        assertEquals(4, storage.load()?.dcs?.size ?: -1, "the list kept its length after the refused ones")
+        assertFalse(InMemorySessionStorage().applyDcUpdate(2, "1.2.3.4:443"), "no session, no list")
+    }
+
+    @Test
+    fun forgetLoginEndsTheLoginLikeAnEndedSession() = runBlocking {
+        FakeCluster().use { cluster ->
+            withTimeout(60_000) {
+                val storage = InMemorySessionStorage()
+                val client = TelegramClient(config(cluster, storage))
+                client.connect()
+                client.login()
+                client.registerPushDevice("fcm-token")
+                assertNotNull(client.userId)
+                val changes = async { client.events.filterIsInstance<ClientEvent.AuthorizationChanged>().first() }
+                delay(100)
+                assertTrue(client.forgetLogin())
+                assertNull(changes.await().userId)
+                assertNull(client.userId)
+                val saved = assertNotNull(storage.load())
+                assertNull(saved.userId)
+                assertNull(saved.pushSecret)
+                assertFalse(client.forgetLogin(), "nobody is logged in any more")
                 client.close()
             }
         }

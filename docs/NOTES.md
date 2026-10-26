@@ -143,6 +143,16 @@ see [decisions/](decisions/) for ADRs
   every later registration so pushes in flight still decrypt, and dropped by
   `unregisterPushDevice`. `decryptPush` reads it without connecting, for a push that starts the
   process (journal 0073)
+- `DC_UPDATE` pushes (journal 0108): the page says "add the received server address to the list of
+  possible addresses for the specified DC", so `withDcAddress` puts it first and keeps the others
+  (no duplicate), and the next `help.getConfig` replaces the list with the server's, as it does
+  every address. the page recommends calling `help.getConfig` at once for dc 1; the library does
+  not: the next connect fetches it, and a push-only process has no connection to fetch it with.
+  a session without a stored list (never connected) is left alone, the client then uses its
+  config's addresses and a list with the one pushed address would hide them. `SESSION_REVOKE`:
+  `forgetLogin` drops the login like a `401` logout error does (every key, the home key too, the
+  push secret), the app decides whether the push is for its account (`user_id`) and that it was
+  decrypted, which the page requires
 
 ## publishing
 

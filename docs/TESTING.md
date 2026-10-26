@@ -336,7 +336,12 @@ exits with status 1 if anything failed
   a 256 byte secret that is stored with the session, kept by a second registration, `no_muted`
   off by default and sent by the second one with `noMuted = true` (`FakePush.Device.noMuted`), used by a
   restarted client before `connect`, and dropped by `unregisterPushDevice` and by `auth.logOut`;
-  401 before the login and `TOKEN_EMPTY`; version 3 session bytes loading without a secret
+  401 before the login and `TOKEN_EMPTY`; version 3 session bytes loading without a secret;
+  a refused registration (`FakePush.registerErrors`) stores no secret; a client whose only dc 2
+  address is dead cannot connect until `applyDcUpdate` adds the live one (kept in the storage
+  too), the same on a storage without a client, with an ipv6 address in brackets, a duplicate
+  moved to the front and bad addresses refused; `forgetLogin` emits `AuthorizationChanged(null)`
+  and leaves no user and no secret in the storage
 
 ## integration tests (telegram test servers)
 

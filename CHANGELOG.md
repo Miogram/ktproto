@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `applyDcUpdate(dcId, "host:port")` on `TelegramClient` and on a `SessionStorage` (and `StoredSession.withDcAddress`) adds the address of a `DC_UPDATE` push before the known ones of that dc, so the next connection tries it, also in a process without a client; `forgetLogin()` ends the login locally for a `SESSION_REVOKE` push (keys and push secret dropped, `ClientEvent.AuthorizationChanged(null)` emitted, nothing sent to telegram) (https://core.telegram.org/api/push-updates)
 - `FakePush.registerErrors` queues errors the next `account.registerDevice` calls answer with, for tests of a registration that is refused and tried again
 - `FakeTelegramServer.connectionsAccepted()` and `FakeCluster.connectionsAccepted()` count the client connections accepted so far, closed ones included, for tests that say nothing connected
 - `ClientEvent.PremiumSpeedLimited(upload, seconds)`: the first `FLOOD_PREMIUM_WAIT_X` of a download or upload is announced once, for a premium upsell; download and upload sessions no longer wait out short premium waits inside `invokeOn`, the part loops do; `FakeCluster.downloadPartErrors` queues errors per download offset
