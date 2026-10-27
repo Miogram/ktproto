@@ -105,6 +105,13 @@ hook. one actor coroutine owns the state, so there are no locks; it checks every
 its box (common pts, qts, seq, or a channel pts), buffers out-of-order updates for 0.5 s and
 fills real gaps with a difference. what it emits is gap-free and duplicate-free
 
+a result is applied like a push, so an own message reaches the events at once: the `Updates` of
+`messages.sendMedia` and the other sends carry its `updateNewMessage` (or channel message), and
+the `updateShortSentMessage` of `messages.sendMessage`, which has only the id, pts, date and what
+the server added, becomes the `updateNewMessage` of the message built from the request (chat,
+text, entities, reply, silent). telegram sends that session nothing else about the message, and
+its pts is taken, so a later difference would not bring it either
+
 the client alone decides whether a 401 ended the login (a logout error from the home dc while
 logged in) and then emits `AuthorizationChanged(null)`; the manager clears its state on that
 event and treats other 401s like any failed call, so a session ended elsewhere is reported once

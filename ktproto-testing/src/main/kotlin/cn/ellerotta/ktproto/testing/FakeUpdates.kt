@@ -258,6 +258,17 @@ public class FakeUpdates internal constructor(
         push(UpdatesTooLong)
     }
 
+    /**
+     * own [message] sent through a call another fake answers, such as `messages.sendMedia`: the
+     * next common pts event, which `updates.getDifference` lists. returns its pts for the call's
+     * answer, where telegram puts it; nothing is pushed
+     */
+    public fun sent(message: Message): Int = synchronized(lock) {
+        pts += 1
+        events += Event(pts, 1, UpdateNewMessage(message, pts, 1), message)
+        pts
+    }
+
     /** what [message], [deleteMessages] or [channelMessage] pushed last, or would have pushed */
     @Volatile public var last: TypeUpdates? = null
         private set

@@ -6,6 +6,7 @@ import cn.ellerotta.ktproto.api.functions.messages.DeleteTopicHistory
 import cn.ellerotta.ktproto.api.functions.messages.ReadMentions
 import cn.ellerotta.ktproto.api.functions.messages.ReadPollVotes
 import cn.ellerotta.ktproto.api.functions.messages.ReadReactions
+import cn.ellerotta.ktproto.api.functions.messages.SendMessage
 import cn.ellerotta.ktproto.api.functions.messages.UnpinAllMessages
 import cn.ellerotta.ktproto.api.functions.updates.GetChannelDifference
 import cn.ellerotta.ktproto.api.functions.updates.GetDifference
@@ -15,10 +16,21 @@ import cn.ellerotta.ktproto.api.types.ChannelMessagesFilterEmpty
 import cn.ellerotta.ktproto.api.types.Dialog
 import cn.ellerotta.ktproto.api.types.InputChannel
 import cn.ellerotta.ktproto.api.types.InputChannelFromMessage
+import cn.ellerotta.ktproto.api.types.InputMessageEntityMentionName
+import cn.ellerotta.ktproto.api.types.InputPeerChat
 import cn.ellerotta.ktproto.api.types.InputPeerChannel
 import cn.ellerotta.ktproto.api.types.InputPeerChannelFromMessage
+import cn.ellerotta.ktproto.api.types.InputPeerSelf
+import cn.ellerotta.ktproto.api.types.InputPeerUser
+import cn.ellerotta.ktproto.api.types.InputPeerUserFromMessage
+import cn.ellerotta.ktproto.api.types.InputReplyToMessage
+import cn.ellerotta.ktproto.api.types.InputUser
+import cn.ellerotta.ktproto.api.types.InputUserFromMessage
+import cn.ellerotta.ktproto.api.types.InputUserSelf
 import cn.ellerotta.ktproto.api.types.Message
 import cn.ellerotta.ktproto.api.types.MessageEmpty
+import cn.ellerotta.ktproto.api.types.MessageEntityMentionName
+import cn.ellerotta.ktproto.api.types.MessageReplyHeader
 import cn.ellerotta.ktproto.api.types.MessageService
 import cn.ellerotta.ktproto.api.types.PeerChannel
 import cn.ellerotta.ktproto.api.types.PeerChat
@@ -27,6 +39,7 @@ import cn.ellerotta.ktproto.api.types.TypeChat
 import cn.ellerotta.ktproto.api.types.TypeInputChannel
 import cn.ellerotta.ktproto.api.types.TypeInputPeer
 import cn.ellerotta.ktproto.api.types.TypeMessage
+import cn.ellerotta.ktproto.api.types.TypeMessageEntity
 import cn.ellerotta.ktproto.api.types.TypePeer
 import cn.ellerotta.ktproto.api.types.TypeUpdate
 import cn.ellerotta.ktproto.api.types.TypeUpdates
@@ -153,6 +166,11 @@ public sealed interface UpdateEvent {
  * 0 to 60 s by default), while logged in and connected, it asks `updates.getState` and fetches the
  * difference only when the server's pts, qts or seq is ahead. the state goes to [storage]
  *
+ * the updates of a result are delivered like pushed ones: the sends that answer `Updates`
+ * (`messages.sendMedia`, `messages.forwardMessages`, ...) bring their `updateNewMessage`, and an
+ * `updateShortSentMessage` answer to `messages.sendMessage` becomes the `updateNewMessage` of the
+ * message built from the request, since telegram sends this session nothing else about it
+ *
  * collect [events] before calling [start]. channels are learned from the `chats` of updates;
  * channels the app knows from elsewhere (dialogs) can be added with [rememberChannel]
  */
@@ -184,8 +202,13 @@ public class UpdatesManager(
     private val eventFlow = MutableSharedFlow<UpdateEvent>(extraBufferCapacity = 1024)
     private val stateFlow = MutableStateFlow<UpdateState?>(null)
     private val listener: (TlFunction<*>, Any?) -> Unit = { function, value ->
-        // messages.importChatInvite and channels.joinChannel wrap the updates of a join
-        val result = if (value is ChatInviteJoinResultOk) value.updates else value
+        val result = when {
+            // messages.importChatInvite and channels.joinChannel wrap the updates of a join
+            value is ChatInviteJoinResultOk -> value.updates
+            // updateShortSentMessage carries what the server added, the rest of the message is the request's
+            value is UpdateShortSentMessage && function is SendMessage -> sentMessage(function, value, client.userId) ?: value
+            else -> value
+        }
         if (result is TypeUpdates || result is AffectedMessages || result is AffectedHistory || result is AffectedFoundMessages) {
             inbox.trySend(Input.Result(result, affectedChannel(function)))
         } else if (result is WithUsers || result is WithChats) {
@@ -1031,6 +1054,65 @@ private fun channelIdOf(peer: TypeInputPeer): Long? = when (peer) {
     is InputPeerChannel -> peer.channelId
     is InputPeerChannelFromMessage -> peer.channelId
     else -> null
+}
+
+/**
+ * the own message an `updateShortSentMessage` answer to [request] stands for, as an
+ * `updateNewMessage` with the answer's pts, or null when the chat cannot be told from the request
+ * (a channel's send answers `updates` anyway); [self] is the logged in user. see
+ * https://core.telegram.org/constructor/updateShortSentMessage
+ */
+internal fun sentMessage(request: SendMessage, sent: UpdateShortSentMessage, self: Long?): UpdateShort? {
+    val peer = sentPeerOf(request.peer, self) ?: return null
+    val reply = request.replyTo as? InputReplyToMessage
+    val message = Message(
+        out = true,
+        silent = request.silent,
+        noforwards = request.noforwards,
+        invertMedia = request.invertMedia,
+        id = sent.id,
+        fromId = self?.let(::PeerUser),
+        peerId = peer,
+        replyTo = reply?.let {
+            MessageReplyHeader(
+                quote = it.quoteText != null,
+                replyToMsgId = it.replyToMsgId,
+                replyToPeerId = it.replyToPeerId?.let { other -> sentPeerOf(other, self) },
+                replyToTopId = it.topMsgId,
+                quoteText = it.quoteText,
+                quoteEntities = it.quoteEntities,
+                quoteOffset = it.quoteOffset,
+            )
+        },
+        date = sent.date,
+        message = request.message,
+        media = sent.media,
+        entities = sent.entities ?: request.entities?.map { sentEntity(it, self) },
+        ttlPeriod = sent.ttlPeriod,
+        effect = request.effect,
+    )
+    return UpdateShort(UpdateNewMessage(message, sent.pts, sent.ptsCount), sent.date)
+}
+
+/** the chat of a private or basic group send, null for channels */
+private fun sentPeerOf(peer: TypeInputPeer, self: Long?): TypePeer? = when (peer) {
+    is InputPeerSelf -> self?.let(::PeerUser)
+    is InputPeerUser -> PeerUser(peer.userId)
+    is InputPeerUserFromMessage -> PeerUser(peer.userId)
+    is InputPeerChat -> PeerChat(peer.chatId)
+    else -> null
+}
+
+/** a mention by user of the request as the message carries it */
+private fun sentEntity(entity: TypeMessageEntity, self: Long?): TypeMessageEntity {
+    if (entity !is InputMessageEntityMentionName) return entity
+    val user = when (val input = entity.userId) {
+        is InputUser -> input.userId
+        is InputUserFromMessage -> input.userId
+        InputUserSelf -> self
+        else -> null
+    } ?: return entity
+    return MessageEntityMentionName(entity.offset, entity.length, user)
 }
 
 private fun channelOf(message: TypeMessage?): Long? {

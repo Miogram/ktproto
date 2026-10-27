@@ -210,7 +210,8 @@ exits with status 1 if anything failed
   `editMessage`), slices, `differenceTooLong`, channel differences, `channelDifferenceTooLong`, a
   wrong access hash, and joins: `channels.joinChannel` and `messages.importChatInvite`
   (`invites`) answering `messages.chatInviteJoinResultOk` with `updateChannel`, their errors, and
-  `messages.chatInviteJoinResultWebView` for a channel with a guard bot (`joinGuards`)
+  `messages.chatInviteJoinResultWebView` for a channel with a guard bot (`joinGuards`), and an
+  own message of another fake (`sent`) taking the next pts and listed by the difference
 
 ### ktproto-client
 
@@ -292,7 +293,10 @@ exits with status 1 if anything failed
   fetched by `updates.getDifference` with the user and the next one applied as it is,
   `updatePtsChanged` (`FakeUpdates.ptsChanged`) followed by `updates.getState`, a pts gap filled by `updates.getDifference`,
   a seq gap and `updatesTooLong`, rpc results (`updateShortSentMessage`,
-  `messages.affectedMessages`) moving pts without a difference, the `affectedMessages` of
+  `messages.affectedMessages`) moving pts without a difference, the `updateShortSentMessage` of
+  `messages.sendMessage` delivered once as the request's message (chat, sender, text, entities,
+  reply, silent; channels left to the pts, mentions by user, the server's entities first) and not
+  again by a catch-up, the `affectedMessages` of
   `channels.deleteMessages` moving the channel's pts (the fake answers it), the
   `messages.chatInviteJoinResultOk` of `channels.joinChannel` moving a supergroup's pts with the
   service message of the join, a channel pts the

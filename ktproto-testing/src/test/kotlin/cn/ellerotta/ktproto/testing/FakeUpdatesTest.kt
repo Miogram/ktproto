@@ -8,6 +8,7 @@ import cn.ellerotta.ktproto.api.functions.updates.GetState
 import cn.ellerotta.ktproto.api.types.ChannelMessagesFilterEmpty
 import cn.ellerotta.ktproto.api.types.InputChannel
 import cn.ellerotta.ktproto.api.types.Message
+import cn.ellerotta.ktproto.api.types.PeerUser
 import cn.ellerotta.ktproto.api.types.UpdateChannel
 import cn.ellerotta.ktproto.api.types.UpdateDeleteMessages
 import cn.ellerotta.ktproto.api.types.UpdateEditMessage
@@ -62,6 +63,19 @@ class FakeUpdatesTest {
             assertEquals(setOf(7L, 8L), difference.users.map { (it as cn.ellerotta.ktproto.api.types.User).id }.toSet())
             assertEquals(updates.pts, difference.state.pts)
             assertEquals(listOf(start.pts, start.pts), updates.differenceRequests)
+        }
+    }
+
+    @Test
+    fun aSentMessageTakesTheNextPtsAndIsInTheDifference() = runBlocking {
+        FakeCluster().use { cluster ->
+            val updates = cluster.updates
+            val start = assertIs<State>(cluster.call(GetState))
+            val sent = Message(out = true, id = 40, peerId = PeerUser(7), date = 1, message = "from another fake")
+            assertEquals(start.pts + 1, updates.sent(sent))
+            assertEquals(start.pts + 1, updates.pts)
+            val difference = assertIs<Difference>(cluster.call(GetDifference(pts = start.pts, date = start.date, qts = 0)))
+            assertEquals(listOf("from another fake"), difference.newMessages.map { (it as Message).message })
         }
     }
 

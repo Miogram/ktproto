@@ -10,13 +10,28 @@ import cn.ellerotta.ktproto.api.functions.messages.SendMessage
 import cn.ellerotta.ktproto.api.functions.updates.GetState
 import cn.ellerotta.ktproto.api.types.CodeSettings
 import cn.ellerotta.ktproto.api.types.InputChannel
+import cn.ellerotta.ktproto.api.types.InputMessageEntityMentionName
+import cn.ellerotta.ktproto.api.types.InputPeerChannel
+import cn.ellerotta.ktproto.api.types.InputPeerChat
+import cn.ellerotta.ktproto.api.types.InputPeerSelf
 import cn.ellerotta.ktproto.api.types.InputPeerUser
+import cn.ellerotta.ktproto.api.types.InputReplyToMessage
+import cn.ellerotta.ktproto.api.types.InputUser
 import cn.ellerotta.ktproto.api.types.Message
+import cn.ellerotta.ktproto.api.types.MessageEntityBold
+import cn.ellerotta.ktproto.api.types.MessageEntityMentionName
+import cn.ellerotta.ktproto.api.types.MessageEntityUrl
+import cn.ellerotta.ktproto.api.types.MessageReplyHeader
 import cn.ellerotta.ktproto.api.types.PeerChannel
+import cn.ellerotta.ktproto.api.types.PeerChat
+import cn.ellerotta.ktproto.api.types.PeerUser
+import cn.ellerotta.ktproto.api.types.TypeInputPeer
+import cn.ellerotta.ktproto.api.types.TypeMessageEntity
 import cn.ellerotta.ktproto.api.types.TypeUpdate
 import cn.ellerotta.ktproto.api.types.UpdateChannelTooLong
 import cn.ellerotta.ktproto.api.types.UpdateNewChannelMessage
 import cn.ellerotta.ktproto.api.types.UpdateNewMessage
+import cn.ellerotta.ktproto.api.types.UpdateShortSentMessage
 import cn.ellerotta.ktproto.api.types.User
 import cn.ellerotta.ktproto.api.types.auth.SentCode
 import cn.ellerotta.ktproto.api.types.messages.ChatInviteJoinResultOk
@@ -40,6 +55,7 @@ import java.nio.file.Files
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -230,9 +246,51 @@ class UpdatesManagerTest {
         h.client.invoke(SendMessage(peer = peer, message = "hi", randomId = Random.nextLong()))
         h.client.invoke(ReadHistory(peer, maxId = 10))
         h.updates.message(7, "reply")
-        assertEquals(listOf("reply"), h.texts(1))
+        assertEquals(listOf("hi", "reply"), h.texts(2))
         h.quiet(800)
         assertEquals(emptyList(), h.updates.differenceRequests)
+    }
+
+    @Test
+    fun aShortSentMessageIsDeliveredAsTheMessageOfItsRequest() = test { h ->
+        h.updates.message(7, "hello", container = true)
+        assertEquals(listOf("hello"), h.texts(1))
+        val request = SendMessage(
+            silent = true, peer = InputPeerUser(7, 21), replyTo = InputReplyToMessage(replyToMsgId = 1), message = "hi there",
+            randomId = Random.nextLong(), entities = listOf(MessageEntityBold(0, 2)),
+        )
+        val sent = assertIs<UpdateShortSentMessage>(h.client.invoke(request))
+        val update = assertIs<UpdateNewMessage>((h.next() as UpdateEvent.Batch).updates.single())
+        val message = assertIs<Message>(update.message)
+        assertEquals(sent.pts, update.pts)
+        assertEquals(sent.id, message.id)
+        assertEquals(sent.date, message.date)
+        assertTrue(message.out && message.silent)
+        assertEquals("hi there", message.message)
+        assertEquals(PeerUser(7), message.peerId)
+        assertEquals(PeerUser(h.client.userId!!), message.fromId)
+        assertEquals(1, assertIs<MessageReplyHeader>(message.replyTo).replyToMsgId)
+        assertEquals(listOf<TypeMessageEntity>(MessageEntityBold(0, 2)), message.entities)
+        // telegram pushes it nowhere else for this session, and a catch-up does not bring it again
+        h.updates.tooLong()
+        h.quiet(800)
+        assertEquals(listOf(sent.pts), h.updates.differenceRequests)
+    }
+
+    @Test
+    fun aSentMessageNamesItsChatAndMentionsFromTheRequest() {
+        val sent = UpdateShortSentMessage(out = true, id = 5, pts = 9, ptsCount = 1, date = 100)
+        fun messageOf(request: SendMessage, answer: UpdateShortSentMessage = sent) = ((sentMessage(request, answer, 42)?.update as? UpdateNewMessage)?.message as? Message)
+        fun peerOf(peer: TypeInputPeer) = messageOf(SendMessage(peer = peer, message = "x", randomId = 1))?.peerId
+        assertEquals(PeerUser(42), peerOf(InputPeerSelf))
+        assertEquals(PeerChat(3), peerOf(InputPeerChat(3)))
+        // a channel's send answers updates, a short answer is left to the pts alone
+        assertNull(peerOf(InputPeerChannel(1, 2)))
+        val mention = SendMessage(peer = InputPeerChat(3), message = "bob", randomId = 1, entities = listOf(InputMessageEntityMentionName(0, 3, InputUser(8, 1))))
+        assertEquals(listOf<TypeMessageEntity>(MessageEntityMentionName(0, 3, 8)), messageOf(mention)?.entities)
+        // the entities telegram found win over the request's
+        val found = UpdateShortSentMessage(out = true, id = 5, pts = 9, ptsCount = 1, date = 100, entities = listOf(MessageEntityUrl(0, 3)))
+        assertEquals(listOf<TypeMessageEntity>(MessageEntityUrl(0, 3)), messageOf(mention, found)?.entities)
     }
 
     @Test
