@@ -149,6 +149,10 @@ public class FakeTelegramServer(
     @Volatile
     public var configSeconds: Int = 3600
 
+    /** `webfile_dc_id` of `help.getConfig`, the dc `upload.getWebFile` goes to */
+    @Volatile
+    public var webfileDcId: Int = 4
+
     /**
      * moves the media address of this dc to a new port and announces it; the old one stays
      * reachable but belongs to another cluster, so file calls over it, also on connections opened

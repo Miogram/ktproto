@@ -88,7 +88,7 @@ public class FakeRpcHandler {
             meUrlPrefix = "https://t.me/",
             captionLengthMax = 1024,
             messageLengthMax = 4096,
-            webfileDcId = 4,
+            webfileDcId = server.webfileDcId,
         )
     }
 }

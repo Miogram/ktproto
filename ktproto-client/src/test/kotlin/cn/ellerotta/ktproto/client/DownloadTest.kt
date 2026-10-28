@@ -7,10 +7,15 @@ import cn.ellerotta.ktproto.api.functions.auth.SignIn
 import cn.ellerotta.ktproto.api.functions.upload.GetCdnFileHashes
 import cn.ellerotta.ktproto.api.functions.help.GetConfig
 import cn.ellerotta.ktproto.api.functions.upload.GetFile
+import cn.ellerotta.ktproto.api.functions.upload.GetWebFile
 import cn.ellerotta.ktproto.api.types.CodeSettings
 import cn.ellerotta.ktproto.api.types.DcOption
 import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
+import cn.ellerotta.ktproto.api.types.InputGeoPoint
+import cn.ellerotta.ktproto.api.types.InputWebFileGeoPointLocation
 import cn.ellerotta.ktproto.api.types.auth.SentCode
+import cn.ellerotta.ktproto.api.types.storage.FilePng
+import cn.ellerotta.ktproto.api.types.upload.WebFile
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.SessionConfig
 import cn.ellerotta.ktproto.testing.FakeAnswer
@@ -262,6 +267,18 @@ class DownloadTest {
         // the timer may have fetched it already
         assertTrue(dc.executions.getValue(GetConfig.CONSTRUCTOR_ID) > configs)
         assertTrue("cluster invalid" !in dc.events, "the new download session dialed the new media address")
+    }
+
+    @Test
+    fun aWebFileGoesToTheDcTheConfigNames() = test(homeDc = 1) { cluster, client ->
+        cluster.servers.forEach { it.webfileDcId = 2 }
+        val bytes = byteArrayOf(1, 2, 3)
+        cluster.dc(2).rpc.on(GetWebFile.CONSTRUCTOR_ID) { FakeAnswer.Result(WebFile(bytes.size, "image/png", FilePng, 0, bytes)) }
+        val config = client.connect()
+        assertEquals(2, config.webfileDcId)
+        val location = InputWebFileGeoPointLocation(InputGeoPoint(52.52, 13.405), 7, 264, 158, 15, 2)
+        assertContentEquals(bytes, client.invokeOn(config.webfileDcId, GetWebFile(location, 0, 128 * 1024)).bytes)
+        assertEquals(1, cluster.dc(2).executions.getValue(GetWebFile.CONSTRUCTOR_ID))
     }
 
     @Test

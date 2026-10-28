@@ -190,6 +190,7 @@ exits with status 1 if anything failed
 - `FakePush.registerErrors` queues errors for the next `account.registerDevice` calls (one each, before a device is registered)
 - `FakeTelegramServer.moveMediaAddress` moves the media address; file calls over the old one
   get `MTPROTO_CLUSTER_INVALID`. `configSeconds` sets the lifetime of `help.getConfig`
+  and `webfileDcId` its `webfile_dc_id` (4 by default), the dc of `upload.getWebFile`
 - `FakeTelegramServer.floodHandshakes` answers the next n `req_pq_multi` with transport error
   -429 and closes the connection
 - `FakeTelegramServer.rotateSalts` changes the salt of every key like the 30 minute rotation;
