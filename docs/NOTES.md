@@ -292,6 +292,11 @@ done for every module before the first release
   encrypts the file like the session (aes-256-gcm, own keystore key `ktproto-peers-<name>`,
   file name as associated data) and keeps it in `noBackupFilesDir`; `FilePeerStorage` is the
   plaintext jvm variant. a file that does not decrypt loads as an empty cache
+- since format 2 (journal 0111) both files are encrypted under a random aes-256 key of their own,
+  stored wrapped by the keystore key: the keystore unwraps 32 bytes once per process instead of
+  running aes over the whole file (a phone's strongbox took 4.5 s for the peer cache). the file key
+  lives in the process's memory like the decrypted session; a stolen file still needs the device's
+  keystore. format 1 files are read and written again in format 2
 - perfect forward secrecy (https://core.telegram.org/api/pfs): with the default
   `perfectForwardSecrecy = true` the permanent key only binds temporary keys and never encrypts
   a message, so a stolen session file does not decrypt recorded traffic of earlier connections.

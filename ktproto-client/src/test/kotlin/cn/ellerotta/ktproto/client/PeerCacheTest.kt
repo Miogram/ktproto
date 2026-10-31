@@ -39,6 +39,7 @@ import java.io.File
 import java.nio.file.Files
 import javax.crypto.KeyGenerator
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -185,6 +186,21 @@ class PeerCacheTest {
         assertNull(lost.inputPeer(PeerUser(501)))
         lost.close()
         client.close()
+    }
+
+    @Test
+    fun aFormatOnePeerFileIsReadAndSealedAgain(): Unit = runBlocking {
+        val file = tempFile()
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val bytes = ByteArray(300_000) { (it * 7).toByte() }
+        file.writeBytes(GcmEnvelope(file.name) { key }.sealDirect(bytes))
+        var uses = 0
+        val storage = EncryptedPeerStorage(file) { uses++; key }
+        assertContentEquals(bytes, storage.load())
+        assertEquals(2, file.readBytes()[4].toInt())
+        storage.save(bytes.copyOf(1000))
+        assertEquals(2, uses, "the old file, then one wrap; the save uses the file key")
+        assertContentEquals(bytes.copyOf(1000), EncryptedPeerStorage(file) { key }.load())
     }
 
     @Test

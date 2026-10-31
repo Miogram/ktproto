@@ -83,6 +83,53 @@ class EncryptedSessionStorageTest {
         assertTrue(loaded in sessions)
     }
 
+    @Test
+    fun theKeyWrapsAFileKeyAndIsUsedOncePerProcess() = runTest {
+        // every call of the provider is one keystore operation on a phone
+        var uses = 0
+        val storage = EncryptedSessionStorage(file) { uses++; key }
+        repeat(5) { storage.save(session.copy(userId = it.toLong())) }
+        assertEquals(1, uses, "one wrap for the file key, then software aes")
+        val bytes = file.readBytes()
+        assertEquals(2, bytes[4].toInt(), "format 2")
+        assertEquals(session.copy(userId = 4), storage.load())
+        assertEquals(1, uses)
+
+        // a new process unwraps the file key once and seals with it
+        var next = 0
+        val restarted = EncryptedSessionStorage(file) { next++; key }
+        assertEquals(session.copy(userId = 4), restarted.load())
+        restarted.save(session)
+        assertEquals(session, restarted.load())
+        assertEquals(1, next)
+        assertTrue(file.readBytes().copyOfRange(5, 65).contentEquals(bytes.copyOfRange(5, 65)), "the same wrapped file key")
+    }
+
+    @Test
+    fun aTamperedWrappedKeyLoadsAsNoSession() = runTest {
+        EncryptedSessionStorage(file) { key }.save(session)
+        val good = file.readBytes()
+        // in the wrapped key's iv, in the wrapped key, and in the contents' iv
+        for (at in listOf(6, 30, 70)) {
+            file.writeBytes(good.copyOf().also { it[at] = (it[at].toInt() xor 1).toByte() })
+            assertNull(EncryptedSessionStorage(file) { key }.load(), "a change at $at")
+        }
+    }
+
+    @Test
+    fun aFormatOneFileOpensAndIsSealedAgain() = runTest {
+        file.writeBytes(GcmEnvelope(file.name) { key }.sealDirect(session.encode()))
+        assertEquals(1, file.readBytes()[4].toInt())
+        var uses = 0
+        val storage = EncryptedSessionStorage(file) { uses++; key }
+        assertEquals(session, storage.load())
+        assertEquals(2, file.readBytes()[4].toInt(), "rewritten in format 2")
+        assertEquals(2, uses, "the old file under the key itself, then the new file key's wrap")
+        assertEquals(session, EncryptedSessionStorage(file) { key }.load())
+        file.writeBytes(GcmEnvelope(file.name) { key }.sealDirect(session.encode()))
+        assertNull(EncryptedSessionStorage(file) { newKey() }.load(), "a format 1 file under another key")
+    }
+
     private fun ByteArray.containsSlice(slice: ByteArray): Boolean =
         (0..size - slice.size).any { start -> slice.indices.all { this[start + it] == slice[it] } }
 }

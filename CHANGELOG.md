@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `EncryptedSessionStorage` and `EncryptedPeerStorage` write format 2: the contents under a random aes-256 file key that the given key (the android keystore key) wraps, so the keystore does one small operation per process instead of encrypting the whole file; a file of format 1 opens and is written again in format 2 (journal 0111)
+
 - the coverage check also needs 72 % branch coverage over all modules, next to the 80 % line bound
 - docs call the app Miogram; its repository folder stays `ktproto-poc`
 - `FakeTelegramServer.push` (and `FakeUpdates`) pushes like telegram: per auth key only to the connection that last carried an api call other than file transfers and `invokeWithoutUpdates`, not to every connection; pings and the binding of a temporary key do not count

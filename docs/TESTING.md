@@ -244,7 +244,9 @@ exits with status 1 if anything failed
   was closed costs `bad_server_salt` once per message sent with it and is saved, version 1 and
   version 2 session bytes still load, key creation times survive encoding (all without pfs)
 - `EncryptedSessionStorageTest`: no plaintext auth key on disk, fresh iv per save, tampering,
-  wrong key and a renamed file load as no session, plaintext migration, concurrent saves
+  wrong key and a renamed file load as no session, plaintext migration, concurrent saves; format 2:
+  the key provider called once for five saves and once for a new storage's load and save, a flipped
+  bit in the wrapped key or an iv loads as no session, a format 1 file opens and is written in format 2
 - `PasswordTest`: 2fa login against `FakeCluster(password = ...)`, which verifies the srp proof
   like the server: `SESSION_PASSWORD_NEEDED` (no logout event), hint, wrong password, login,
   account without password
@@ -331,7 +333,7 @@ exits with status 1 if anything failed
   the right and a wrong key, log out clearing the peers and their file, and peers learned from
   `UpdatesManager` events (containers, channel posts, a difference), communities and community
   forbidden from `communities.getJoinedCommunities` as `InputChannel`s, and a supergroup joined
-  through `messages.importChatInvite` (`messages.chatInviteJoinResultOk`)
+  through `messages.importChatInvite` (`messages.chatInviteJoinResultOk`); a format 1 peer file (300 kb under the key itself) read, written again in format 2, the next save without the key
 - `PushTest`: a payload encrypted by `encryptPushPayload` (`ktproto-testing`, written from
   /api/push-updates#notification-encryption) decrypted into its typed fields, a push without a
   `data` object and with `custom` as a json string, a flipped bit in `msg_key` or the

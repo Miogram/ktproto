@@ -12,9 +12,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.GeneralSecurityException
+import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * everything a client needs to resume without a new key exchange and login
@@ -140,11 +142,12 @@ public class FileSessionStorage(private val file: File) : SessionStorage {
 }
 
 /**
- * stores the session in [file] encrypted with aes-256-gcm under [key], for example a
- * non-exportable android keystore key. the file is `KTPE`, a format version, the 12 byte iv and
- * the ciphertext with its tag; the file name is authenticated too. a file that fails to decrypt
+ * stores the session in [file] encrypted with aes-256-gcm, for example under a non-exportable
+ * android keystore [key] that wraps the file's own key. the file is `KTPE`, a format version, the
+ * wrapped key, the 12 byte iv and the ciphertext with its tag; the file name is authenticated too. a file that fails to decrypt
  * (tampered, or the key is gone) loads as no session, so the user logs in again. a plaintext
- * file from [FileSessionStorage] is encrypted on the first load
+ * file from [FileSessionStorage] is encrypted on the first load, a file of an older format
+ * sealed again
  */
 public class EncryptedSessionStorage(
     private val file: File,
@@ -165,7 +168,7 @@ public class EncryptedSessionStorage(
             return@withContext plain
         }
         try {
-            StoredSession.decode(envelope.open(bytes))
+            StoredSession.decode(envelope.open(bytes)).also { if (!envelope.isCurrent(bytes)) writer.write(envelope.seal(it.encode())) }
         } catch (_: GeneralSecurityException) {
             null
         } catch (_: TlDecodeException) {
@@ -179,42 +182,115 @@ public class EncryptedSessionStorage(
 }
 
 /**
- * aes-256-gcm under [key]: `KTPE`, a format version, the 12 byte iv and the ciphertext with its
- * tag; [fileName] is authenticated too, so a file copied over another one does not open
+ * aes-256-gcm files under [key]: `KTPE`, a format version and the encrypted contents; [fileName] is
+ * authenticated too, so a file copied over another one does not open. format 2 encrypts the
+ * contents with a random aes-256 key of their own, stored after the version wrapped by [key], so a
+ * keystore key does one small operation per process instead of encrypting the whole file (a
+ * phone's strongbox took 4.5 s for a peer cache); the unwrapped key is kept for later seals. format 1,
+ * the contents under [key] itself, still opens ([isCurrent] is false for it)
  */
 internal class GcmEnvelope(private val fileName: String, private val key: () -> SecretKey) {
+    private class FileKey(val key: SecretKey, val wrapped: ByteArray)
+
+    @Volatile private var fileKey: FileKey? = null
+
     fun isSealed(bytes: ByteArray): Boolean = bytes.size >= MAGIC.size && MAGIC.indices.all { bytes[it] == MAGIC[it] }
 
-    private fun aad(): ByteArray = MAGIC + FORMAT + fileName.encodeToByteArray()
+    /** sealed in the format [seal] writes now; a file in an older one is sealed again after it is read */
+    fun isCurrent(bytes: ByteArray): Boolean = isSealed(bytes) && bytes.size > MAGIC.size && bytes[MAGIC.size] == WRAPPED
+
+    private fun aad(format: Byte): ByteArray = MAGIC + format + fileName.encodeToByteArray()
+
+    private fun keyAad(): ByteArray = aad(WRAPPED) + KEY_LABEL
 
     fun seal(plain: ByteArray): ByteArray {
+        val file = fileKey ?: newFileKey().also { fileKey = it }
+        val iv = ByteArray(IV_SIZE).also(random::nextBytes)
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        // keystore keys insist on generating the iv themselves
-        cipher.init(Cipher.ENCRYPT_MODE, key())
-        val iv = cipher.iv
-        check(iv.size == IV_SIZE) { "unexpected iv size ${iv.size}" }
-        cipher.updateAAD(aad())
-        return MAGIC + FORMAT + iv + cipher.doFinal(plain)
+        cipher.init(Cipher.ENCRYPT_MODE, file.key, GCMParameterSpec(TAG_BITS, iv))
+        cipher.updateAAD(aad(WRAPPED))
+        return MAGIC + WRAPPED + file.wrapped + iv + cipher.doFinal(plain)
     }
 
     /** the plaintext, or [GeneralSecurityException] for a foreign, tampered or undecryptable file */
     fun open(bytes: ByteArray): ByteArray {
         val header = MAGIC.size + 1
-        if (!isSealed(bytes) || bytes.size < header + IV_SIZE + TAG_BITS / 8 || bytes[MAGIC.size] != FORMAT[0]) {
-            throw GeneralSecurityException("unsupported encrypted file")
+        if (!isSealed(bytes) || bytes.size < header) throw GeneralSecurityException("unsupported encrypted file")
+        return when (bytes[MAGIC.size]) {
+            DIRECT -> openDirect(bytes, header)
+            WRAPPED -> openWrapped(bytes, header)
+            else -> throw GeneralSecurityException("unsupported encrypted file")
         }
+    }
+
+    private fun openWrapped(bytes: ByteArray, header: Int): ByteArray {
+        if (bytes.size < header + WRAPPED_SIZE + IV_SIZE + TAG_BITS / 8) throw GeneralSecurityException("unsupported encrypted file")
+        val wrapped = bytes.copyOfRange(header, header + WRAPPED_SIZE)
+        val file = fileKey?.takeIf { it.wrapped.contentEquals(wrapped) } ?: FileKey(unwrap(wrapped), wrapped)
+        val start = header + WRAPPED_SIZE
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, file.key, GCMParameterSpec(TAG_BITS, bytes, start, IV_SIZE))
+        cipher.updateAAD(aad(WRAPPED))
+        return cipher.doFinal(bytes, start + IV_SIZE, bytes.size - start - IV_SIZE).also { fileKey = file }
+    }
+
+    private fun openDirect(bytes: ByteArray, header: Int): ByteArray {
+        if (bytes.size < header + IV_SIZE + TAG_BITS / 8) throw GeneralSecurityException("unsupported encrypted file")
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, bytes, header, IV_SIZE))
-        cipher.updateAAD(aad())
+        cipher.updateAAD(aad(DIRECT))
         return cipher.doFinal(bytes, header + IV_SIZE, bytes.size - header - IV_SIZE)
+    }
+
+    // a fresh file key, wrapped by [key]: its iv, then the key and its tag
+    private fun newFileKey(): FileKey {
+        val raw = ByteArray(KEY_SIZE).also(random::nextBytes)
+        try {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            // keystore keys insist on generating the iv themselves
+            cipher.init(Cipher.ENCRYPT_MODE, key())
+            val iv = cipher.iv
+            check(iv.size == IV_SIZE) { "unexpected iv size ${iv.size}" }
+            cipher.updateAAD(keyAad())
+            return FileKey(SecretKeySpec(raw, ALGORITHM), iv + cipher.doFinal(raw))
+        } finally {
+            raw.fill(0)
+        }
+    }
+
+    private fun unwrap(wrapped: ByteArray): SecretKey {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, wrapped, 0, IV_SIZE))
+        cipher.updateAAD(keyAad())
+        val raw = cipher.doFinal(wrapped, IV_SIZE, wrapped.size - IV_SIZE)
+        try {
+            if (raw.size != KEY_SIZE) throw GeneralSecurityException("unexpected file key size ${raw.size}")
+            return SecretKeySpec(raw, ALGORITHM)
+        } finally {
+            raw.fill(0)
+        }
+    }
+
+    /** test hook: [plain] sealed in format 1, under [key] itself */
+    internal fun sealDirect(plain: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        cipher.updateAAD(aad(DIRECT))
+        return MAGIC + DIRECT + cipher.iv + cipher.doFinal(plain)
     }
 
     private companion object {
         const val TRANSFORMATION = "AES/GCM/NoPadding"
+        const val ALGORITHM = "AES"
         const val IV_SIZE = 12
         const val TAG_BITS = 128
+        const val KEY_SIZE = 32
+        const val WRAPPED_SIZE = IV_SIZE + KEY_SIZE + TAG_BITS / 8
+        const val DIRECT: Byte = 1
+        const val WRAPPED: Byte = 2
         val MAGIC = "KTPE".encodeToByteArray()
-        val FORMAT = byteArrayOf(1)
+        val KEY_LABEL = "key".encodeToByteArray()
+        val random = SecureRandom()
     }
 }
 

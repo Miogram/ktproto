@@ -193,8 +193,9 @@ every change updates, in the same commit:
   `SessionConfig(logRequestBodies = true)` and must never be on by default (they contain the
   api hash, login codes and tokens)
 - `Configuration.setVisible(boolean)` deprecation comes from a third-party plugin; ignore it
-- the session file format is `KTPE` + version + iv + gcm ciphertext with the file name as
-  associated data; changing it needs a migration path like the plaintext one
+- the session and peer file format is `KTPE` + version + (format 2) the file key wrapped by the
+  keystore key + iv + gcm ciphertext with the file name as associated data; format 1 files still
+  open and are rewritten (journal 0111); changing it needs a migration path like the plaintext one
 - access hashes come from `PeerCache` (`inputPeer`, `inputUser`, `inputChannel`); never build
   `InputPeerUser(id, accessHash ?: 0)` by hand: min users and channels need
   `input*FromMessage` (https://core.telegram.org/api/min), the cache returns null instead of a

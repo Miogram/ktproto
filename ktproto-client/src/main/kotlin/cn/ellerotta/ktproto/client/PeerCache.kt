@@ -553,8 +553,9 @@ public class FilePeerStorage(file: File) : PeerStorage {
 }
 
 /**
- * stores the peer cache in [file] encrypted with aes-256-gcm under [key], in the format of
- * [EncryptedSessionStorage]; a file that fails to decrypt loads as an empty cache
+ * stores the peer cache in [file] encrypted with aes-256-gcm, its own key wrapped by [key], in the
+ * format of [EncryptedSessionStorage]; a file that fails to decrypt loads as an empty cache, one
+ * of an older format is sealed again
  */
 public class EncryptedPeerStorage(file: File, key: () -> SecretKey) : PeerStorage {
     private val writer = AtomicFile(file)
@@ -563,7 +564,7 @@ public class EncryptedPeerStorage(file: File, key: () -> SecretKey) : PeerStorag
     override suspend fun load(): ByteArray? = withContext(Dispatchers.IO) {
         val bytes = writer.read() ?: return@withContext null
         try {
-            envelope.open(bytes)
+            envelope.open(bytes).also { if (!envelope.isCurrent(bytes)) writer.write(envelope.seal(it)) }
         } catch (_: GeneralSecurityException) {
             null
         }
