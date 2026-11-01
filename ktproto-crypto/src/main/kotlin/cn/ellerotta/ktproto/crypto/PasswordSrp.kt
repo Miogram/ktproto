@@ -19,7 +19,8 @@ public object PasswordSrp {
     private const val SIZE = 256
     private const val ITERATIONS = 100_000
     private const val MAX_TRIES = 16
-    private val GAP = BigInteger.TWO.pow(2048 - 64)
+    // shiftLeft, not BigInteger.TWO: android has TWO only from api 33
+    private val GAP = BigInteger.ONE.shiftLeft(2048 - 64)
 
     /** `x = PH2(password, salt1, salt2)`, 32 bytes */
     public fun passwordHash(password: ByteArray, salt1: ByteArray, salt2: ByteArray): ByteArray {
