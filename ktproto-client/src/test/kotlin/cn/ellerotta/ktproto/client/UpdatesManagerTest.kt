@@ -52,6 +52,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -514,6 +515,43 @@ class UpdatesManagerTest {
         h.quiet(300)
         assertEquals(emptyList(), h.updates.differenceRequests)
         assertEquals(saved, h.manager.state.value, "getState does not move the local state")
+    }
+
+    @Test
+    fun theCommonDifferenceIsCatchingUpUntilItEnds() = test { h ->
+        h.updates.message(7, "before", container = true)
+        assertEquals(listOf("before"), h.texts(1))
+        assertEquals(false, h.manager.catchingUp.value)
+        h.updates.differenceDelayMillis = 1_000
+        h.updates.message(7, "missed", push = false)
+        h.cluster.servers.forEach { it.dropConnections() }
+        withTimeout(10_000) { h.manager.catchingUp.first { it } }
+        assertEquals(listOf("missed"), h.texts(1))
+        withTimeout(5_000) { h.manager.catchingUp.first { !it } }
+        assertEquals(1, h.updates.differenceRequests.size)
+    }
+
+    @Test
+    fun channelDifferencesAndStateChecksAreNotCatchingUp() = test(stateCheckMillis = 500) { h ->
+        h.updates.channelMessage(200, "seen")
+        assertEquals(listOf("seen"), h.texts(1))
+        val seen = CopyOnWriteArrayList<Boolean>()
+        val watch = launch(start = CoroutineStart.UNDISPATCHED) { h.manager.catchingUp.collect { seen += it } }
+        // every answer slow, so a request that counted would be seen
+        h.cluster.servers.forEach { it.behaviour.answerDelayMillis = 300 }
+        val states = h.updates.stateRequests.get()
+        h.updates.channelMessage(200, "quiet", push = false)
+        h.manager.openChannel(200)
+        assertEquals(listOf("quiet"), h.texts(1))
+        // a gap in the channel, filled by its own difference
+        h.updates.channelMessage(200, "gap", push = false)
+        h.updates.channelMessage(200, "after")
+        assertEquals(listOf("gap", "after"), h.texts(2))
+        withTimeout(10_000) { while (h.updates.stateRequests.get() < states + 2) delay(20) }
+        h.manager.closeChannel(200)
+        watch.cancel()
+        assertEquals(listOf(false), seen)
+        assertEquals(emptyList(), h.updates.differenceRequests)
     }
 
     @Test

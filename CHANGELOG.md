@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `UpdatesManager.catchingUp`: true while the account-wide catch up runs (`updates.getDifference` and its slices, the `updates.getState` of a lost state, a retry of either), never for channel differences, polls or the periodic state check, so an app can show "updating" only for that; `FakeUpdates.differenceDelayMillis` makes the fake's `updates.getDifference` slow
 - `FakeTelegramServer.webfileDcId` sets the `webfile_dc_id` of the fake `help.getConfig` (4 by default), so tests can send `upload.getWebFile` to a dc of the cluster (https://core.telegram.org/api/files#downloading-webfiles)
 - `applyDcUpdate(dcId, "host:port")` on `TelegramClient` and on a `SessionStorage` (and `StoredSession.withDcAddress`) adds the address of a `DC_UPDATE` push before the known ones of that dc, so the next connection tries it, also in a process without a client; `forgetLogin()` ends the login locally for a `SESSION_REVOKE` push (keys and push secret dropped, `ClientEvent.AuthorizationChanged(null)` emitted, nothing sent to telegram) (https://core.telegram.org/api/push-updates)
 - `FakePush.registerErrors` queues errors the next `account.registerDevice` calls answer with, for tests of a registration that is refused and tried again

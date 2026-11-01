@@ -103,7 +103,10 @@ ClientEvent.UpdatesGap, AuthorizationChanged -------------+        |  getState /
 creates one does not keep the `Updates` type graph. the client only offers an internal result
 hook. one actor coroutine owns the state, so there are no locks; it checks every update against
 its box (common pts, qts, seq, or a channel pts), buffers out-of-order updates for 0.5 s and
-fills real gaps with a difference. what it emits is gap-free and duplicate-free
+fills real gaps with a difference. what it emits is gap-free and duplicate-free. `catchingUp` is
+true while the account-wide catch up runs (`updates.getDifference` with its slices, or the
+`updates.getState` of a lost state, and while it waits to retry one), for an app's "updating"
+line; channel differences, polls of open channels and the periodic state check leave it false
 
 a result is applied like a push, so an own message reaches the events at once: the `Updates` of
 `messages.sendMedia` and the other sends carry its `updateNewMessage` (or channel message), and

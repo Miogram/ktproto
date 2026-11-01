@@ -63,6 +63,7 @@ import cn.ellerotta.ktproto.api.types.updates.State
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.delay
 
 /**
  * the server side of https://core.telegram.org/api/updates for the account of a [FakeCluster]:
@@ -110,6 +111,9 @@ public class FakeUpdates internal constructor(
 
     /** the `timeout` in seconds every channel difference carries, null for none */
     @Volatile public var channelDifferenceTimeout: Int? = null
+
+    /** how long each `updates.getDifference` answer waits, for a slow catch up */
+    @Volatile public var differenceDelayMillis: Long = 0
 
     /** every `updates.getDifference` request as `pts`, in order */
     public val differenceRequests: MutableList<Int> = CopyOnWriteArrayList()
@@ -287,7 +291,11 @@ public class FakeUpdates internal constructor(
             stateRequests.incrementAndGet()
             FakeAnswer.Result(synchronized(lock) { state() })
         }
-        on(GetDifference.CONSTRUCTOR_ID) { request -> FakeAnswer.Result(difference(GetDifference.decode(request))) }
+        on(GetDifference.CONSTRUCTOR_ID) { request ->
+            val call = GetDifference.decode(request)
+            if (differenceDelayMillis > 0) delay(differenceDelayMillis)
+            FakeAnswer.Result(difference(call))
+        }
         on(GetChannelDifference.CONSTRUCTOR_ID) { request ->
             channelDifference(GetChannelDifference.decode(request))
         }

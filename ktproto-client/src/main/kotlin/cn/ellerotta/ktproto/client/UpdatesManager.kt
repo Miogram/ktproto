@@ -201,6 +201,7 @@ public class UpdatesManager(
     private val inbox = Inbox<Input>(Inbox.UNLIMITED)
     private val eventFlow = MutableSharedFlow<UpdateEvent>(extraBufferCapacity = 1024)
     private val stateFlow = MutableStateFlow<UpdateState?>(null)
+    private val catchingUpFlow = MutableStateFlow(false)
     private val listener: (TlFunction<*>, Any?) -> Unit = { function, value ->
         val result = when {
             // messages.importChatInvite and channels.joinChannel wrap the updates of a join
@@ -226,6 +227,12 @@ public class UpdatesManager(
 
     /** the state as last saved, null before the first `updates.getState` or after a log out */
     public val state: StateFlow<UpdateState?> = stateFlow.asStateFlow()
+
+    /**
+     * true while the account-wide catch up runs: `updates.getDifference` (all its slices) or the
+     * `updates.getState` of a lost state; not channel differences and not the periodic state check
+     */
+    public val catchingUp: StateFlow<Boolean> = catchingUpFlow.asStateFlow()
 
     // owned by the actor coroutine
     private var known = false
@@ -312,6 +319,7 @@ public class UpdatesManager(
         following = false
         client.updateFollowers.decrementAndGet()
         started.coroutineContext.job.cancelAndJoin()
+        catchingUpFlow.value = false
         if (known && loggedIn && dirty) storage.save(snapshot())
     }
 
@@ -443,6 +451,7 @@ public class UpdatesManager(
         needDifference = false
         needCheck = false
         dirty = false
+        catchingUpFlow.value = false
     }
 
     private fun restore(saved: UpdateState) {
@@ -473,6 +482,7 @@ public class UpdatesManager(
     }
 
     private suspend fun commonWork() {
+        catchingUpFlow.value = needState || needDifference
         try {
             when {
                 needState -> {
@@ -519,6 +529,9 @@ public class UpdatesManager(
             }
         } catch (_: Exception) {
             retryLater()
+        } finally {
+            // still behind (more to fetch, a retry after an error): the catch up goes on
+            catchingUpFlow.value = loggedIn && (needState || needDifference)
         }
     }
 

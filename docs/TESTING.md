@@ -324,7 +324,10 @@ exits with status 1 if anything failed
   with `pts_count` or `qts` is put into the right box; after the server dropped the connections
   one `updates.getDifference` without a call from the app, and the next push arrives on the new
   connection; with temporary keys the server forgot meanwhile still one (the -404 of the ping,
-  then a new key, a new session and one report)
+  then a new key, a new session and one report); `catchingUp` true during a slow
+  `updates.getDifference` after a reconnect (`FakeUpdates.differenceDelayMillis`) and false once
+  it ends, and never true for channel differences, an open channel's polls and the periodic state
+  check, with every answer 300 ms late (`SessionBehaviour.answerDelayMillis`)
 - `PeerCacheTest` against `FakeCluster.updates`, whose `messages.getDialogs` and
   `messages.getHistory` check access hashes and `inputPeerUserFromMessage` like the server: peers
   from dialogs (by id, username, phone, self), a min user pushed from a supergroup keeping the
