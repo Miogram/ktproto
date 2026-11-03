@@ -153,6 +153,19 @@ see [decisions/](decisions/) for ADRs
   `forgetLogin` drops the login like a `401` logout error does (every key, the home key too, the
   push secret), the app decides whether the push is for its account (`user_id`) and that it was
   decrypted, which the page requires
+- flood waits (journal 0113): telegram android waits out a `FLOOD_WAIT_X` per request with no
+  limit (`ConnectionsManager.cpp`, `minStartTime`), tdlib per query up to 60 s in total
+  (`NetQueryDelayer::delay`, `total_timeout_limit_`) and then fails it. neither holds back the
+  other requests of the method, so a second caller of the same method is sent during the wait and
+  answered with the rest of it (a tester's log: `FLOOD_WAIT_6`, 0.3 s later `FLOOD_WAIT_5`). the
+  client closes the method (constructor number) for the wait, for every caller, and keeps tdlib's
+  60 s total. /api/errors says 420 means too many calls of "the given method with the given input
+  parameters"; the key is the method alone, which holds back a superset of those calls, so nothing
+  is sent that the server would flood. the price: a call with other parameters waits too, or fails
+  without being sent when the rest is over 60 s (an `auth.sendCode` for another number after an
+  hour-long wait, until the client is created again). a peer in the key would need a `when` over
+  the functions (ADR 0002). `SLOWMODE_WAIT_X` goes to the caller like telegram android does
+  (`discardResponse = false`); tdlib delays it, but a slowmode belongs to one chat and the app shows it
 
 ## publishing
 

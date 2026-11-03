@@ -10,6 +10,7 @@ import cn.ellerotta.ktproto.api.functions.users.GetUsers
 import cn.ellerotta.ktproto.api.types.CodeSettings
 import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
 import cn.ellerotta.ktproto.api.types.InputUserSelf
+import cn.ellerotta.ktproto.api.types.NearestDc
 import cn.ellerotta.ktproto.api.types.TypeUpdates
 import cn.ellerotta.ktproto.api.types.UpdatesTooLong
 import cn.ellerotta.ktproto.api.types.User
@@ -25,6 +26,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
@@ -34,6 +36,7 @@ import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -177,6 +180,81 @@ class TelegramClientTest {
         assertTrue(System.currentTimeMillis() - started >= 900)
         cluster.dc(2).rpc.on(GetNearestDc.CONSTRUCTOR_ID) { FakeAnswer.Error(420, "FLOOD_WAIT_600") }
         assertEquals(600, assertFailsWith<FloodWaitException> { client.invoke(GetNearestDc) }.seconds)
+        client.close()
+    }
+
+    @Test
+    fun aFloodWaitHoldsBackEveryCallOfTheMethod() = test { cluster ->
+        // a tester's log: a second channels.getParticipants 0.3 s after FLOOD_WAIT_6 was answered FLOOD_WAIT_5
+        val sent = CopyOnWriteArrayList<Long>()
+        cluster.dc(2).rpc.on(GetNearestDc.CONSTRUCTOR_ID) {
+            sent += System.nanoTime()
+            if (sent.size == 1) FakeAnswer.Error(420, "FLOOD_WAIT_2") else FakeAnswer.Result(NearestDc("NL", 2, 2))
+        }
+        val client = TelegramClient(config(cluster))
+        client.connect()
+        val first = async { client.invoke(GetNearestDc) }
+        while (sent.isEmpty()) delay(10)
+        delay(300)
+        val others = List(3) { async { client.invoke(GetNearestDc) } }
+        // other methods go on
+        client.invoke(GetConfig)
+        delay(500)
+        assertEquals(1, sent.size, "nothing sent during the wait")
+        assertEquals(List(4) { 2 }, (listOf(first) + others).awaitAll().map { it.thisDc })
+        // the flooded call once more and the three others, all after the wait
+        assertEquals(5, sent.size)
+        assertTrue(sent.drop(1).all { it - sent[0] >= 1_900_000_000L }, "every call waited for the end of the wait")
+        client.close()
+    }
+
+    @Test
+    fun callsInALongFloodWaitFailWithoutBeingSent() = test { cluster ->
+        val calls = AtomicInteger()
+        cluster.dc(2).rpc.on(GetNearestDc.CONSTRUCTOR_ID) {
+            calls.incrementAndGet()
+            FakeAnswer.Error(420, "FLOOD_WAIT_600")
+        }
+        val client = TelegramClient(config(cluster))
+        client.connect()
+        assertEquals(600, assertFailsWith<FloodWaitException> { client.invoke(GetNearestDc) }.seconds)
+        val held = assertFailsWith<FloodWaitException> { client.invoke(GetNearestDc) }
+        assertTrue(held.seconds in 599..600, "the rest of the wait: ${held.seconds}")
+        assertEquals("FLOOD_WAIT_${held.seconds}", held.errorMessage)
+        assertEquals(1, calls.get())
+        client.close()
+    }
+
+    @Test
+    fun floodWaitsOverTheThresholdInTotalGoToTheCaller() = test { cluster ->
+        val calls = AtomicInteger()
+        cluster.dc(2).rpc.on(GetNearestDc.CONSTRUCTOR_ID) {
+            calls.incrementAndGet()
+            FakeAnswer.Error(420, "FLOOD_WAIT_2")
+        }
+        val client = TelegramClient(config(cluster).copy(floodWaitThresholdSeconds = 3))
+        client.connect()
+        val started = System.nanoTime()
+        // 2 s waited, a second 2 s would make 4
+        assertEquals(2, assertFailsWith<FloodWaitException> { client.invoke(GetNearestDc) }.seconds)
+        assertTrue(System.nanoTime() - started >= 1_900_000_000L)
+        assertEquals(2, calls.get())
+        client.close()
+    }
+
+    @Test
+    fun slowmodeWaitsGoToTheCallerAndHoldNothingBack() = test { cluster ->
+        val calls = AtomicInteger()
+        cluster.dc(2).rpc.on(GetNearestDc.CONSTRUCTOR_ID) {
+            calls.incrementAndGet()
+            FakeAnswer.Error(420, "SLOWMODE_WAIT_5")
+        }
+        val client = TelegramClient(config(cluster))
+        client.connect()
+        val started = System.nanoTime()
+        repeat(2) { assertEquals("SLOWMODE_WAIT_5", assertFailsWith<FloodWaitException> { client.invoke(GetNearestDc) }.errorMessage) }
+        assertTrue(System.nanoTime() - started < 2_000_000_000L, "not waited")
+        assertEquals(2, calls.get())
         client.close()
     }
 

@@ -218,12 +218,18 @@ exits with status 1 if anything failed
 
 `./gradlew :ktproto-client:test`
 
+- `FloodGateTest` with a fake clock: a flood wait closes its method only, the rest counts down
+  to open, the longer wait wins, `FLOOD_WAIT_0` closes for a second, `SLOWMODE_WAIT_X` and
+  `2FA_CONFIRM_WAIT_X` close nothing
 - `TelegramClientTest` against `FakeCluster` (two fake dcs over tcp): connect and config, an
   expiring config (`configSeconds = 1`) fetched again without any call, nothing while
   disconnected, again after the next `connect`, one
   initConnection per session, a `disconnect` during `connect` failing it with `SessionClosedException`
   while a call made offline waits for the next `connect`, phone migration and login, cross-dc file download with exported
-  authorization, flood waits, restore from a session file, log out, a session ended elsewhere
+  authorization, flood waits (a `FLOOD_WAIT_2` holding back three more calls of the method, sent
+  only after it while another method goes on; a 600 s wait failing the next call without sending
+  it; waits over the threshold in total; `SLOWMODE_WAIT_X` to the caller at once, nothing held
+  back), restore from a session file, log out, a session ended elsewhere
   (`FakeCluster.revokeAuthorization`: one `AuthorizationChanged(null)`, user gone from the stored
   session, the keys of both dcs dropped, the other dc no longer answering for the old account,
   login again on a new key; with `AUTH_KEY_UNREGISTERED` the home key stays), `auth.logOut`

@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- flood waits hold back every caller of the method: after `FLOOD_WAIT_X` or `FLOOD_PREMIUM_WAIT_X` the client sends no call of that method (constructor) until the wait is over, the calls wait for it instead (other methods go on), so a second caller is no longer sent into the wait and answered with its rest; `ClientConfig.floodWaitThresholdSeconds` (default 60 s instead of 10, tdlib's limit) is now the total a call waits, without the old 3 retries, above it the call fails with `FloodWaitException` holding the rest of the wait, without being sent while the method is closed; `SLOWMODE_WAIT_X` goes to the caller at once instead of being waited out when short (journal 0113)
 - `EncryptedSessionStorage` and `EncryptedPeerStorage` write format 2: the contents under a random aes-256 file key that the given key (the android keystore key) wraps, so the keystore does one small operation per process instead of encrypting the whole file; a file of format 1 opens and is written again in format 2 (journal 0111)
 
 - the coverage check also needs 72 % branch coverage over all modules, next to the 80 % line bound

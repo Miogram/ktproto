@@ -98,7 +98,8 @@ public sealed interface ClientEvent {
  *
  * every call goes through [invoke]: the first call of each session is wrapped in
  * `invokeWithLayer(initConnection(...))`, `*_MIGRATE_X` errors move the call (and for phone, network
- * and user migrations the home dc) to the right dc, short flood waits are waited out, and auth
+ * and user migrations the home dc) to the right dc, flood waits are waited out (and hold back the
+ * other calls of the same method meanwhile, see [ClientConfig.floodWaitThresholdSeconds]), and auth
  * keys are created per dc on demand. a logout error (`401`, e.g. `SESSION_REVOKED`) from the home
  * dc means the session was ended elsewhere: the client forgets the user and emits
  * [ClientEvent.AuthorizationChanged] with null before the error reaches the caller
@@ -112,6 +113,8 @@ public class TelegramClient(public val config: ClientConfig) {
     private val sessions = HashMap<Pair<Int, Kind>, DcSession>()
     @Volatile
     private var stored = StoredSession(homeDcId = config.defaultDcId, testMode = config.testMode, dcs = config.dcs)
+
+    private val floodGate = FloodGate()
 
     // help.getConfig: one fetch at a time; `expires` of the last one (unix seconds, 0 before connect)
     private val configLock = Mutex()
@@ -254,7 +257,7 @@ public class TelegramClient(public val config: ClientConfig) {
         ensureLoaded()
         var target = dcId ?: homeDcId
         var migrations = 0
-        var floodRetries = 0
+        var floodWaited = 0
         var keyResets = 0
         var reimports = 0
         while (true) {
@@ -262,6 +265,18 @@ public class TelegramClient(public val config: ClientConfig) {
                 if (!waitWhileOffline) throw SessionClosedException("disconnected")
                 offline.first { !it }
                 if (stateFlow.value == ClientState.Closed) throw SessionClosedException("the client was closed")
+            }
+            val closed = floodGate.closed(function.constructorId)
+            if (closed != null) {
+                // telegram gave this method a flood wait: the call waits it out instead of being sent
+                val e = closed.error()
+                // file parts wait out premium waits themselves and announce them (backOff)
+                if (kind != Kind.Main && closed.type == "FLOOD_PREMIUM_WAIT") throw e
+                floodWaited += e.seconds
+                if (floodWaited > config.floodWaitThresholdSeconds) throw e
+                log("flood wait ${e.seconds} s for ${function.toString().takeWhile { it.isLetterOrDigit() || it == '_' }}")
+                delay(closed.millis)
+                continue
             }
             val follow = dcId == null && kind == Kind.Main
             val user = stored.userId
@@ -285,11 +300,11 @@ public class TelegramClient(public val config: ClientConfig) {
                 if (follow && e.kind in setOf("PHONE", "NETWORK", "USER")) setHomeDc(e.dcId)
                 target = e.dcId
             } catch (e: FloodWaitException) {
-                // file parts wait out premium waits themselves and announce them (backOff)
+                // SLOWMODE_WAIT_X belongs to a chat and goes to the caller, like the other 420 waits that are no flood wait
+                if (!floodGate.close(function.constructorId, e)) throw e
                 if (kind != Kind.Main && e.type == "FLOOD_PREMIUM_WAIT") throw e
-                if (e.seconds > config.floodWaitThresholdSeconds || ++floodRetries > MAX_FLOOD_RETRIES) throw e
-                log("flood wait ${e.seconds} s")
-                delay(e.waitMillis)
+                if (floodWaited + e.seconds > config.floodWaitThresholdSeconds) throw e
+                // the gate holds this call, and every other call of the method, until the wait is over
             } catch (e: RpcException) {
                 if (e.code != 401 || !unauthorized(target, user, e) || ++reimports > 1) throw e
             } catch (e: TransportErrorException) {
@@ -774,7 +789,6 @@ public class TelegramClient(public val config: ClientConfig) {
 
     private companion object {
         const val MAX_MIGRATIONS = 5
-        const val MAX_FLOOD_RETRIES = 3
         const val KEY_EXCHANGE_ATTEMPTS = 4
         const val CONFIG_RETRY_SECONDS = 60L
         const val MIN_CONFIG_WAIT_MILLIS = 1_000L
