@@ -134,6 +134,30 @@ class PeerCacheTest {
     }
 
     @Test
+    fun aMinUserMentionedByNameIsReachedThroughTheMentionItsPhotoByItsMinHash() = test { cluster ->
+        cluster.updates.message(501, "hi", push = false)
+        val client = loggedIn(cluster)
+        val peers = PeerCache(client).also { it.start() }
+        client.dialogs()
+        val seen = cluster.updates.groupMessage(300, 502, "ask carol", mentions = listOf(503))
+
+        val group = InputPeerChannel(300, 300 * 11)
+        val carol = eventually { peers.inputPeer(PeerUser(503)) }
+        assertEquals(InputPeerUserFromMessage(group, seen.id, 503), carol)
+        assertEquals(InputUserFromMessage(group, seen.id, 503), peers.inputUser(503))
+        client.history(carol)
+        // a profile photo takes the min access hash, everything else the message
+        assertEquals(InputPeerUser(503, cluster.updates.minUser(503).accessHash!!), peers.photoPeer(PeerUser(503)))
+        assertEquals(InputPeerUser(502, cluster.updates.minUser(502).accessHash!!), peers.photoPeer(PeerUser(502)))
+        assertEquals(InputPeerUser(501, 501 * 3), peers.photoPeer(PeerUser(501)))
+        assertEquals(InputPeerSelf, peers.photoPeer(PeerUser(client.userId!!)))
+        assertEquals(group, peers.photoPeer(PeerChannel(300)))
+        assertNull(peers.photoPeer(PeerUser(999)))
+        peers.close()
+        client.close()
+    }
+
+    @Test
     fun savedPeersComeBackAfterARestart() = test { cluster ->
         val session = InMemorySessionStorage()
         val file = tempFile()

@@ -337,7 +337,9 @@ exits with status 1 if anything failed
 - `PeerCacheTest` against `FakeCluster.updates`, whose `messages.getDialogs` and
   `messages.getHistory` check access hashes and `inputPeerUserFromMessage` like the server: peers
   from dialogs (by id, username, phone, self), a min user pushed from a supergroup keeping the
-  full hash of another and reached through its message while its min hash is rejected, a restart
+  full hash of another and reached through its message while its min hash is rejected, a min user
+  only mentioned by name (`messageEntityMentionName`) reached through that message, and
+  `photoPeer` (min users by their min hash, full ones by theirs, self, the channel), a restart
   from the peer file (before `connect`), another account on the same file, an encrypted file with
   the right and a wrong key, log out clearing the peers and their file, and peers learned from
   `UpdatesManager` events (containers, channel posts, a difference), communities and community

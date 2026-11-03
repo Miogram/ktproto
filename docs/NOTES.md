@@ -249,11 +249,12 @@ see [decisions/](decisions/) for ADRs
   replaces a missing or min one. the same rule is applied to `min` channels, whose access hash
   the `channel` page does not describe separately. min constructors do not change usernames or
   phones of a full entry
-- a min access hash is kept but never handed out; `inputPeerPhotoFileLocation` with it is up to
-  the app. a min peer gets `input*FromMessage` from the newest message it sent or that was
-  forwarded from it, if that chat has a full hash (or is a basic group or the own user);
-  mentions through `messageEntityMentionName` are not used. without a context the lookup is
-  null, never a guessed hash or 0
+- a min access hash is kept and handed out only by `photoPeer`, for `inputPeerPhotoFileLocation`
+  (journal 0114). a min peer gets `input*FromMessage` from the newest message that names it (its
+  sender, the forward's origin, the bot it came via, the replied chat and a reply's origin, users
+  mentioned through `messageEntityMentionName`, a shared contact, users a service message adds or
+  removes), if that chat has a full hash (or is a basic group or the own user). without a context
+  the lookup is null, never a guessed hash or 0
 - basic groups need no hash: `inputPeer(PeerChat(id))` is always `inputPeerChat`
 - communities (layer 229, `community`, `communityForbidden`) have no peer or input peer of their
   own: `communities.*`, `inputNotifyCommunity` and `inputDialogPeerCommunity` take an

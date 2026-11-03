@@ -22,6 +22,7 @@ import cn.ellerotta.ktproto.api.types.InputPeerUser
 import cn.ellerotta.ktproto.api.types.InputPeerUserFromMessage
 import cn.ellerotta.ktproto.api.types.Message
 import cn.ellerotta.ktproto.api.types.MessageActionChatAddUser
+import cn.ellerotta.ktproto.api.types.MessageEntityMentionName
 import cn.ellerotta.ktproto.api.types.MessageService
 import cn.ellerotta.ktproto.api.types.PeerChannel
 import cn.ellerotta.ktproto.api.types.PeerChat
@@ -225,16 +226,18 @@ public class FakeUpdates internal constructor(
     }
 
     /**
-     * a message from user [fromId] in supergroup [channelId] (created on demand); pushed with the
-     * group in `chats` and the sender as a [minUser], like telegram does for members
+     * a message from user [fromId] in supergroup [channelId] (created on demand) that mentions the
+     * users [mentions] by name (`messageEntityMentionName`); pushed with the group in `chats` and
+     * the sender and the mentioned users as [minUser]s, like telegram does for members
      */
-    public suspend fun groupMessage(channelId: Long, fromId: Long, text: String, push: Boolean = true): Message {
+    public suspend fun groupMessage(channelId: Long, fromId: Long, text: String, push: Boolean = true, mentions: List<Long> = emptyList()): Message {
         val (message, pushed) = synchronized(lock) {
             val channel = channels.getOrPut(channelId) { FakeChannel(channelId, channelId * 11, "Group $channelId", megagroup = true) }
             channel.pts += 1
-            val message = Message(id = channel.pts, fromId = PeerUser(fromId), peerId = PeerChannel(channelId), date = now(), message = text)
+            val entities = mentions.map { MessageEntityMentionName(0, text.length, it) }.ifEmpty { null }
+            val message = Message(id = channel.pts, fromId = PeerUser(fromId), peerId = PeerChannel(channelId), date = now(), message = text, entities = entities)
             channel.events += Event(channel.pts, 1, UpdateNewChannelMessage(message, channel.pts, 1), message)
-            message to Updates(listOf(UpdateNewChannelMessage(message, channel.pts, 1)), listOf(minUser(fromId)), listOf(channelOf(channel)), message.date, 0)
+            message to Updates(listOf(UpdateNewChannelMessage(message, channel.pts, 1)), (listOf(fromId) + mentions).distinct().map(::minUser), listOf(channelOf(channel)), message.date, 0)
         }
         last = pushed
         if (push) push(pushed)
@@ -411,7 +414,8 @@ public class FakeUpdates internal constructor(
     private fun seen(where: TypeInputPeer, msgId: Int, who: TypePeer): Boolean {
         val chat = chatOf(where) ?: return false
         val message = messagesIn(chat).firstOrNull { it.id == msgId } ?: return false
-        return message.fromId == who || message.fwdFrom?.fromId == who
+        return message.fromId == who || message.fwdFrom?.fromId == who ||
+            message.entities.orEmpty().any { it is MessageEntityMentionName && PeerUser(it.userId) == who }
     }
 
     private fun messagesIn(chat: TypePeer): List<Message> = when (chat) {

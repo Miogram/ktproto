@@ -156,7 +156,8 @@ ClientEvent.AuthorizationChanged --------------------------------------+        
 generated field interfaces, so it never names the result types (see
 [ADR 0005](decisions/0005-peer-cache.md)). one lock guards its maps, lookups are plain
 functions. a min user or channel never replaces a full access hash; without a full hash the
-lookup builds `input*FromMessage` from the message the peer was seen in, or returns null. the
+lookup builds `input*FromMessage` from a message that names the peer, or returns null;
+`photoPeer` gives a min user's own hash for its profile photo. the
 entries belong to one account: they are dropped when the user logs out or another user logs in,
 and saved at most once a second and on `close`
 

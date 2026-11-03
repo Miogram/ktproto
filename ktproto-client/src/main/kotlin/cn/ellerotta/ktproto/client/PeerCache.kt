@@ -16,6 +16,12 @@ import cn.ellerotta.ktproto.api.types.InputUser
 import cn.ellerotta.ktproto.api.types.InputUserFromMessage
 import cn.ellerotta.ktproto.api.types.InputUserSelf
 import cn.ellerotta.ktproto.api.types.Message
+import cn.ellerotta.ktproto.api.types.MessageActionChatAddUser
+import cn.ellerotta.ktproto.api.types.MessageActionChatCreate
+import cn.ellerotta.ktproto.api.types.MessageActionChatDeleteUser
+import cn.ellerotta.ktproto.api.types.MessageEntityMentionName
+import cn.ellerotta.ktproto.api.types.MessageMediaContact
+import cn.ellerotta.ktproto.api.types.MessageReplyHeader
 import cn.ellerotta.ktproto.api.types.MessageService
 import cn.ellerotta.ktproto.api.types.PeerChannel
 import cn.ellerotta.ktproto.api.types.PeerChat
@@ -66,8 +72,9 @@ import javax.crypto.SecretKey
  * it learns from every result of the home dc that has `users`, `chats` or `messages`, from
  * [updates] when given (otherwise from the pushed updates), and from [remember]. a
  * [min](https://core.telegram.org/api/min) user or channel never replaces a full access hash; a
- * peer only known as min is addressed through the message it was seen in
- * (`inputPeerUserFromMessage`, `inputPeerChannelFromMessage`), or not at all. the cache belongs to
+ * peer only known as min is addressed through a message that names it (sender, forward, mention
+ * by name and the rest: `inputPeerUserFromMessage`, `inputPeerChannelFromMessage`), or not at all;
+ * a min user's photo downloads with its min access hash ([photoPeer]). the cache belongs to
  * the logged in account: it is cleared when the user logs out or another user logs in, and saved
  * to [storage] at most once a second and on [close]
  *
@@ -153,11 +160,7 @@ public class PeerCache(
     /** the input peer of [peer]: `inputPeerSelf` for the own user, null if no usable access hash is known */
     public fun inputPeer(peer: TypePeer): TypeInputPeer? = synchronized(lock) {
         val self = currentOwner() ?: return null
-        when (peer) {
-            is PeerChat -> InputPeerChat(peer.chatId)
-            is PeerUser -> userPeer(peer.userId, self)
-            is PeerChannel -> channelPeer(peer.channelId)
-        }
+        inputPeer(peer, self)
     }
 
     /** the input user of [userId]: `inputUserSelf` for the own user, null if no usable access hash is known */
@@ -177,6 +180,24 @@ public class PeerCache(
         entry.fullHash?.let { return InputChannel(channelId, it) }
         val context = entry.context ?: return null
         directPeer(context.peer, self)?.let { InputChannelFromMessage(it, context.msgId, channelId) }
+    }
+
+    /**
+     * the input peer to download [peer]'s profile photo with (`inputPeerPhotoFileLocation`): a
+     * user known only as min by its own min access hash, which telegram accepts there and nowhere
+     * else (https://core.telegram.org/constructor/user, like tdlib's profile photo locations), else
+     * [inputPeer]; null if neither is known
+     */
+    public fun photoPeer(peer: TypePeer): TypeInputPeer? = synchronized(lock) {
+        val self = currentOwner() ?: return null
+        val min = (peer as? PeerUser)?.takeIf { it.userId != self }?.let { users[it.userId] }?.takeIf { it.fullHash == null }
+        min?.accessHash?.let { InputPeerUser(min.id, it) } ?: inputPeer(peer, self)
+    }
+
+    private fun inputPeer(peer: TypePeer, self: Long): TypeInputPeer? = when (peer) {
+        is PeerChat -> InputPeerChat(peer.chatId)
+        is PeerUser -> userPeer(peer.userId, self)
+        is PeerChannel -> channelPeer(peer.channelId)
     }
 
     /** the user or channel with the active [username] (case-insensitive, `@` optional), as seen in a full constructor */
@@ -359,14 +380,17 @@ public class PeerCache(
         }
     }
 
-    /** remembers where peers without a full access hash were seen, see https://core.telegram.org/api/min */
+    /**
+     * remembers where peers without a full access hash were seen, see https://core.telegram.org/api/min:
+     * every peer the message names, like tdlib's `get_message_user_ids`
+     */
     private fun rememberContext(message: TypeMessage) {
-        val (id, chat, mentioned) = when (message) {
-            is Message -> Triple(message.id, message.peerId, listOfNotNull(message.fromId, message.fwdFrom?.fromId))
-            is MessageService -> Triple(message.id, message.peerId, listOfNotNull(message.fromId))
+        val (id, chat) = when (message) {
+            is Message -> message.id to message.peerId
+            is MessageService -> message.id to message.peerId
             else -> return
         }
-        for (peer in mentioned) {
+        for (peer in mentioned(message)) {
             if (peer == chat) continue
             val entry = when (peer) {
                 is PeerUser -> users[peer.userId]
@@ -379,6 +403,37 @@ public class PeerCache(
                 entry.context = context
                 changed = true
             }
+        }
+    }
+
+    /**
+     * the peers [message] names: its sender, the forward's origin, the bot it came via, the replied
+     * chat and the origin of a reply from another chat, users mentioned by name, a shared contact and
+     * the users a service message adds or removes
+     */
+    private fun mentioned(message: TypeMessage): List<TypePeer> = buildList {
+        when (message) {
+            is Message -> {
+                message.fromId?.let(::add)
+                message.fwdFrom?.fromId?.let(::add)
+                message.viaBotId?.let { add(PeerUser(it)) }
+                (message.replyTo as? MessageReplyHeader)?.let { reply ->
+                    reply.replyToPeerId?.let(::add)
+                    reply.replyFrom?.fromId?.let(::add)
+                }
+                message.entities?.forEach { if (it is MessageEntityMentionName) add(PeerUser(it.userId)) }
+                (message.media as? MessageMediaContact)?.userId?.takeIf { it != 0L }?.let { add(PeerUser(it)) }
+            }
+            is MessageService -> {
+                message.fromId?.let(::add)
+                when (val action = message.action) {
+                    is MessageActionChatCreate -> action.users.forEach { add(PeerUser(it)) }
+                    is MessageActionChatAddUser -> action.users.forEach { add(PeerUser(it)) }
+                    is MessageActionChatDeleteUser -> add(PeerUser(action.userId))
+                    else -> Unit
+                }
+            }
+            else -> Unit
         }
     }
 
