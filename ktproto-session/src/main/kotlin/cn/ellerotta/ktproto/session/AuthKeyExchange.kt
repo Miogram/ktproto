@@ -145,7 +145,7 @@ public class AuthKeyExchange(
                     checkSame(nonce, result.nonce, "nonce")
                     checkSame(serverNonce, result.serverNonce, "server_nonce")
                     checkSame(MtProtoKdf.newNonceHash(newNonce, 1, authKey), result.newNonceHash1, "new_nonce_hash1")
-                    listener.onStep("dh_gen_ok: auth_key_id ${authKey.id.toULong().toString(16)}")
+                    listener.onStep("dh_gen_ok")
                     return AuthKeyResult(
                         authKey = authKey,
                         serverSalt = MtProtoKdf.initialServerSalt(newNonce, serverNonce),

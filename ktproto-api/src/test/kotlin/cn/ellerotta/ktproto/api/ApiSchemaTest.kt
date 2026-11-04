@@ -127,7 +127,7 @@ class ApiSchemaTest {
         assertEquals("InputPeerUser(userId=1, accessHash=2)", InputPeerUser(1, 2).toString())
         assertEquals(
             "DcOption(ipv6=false, mediaOnly=false, tcpoOnly=false, cdn=false, static=false, thisPortOnly=false, " +
-                "id=1, ipAddress=a, port=2, secret=[2 bytes 0aff])",
+                "id=1, ipAddress=a, port=2, secret=<hidden>)",
             DcOption(id = 1, ipAddress = "a", port = 2, secret = byteArrayOf(10, -1)).toString(),
         )
     }

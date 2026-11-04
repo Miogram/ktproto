@@ -104,4 +104,15 @@ class KotlinGeneratorTest {
         assertTrue("\"b (full)\"" in index)
         assertTrue("\"f (full)\"" in index)
     }
+
+    @Test
+    fun secretFieldsAreHiddenAndPhonesMaskedInToString() {
+        val code = generate("login#1 flags:# phone:string phone_code_hash:string token:flags.0?bytes file_reference:bytes id:long = Login;")
+            .generate().getValue("p/types/Login.kt")
+        assertTrue("sb.append(\"phone=\").append(cn.ellerotta.ktproto.tl.tlMaskPhone(this.phone))" in code)
+        assertTrue("sb.append(\", phoneCodeHash=\").append(cn.ellerotta.ktproto.tl.tlHidden(this.phoneCodeHash))" in code)
+        assertTrue("sb.append(\", token=\").append(cn.ellerotta.ktproto.tl.tlHidden(this.token))" in code)
+        assertTrue("sb.append(\", fileReference=\").append(cn.ellerotta.ktproto.tl.tlHidden(this.fileReference))" in code)
+        assertTrue("sb.append(\", id=\").append(this.id)" in code)
+    }
 }

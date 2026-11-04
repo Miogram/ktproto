@@ -402,7 +402,10 @@ class KotlinGenerator(
         props.forEachIndexed { i, f ->
             val sep = if (i == 0) "" else ", "
             val t = propertyType(f, owner)
+            val tlName = f.param.name
             val value = when {
+                hidden(tlName) -> "$runtimePackage.tlHidden(this.${f.name})"
+                tlName in maskedPhones && t.startsWith("kotlin.String") -> "$runtimePackage.tlMaskPhone(this.${f.name})"
                 t.startsWith("kotlin.ByteArray") -> "$runtimePackage.tlBytesToString(this.${f.name})"
                 t.startsWith("kotlin.collections.List<kotlin.ByteArray>") -> "$runtimePackage.tlBytesListToString(this.${f.name})"
                 else -> "this.${f.name}"
@@ -411,6 +414,20 @@ class KotlinGenerator(
         }
         append("        return sb.append(')').toString()\n    }\n")
     }
+
+    // fields whose values never reach toString, and so no log: key material, login codes and hashes, tokens, passwords, file contents
+    private val hiddenFields = setOf(
+        "phone_code_hash", "phone_code", "code", "api_hash", "password", "new_password_hash", "current_password_hash",
+        "A", "M1", "srp_B", "secure_random", "salt", "salt1", "salt2", "server_salt", "new_server_salt",
+        "nonce", "new_nonce", "server_nonce", "new_nonce_hash", "new_nonce_hash1", "new_nonce_hash2", "new_nonce_hash3",
+        "dh_prime", "g_a", "g_b", "g_a_hash", "g_a_or_b", "key_fingerprint", "encrypted_data", "encrypted_answer", "encrypted_message",
+        "auth_key_id", "perm_auth_key_id", "temp_auth_key_id", "temp_session_id", "bytes", "file_reference",
+    )
+
+    private fun hidden(name: String) =
+        name in hiddenFields || name.endsWith("token") || name.endsWith("tokens") || name.endsWith("secret")
+
+    private val maskedPhones = setOf("phone", "phone_number")
 
     private fun StringBuilder.combinatorClass(c: TlCombinator, supertypes: String, resultType: String?) {
         val className = if (c.isFunction) functionClass(c) else constructorClass(c)

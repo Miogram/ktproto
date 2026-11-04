@@ -601,7 +601,8 @@ public class MtProtoSession(
         resendSameId.clear()
         unanswered.forEach { requeue(it, sameId = false) }
         enqueueBind()
-        log("temporary key ${key.id.toULong().toString(16)} for permanent key ${authKey.id.toULong().toString(16)}, expires at $bindExpiresAt")
+        // key ids are derived from the keys and stay out of the log
+        log("temporary key made, expires at $bindExpiresAt")
     }
 
     /** queues `auth.bindTempAuthKey`, see https://core.telegram.org/method/auth.bindTempAuthKey */
@@ -624,7 +625,7 @@ public class MtProtoSession(
         when {
             error == null && value == true -> {
                 bound = true
-                log("temporary key ${key.id.toULong().toString(16)} bound")
+                log("temporary key bound")
             }
             error is RpcException && error.errorMessage == "ENCRYPTED_MESSAGE_INVALID" -> {
                 val created = temporaryKeys?.permanentKeyCreatedAtMillis ?: 0L
@@ -685,7 +686,7 @@ public class MtProtoSession(
         }
         nextKey = event.next
         nextKeyReadyAt = clock.nowMillis()
-        log("next temporary key ${event.next.key.result.authKey.id.toULong().toString(16)} ready, waiting for ${sent.size} answers")
+        log("next temporary key ready, waiting for ${sent.size} answers")
     }
 
     /** continues on the connection of [next] with its key: a new session whose first message binds it */

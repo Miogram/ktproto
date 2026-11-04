@@ -39,3 +39,19 @@ public fun tlBytesListHashCode(list: List<ByteArray>?): Int {
 /** string form of a list of byte arrays, used by generated `toString` for `Vector<bytes>` */
 public fun tlBytesListToString(list: List<ByteArray>?): String =
     list?.joinToString(prefix = "[", postfix = "]") { tlBytesToString(it) } ?: "null"
+
+/** what generated `toString` prints instead of a secret field: `<hidden>`, `null` for an absent one */
+public fun tlHidden(value: Any?): String = if (value == null) "null" else "<hidden>"
+
+/**
+ * a phone number for generated `toString`: the first digits and the last two, the rest masked, for example
+ * `+7999 *** ** 67` for `79991234567`; numbers of fewer than 7 digits are masked whole
+ */
+public fun tlMaskPhone(phone: String?): String {
+    if (phone == null) return "null"
+    val digits = phone.filter(Char::isDigit)
+    if (digits.length < 7) return "*".repeat(digits.length)
+    val shown = (digits.length - 7).coerceIn(1, 4)
+    val masked = "*".repeat(digits.length - shown - 2).chunked(3).joinToString(" ")
+    return "+${digits.take(shown)} $masked ${digits.takeLast(2)}"
+}

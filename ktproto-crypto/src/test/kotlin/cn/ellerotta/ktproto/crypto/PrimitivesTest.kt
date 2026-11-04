@@ -220,6 +220,6 @@ class PrimitivesTest {
         assertNotEquals(AuthKey(bytes), key)
         assertEquals(key, AuthKey(key.toByteArray()))
         assertFailsWith<IllegalArgumentException> { AuthKey(ByteArray(255)) }
-        assertTrue(key.toString().startsWith("AuthKey(id="))
+        assertEquals("AuthKey(<hidden>)", key.toString())
     }
 }

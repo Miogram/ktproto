@@ -33,7 +33,8 @@ public class AuthKey(key: ByteArray) {
 
     override fun hashCode(): Int = id.hashCode()
 
-    override fun toString(): String = "AuthKey(id=${id.toULong().toString(16)})"
+    // the id is derived from the key: no log shows it
+    override fun toString(): String = "AuthKey(<hidden>)"
 }
 
 /** key derivation of MTProto 2.0 and of the auth key exchange */

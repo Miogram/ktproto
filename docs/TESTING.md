@@ -67,6 +67,8 @@ runs the JUnit Platform tests of every module. results are written to
 - `TlRecoveryTest`: `readRecovering` over a tiny hand-written schema: strict outside of it, an
   element replaced before the next one, a last element ending at the limit or at the next
   vector, the first error when no end decodes, no recovery outside recoverable vectors
+- `TlFormatTest`: byte previews, `tlHidden` (`<hidden>`, `null` for an absent value) and
+  `tlMaskPhone` (first digits and the last two, short numbers masked whole)
 - `KtprotoVersionTest`: `KtprotoVersion.VERSION` is `version` of `gradle.properties` (read
   from the file), `NAME` is `VERSION`, commit and `-dirty` as the fields say
 
@@ -78,7 +80,8 @@ runs the JUnit Platform tests of every module. results are written to
   bare types, built-in skipping, sections and the layer header
 - `KotlinGeneratorTest`: generated layout, namespaces, generic functions, transitive skipping of
   `Object`, keyword escaping, clash detection, sample coverage, the `Undecodable` stand-in of a
-  recoverable type (fixed offsets of `id` and `out`) and `followedByVector` of its vector fields
+  recoverable type (fixed offsets of `id` and `out`) and `followedByVector` of its vector fields,
+  secret fields printed through `tlHidden` and phones through `tlMaskPhone` in `toString`
 - `VersionSourceTest`: names with and without a commit and the dirty mark, the generated
   `KtprotoVersion` source with and without git
 
@@ -95,6 +98,8 @@ exits with status 1 if anything failed
   constructor and function
 - `AuthKeySampleGoldenTest`: byte-for-byte comparison with the handshake dumps on
   https://core.telegram.org/mtproto/samples-auth_key
+- `HiddenFieldsTest`: `toString` of `resPQ`, the dh inner data, `future_salt` and
+  `bind_auth_key_inner` shows no nonce, dh value, salt, key id or session id
 
 ### ktproto-api
 
@@ -110,6 +115,9 @@ exits with status 1 if anything failed
   back to the same bytes, for a middle, a last and three bad messages; an unknown message
   constructor gives no id; updates lose only the bad update (a message outside a vector takes its
   update along); an unknown user still fails the page
+- `HiddenFieldsTest`: `toString` hides the api hash, login codes and their hash, srp `A` and
+  `M1`, login, bot, fcm and logout tokens, the push secret, file bytes, exported authorizations
+  and file references, and masks phone numbers
 
 ### ktproto-crypto
 
@@ -120,7 +128,7 @@ exits with status 1 if anything failed
 - `PrimitivesTest`: AES-IGE OpenSSL vectors, AES-CTR NIST vector and streaming, SHA vectors,
   pq factorization, overflow-safe mulmod, DH parameter and range checks, production key
   fingerprint, RSA_PAD round trip with a generated key and tamper detection, MTProto 2.0 key
-  derivation vectors, `AuthKey` basics
+  derivation vectors, `AuthKey` basics (its `toString` shows no key id)
 - `PasswordSrpTest`: 2fa srp against a sample computed with telethon 1.45.0 and checked with
   the server side of the protocol (`src/test/resources/srp-sample.txt`), pbkdf2 against the
   jdk, rejection of a bad g, prime and `srp_B`

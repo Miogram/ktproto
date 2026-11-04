@@ -1,0 +1,70 @@
+package cn.ellerotta.ktproto.api
+
+import cn.ellerotta.ktproto.api.functions.account.RegisterDevice
+import cn.ellerotta.ktproto.api.functions.auth.CheckPassword
+import cn.ellerotta.ktproto.api.functions.auth.ImportBotAuthorization
+import cn.ellerotta.ktproto.api.functions.auth.ImportLoginToken
+import cn.ellerotta.ktproto.api.functions.auth.SendCode
+import cn.ellerotta.ktproto.api.functions.auth.SignIn
+import cn.ellerotta.ktproto.api.types.CodeSettings
+import cn.ellerotta.ktproto.api.types.InputCheckPasswordSRP
+import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
+import cn.ellerotta.ktproto.api.types.InputPhoneContact
+import cn.ellerotta.ktproto.api.types.auth.ExportedAuthorization
+import cn.ellerotta.ktproto.api.types.auth.LoginToken
+import cn.ellerotta.ktproto.api.types.auth.SentCode
+import cn.ellerotta.ktproto.api.types.auth.SentCodeTypeSms
+import cn.ellerotta.ktproto.api.types.storage.FileJpeg
+import cn.ellerotta.ktproto.api.types.upload.File
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+/** secrets never reach `toString`, and so no log: codes and their hashes, the api hash, tokens, passwords, file contents; phones masked */
+class HiddenFieldsTest {
+    private val bytes = byteArrayOf(1, 2, 3, 4)
+
+    @Test
+    fun loginCodesAndTheApiHashAreHidden() {
+        assertEquals(
+            "SendCode(phoneNumber=+7999 *** ** 67, apiId=1, apiHash=<hidden>, settings=CodeSettings(allowFlashcall=false, currentNumber=false, " +
+                "allowAppHash=false, allowMissedCall=false, allowFirebase=false, unknownNumber=false, logoutTokens=<hidden>, token=null, appSandbox=null))",
+            SendCode("79991234567", 1, "0123456789abcdef", CodeSettings(logoutTokens = listOf(bytes))).toString(),
+        )
+        assertEquals(
+            "SentCode(type=SentCodeTypeSms(length=5), phoneCodeHash=<hidden>, nextType=null, timeout=null)",
+            SentCode(SentCodeTypeSms(5), "c0ffee").toString(),
+        )
+        assertEquals(
+            "SignIn(phoneNumber=+1650 *** ** 00, phoneCodeHash=<hidden>, phoneCode=<hidden>, emailVerification=null)",
+            SignIn("16502530000", "c0ffee", "12345").toString(),
+        )
+        assertEquals("ImportBotAuthorization(flags=0, apiId=1, apiHash=<hidden>, botAuthToken=<hidden>)", ImportBotAuthorization(0, 1, "h", "1:t").toString())
+    }
+
+    @Test
+    fun passwordsAndTokensAreHidden() {
+        val srp = InputCheckPasswordSRP(7, bytes, bytes)
+        assertEquals("InputCheckPasswordSRP(srpId=7, A=<hidden>, M1=<hidden>)", srp.toString())
+        assertEquals("CheckPassword(password=<hidden>)", CheckPassword(srp).toString())
+        assertEquals("LoginToken(expires=9, token=<hidden>)", LoginToken(9, bytes).toString())
+        assertEquals("ImportLoginToken(token=<hidden>)", ImportLoginToken(bytes).toString())
+        assertEquals("ExportedAuthorization(id=3, bytes=<hidden>)", ExportedAuthorization(3, bytes).toString())
+        assertEquals(
+            "RegisterDevice(noMuted=false, tokenType=2, token=<hidden>, appSandbox=false, secret=<hidden>, otherUids=[])",
+            RegisterDevice(tokenType = 2, token = "fcm", appSandbox = false, secret = bytes, otherUids = emptyList()).toString(),
+        )
+    }
+
+    @Test
+    fun fileContentsAndReferencesAreHiddenPhonesMasked() {
+        assertEquals("File(type=FileJpeg, mtime=1, bytes=<hidden>)", File(FileJpeg, 1, bytes).toString())
+        assertEquals(
+            "InputDocumentFileLocation(id=1, accessHash=2, fileReference=<hidden>, thumbSize=)",
+            InputDocumentFileLocation(1, 2, bytes, "").toString(),
+        )
+        assertEquals(
+            "InputPhoneContact(clientId=1, phone=+7999 *** ** 67, firstName=a, lastName=b, note=null)",
+            InputPhoneContact(1, "+7 999 123-45-67", "a", "b").toString(),
+        )
+    }
+}

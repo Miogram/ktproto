@@ -54,6 +54,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `UpdatesManager` and `PeerCache` read the updates inside `messages.chatInviteJoinResultOk`, so a join moves pts and its chats get their access hashes; `UpdatesManager` sequences the qts updates `updateBotStarsSubscription` and `updateBotSubscriptionExpire`
 - `PeerCache` keeps the access hashes of `community` and `communityForbidden` with the channels, since communities are addressed by `InputChannel`
 
+### Security
+
+- generated `toString`, and so the protocol log's `<- result` lines, prints `<hidden>` for secret fields: nonces, dh values, salts, the key and session ids of `bind_auth_key_inner` and the encrypted binding, login codes and `phone_code_hash`, the api hash, passwords and srp `A` / `M1`, every `*token`, `*tokens` and `*secret` field (login, bot, fcm and logout tokens, push secrets), file bytes, exported authorizations and file references; `phone` and `phone_number` are masked to their first digits and the last two (`+7999 *** ** 67`); new runtime helpers `tlHidden` and `tlMaskPhone` (journal 0116)
+- the handshake's `dh_gen_ok` and the temporary key lines (made, bound, the next one ready) no longer log key ids, and `AuthKey.toString` is `AuthKey(<hidden>)`
+
 ## [0.2.0] - 2026-10-04
 
 ### Fixed
