@@ -6,12 +6,20 @@ package cn.ellerotta.ktproto.build.tl
  */
 data class FieldInterface(val name: String, val field: String, val elementType: String)
 
+/**
+ * a type whose elements in vectors may stand in as `Type<Name>.Undecodable` when they hold an
+ * unknown constructor; [fields] are the `int` and `true` fields the stand-in reads where a
+ * constructor has them at a fixed offset
+ */
+data class RecoverableType(val type: String, val fields: List<String>)
+
 /** generates Kotlin sources from a [TlSchema] */
 class KotlinGenerator(
     private val schema: TlSchema,
     private val basePackage: String,
     private val sourceName: String,
     fieldInterfaces: List<FieldInterface> = DEFAULT_FIELD_INTERFACES,
+    recoverableTypes: List<RecoverableType> = DEFAULT_RECOVERABLE_TYPES,
 ) {
     private val runtimePackage = "cn.ellerotta.ktproto.tl"
 
@@ -31,6 +39,9 @@ class KotlinGenerator(
 
     /** field interfaces whose element type is generated */
     private val fieldInterfaces: List<FieldInterface>
+
+    /** recoverable types with more than one generated constructor, by name */
+    private val recoverableTypes: Map<String, RecoverableType>
 
     init {
         val all = schema.constructors.filter { it.name !in builtinConstructors && it.result.nameOrNull() != "Object" }
@@ -61,6 +72,7 @@ class KotlinGenerator(
         }
         skipped = skippedMap
         this.fieldInterfaces = fieldInterfaces.filter { it.elementType in constructorsByType }
+        this.recoverableTypes = recoverableTypes.filter { (constructorsByType[it.type]?.size ?: 0) > 1 }.associateBy { it.type }
         checkNameClashes()
     }
 
@@ -205,7 +217,7 @@ class KotlinGenerator(
         }
     }
 
-    private fun readExpr(type: TlTypeRef): String = when (type) {
+    private fun readExpr(type: TlTypeRef, followedByVector: Boolean = false): String = when (type) {
         TlTypeRef.Nat -> "reader.readInt()"
         is TlTypeRef.Bang -> error("generic values cannot be decoded")
         is TlTypeRef.Named -> when (type.name) {
@@ -217,7 +229,14 @@ class KotlinGenerator(
             "int128" -> "reader.readInt128()"
             "int256" -> "reader.readInt256()"
             "Bool" -> "reader.readBool()"
-            "Vector" -> "reader.readVector { ${readExpr(type.args.single())} }"
+            "Vector" -> {
+                val element = type.args.single() as? TlTypeRef.Named
+                if (element != null && !element.bare && element.name in recoverableTypes) {
+                    "reader.readVector(${typeInterfaceFq(element.name)}, followedByVector = $followedByVector)"
+                } else {
+                    "reader.readVector { ${readExpr(type.args.single())} }"
+                }
+            }
             "vector" -> "reader.readBareVector { ${readExpr(type.args.single())} }"
             else -> if (type.bare) "${constructorFq(bareConstructor(type))}.decodeBare(reader)"
             else "${boxedFq(type.name)}.decode(reader)"
@@ -323,14 +342,25 @@ class KotlinGenerator(
         if (fs.isEmpty()) append("${indent}// no fields\n")
     }
 
+    /** whether the value after param [index] of [c] is always a boxed vector, so a vector field there ends where one starts */
+    private fun followedByVector(c: TlCombinator, index: Int): Boolean {
+        for (p in c.params.drop(index + 1)) {
+            val type = p.type as? TlTypeRef.Named ?: return false
+            if (p.condition != null && type.name == "true") continue
+            if (type.name != "Vector" || type.bare) return false
+            if (p.condition == null) return true
+        }
+        return false
+    }
+
     private fun StringBuilder.decodeBody(c: TlCombinator, className: String, fs: List<Field>, indent: String) {
-        for (f in fs) {
+        for ((index, f) in fs.withIndex()) {
             val local = flagsLocal(f.param.name)
             val cond = f.param.condition
             val expr = when {
                 f.isTrueFlag -> "(${flagsLocal(cond!!.flagsField)} and (1 shl ${cond.bit})) != 0"
-                cond != null -> "if ((${flagsLocal(cond.flagsField)} and (1 shl ${cond.bit})) != 0) ${readExpr(f.param.type)} else null"
-                else -> readExpr(f.param.type)
+                cond != null -> "if ((${flagsLocal(cond.flagsField)} and (1 shl ${cond.bit})) != 0) ${readExpr(f.param.type, followedByVector(c, index))} else null"
+                else -> readExpr(f.param.type, followedByVector(c, index))
             }
             append("${indent}val $local = $expr\n")
         }
@@ -512,16 +542,106 @@ class KotlinGenerator(
 
     private fun StringBuilder.typeInterface(type: String, constructors: List<TlCombinator>) {
         val name = typeInterface(type)
+        val recoverable = recoverableTypes[type]
         append("/** tl type `$type`, see ${docLink("type", type)} */\n")
         append("public sealed interface $name : $runtimePackage.TlObject {\n")
-        
-        append("    public companion object : TlDecoder<$name> {\n")
+        val decoder = if (recoverable != null) "$runtimePackage.TlRecoverableDecoder<$name>" else "TlDecoder<$name>"
+        append("    public companion object : $decoder {\n")
         append("        override fun decode(reader: TlReader): $name = when (val id = reader.readInt()) {\n")
         for (c in constructors) {
             append("            ${constructorFq(c)}.CONSTRUCTOR_ID -> ${constructorFq(c)}.decodeBare(reader)\n")
         }
         append("            else -> throw TlDecodeException.unexpectedConstructor(id, \"$type\")\n")
-        append("        }\n    }\n}\n\n")
+        append("        }\n")
+        if (recoverable != null) {
+            append("\n        override fun isConstructor(id: kotlin.Int): kotlin.Boolean = when (id) {\n")
+            append("            ${constructors.joinToString(", ") { "${constructorFq(it)}.CONSTRUCTOR_ID" }} -> true\n")
+            append("            else -> false\n")
+            append("        }\n\n")
+            append("        override fun undecodable(bytes: kotlin.ByteArray, unknownConstructorId: kotlin.Int): $name = Undecodable(bytes, unknownConstructorId)\n")
+        }
+        append("    }\n")
+        if (recoverable != null) undecodableClass(type, name, constructors, recoverable)
+        append("}\n\n")
+    }
+
+    /** where a field lies in a constructor: an `int` at [offset], or bit [bit] of the flags at [offset] */
+    private class FixedField(val offset: Int, val bit: Int?)
+
+    /** the place of field [name] in [c] when only fixed-size fields come before it */
+    private fun fixedField(c: TlCombinator, name: String): FixedField? {
+        var offset = 4
+        val flagOffsets = HashMap<String, Int>()
+        for (p in c.params) {
+            val type = p.type as? TlTypeRef.Named
+            val cond = p.condition
+            if (p.name == name) {
+                return when {
+                    cond == null && type?.name == "int" -> FixedField(offset, null)
+                    cond != null && type?.name == "true" -> flagOffsets[cond.flagsField]?.let { FixedField(it, cond.bit) }
+                    else -> null
+                }
+            }
+            offset += when {
+                cond != null -> if (type?.name == "true") 0 else return null
+                p.type == TlTypeRef.Nat -> 4.also { flagOffsets[p.name] = offset }
+                else -> when (type?.name) {
+                    "int" -> 4
+                    "long", "double" -> 8
+                    "int128" -> 16
+                    "int256" -> 32
+                    else -> return null
+                }
+            }
+        }
+        return null
+    }
+
+    private fun StringBuilder.undecodableClass(type: String, name: String, constructors: List<TlCombinator>, recoverable: RecoverableType) {
+        append("\n    /**\n")
+        append("     * an element of a `Vector<$type>` that could not be decoded because it holds the constructor\n")
+        append("     * [unknownConstructorId], which this schema does not know; [bytes] are its tl form, see\n")
+        append("     * [$runtimePackage.TlReader.readRecovering]\n")
+        append("     */\n")
+        append("    public class Undecodable(public val bytes: kotlin.ByteArray, public val unknownConstructorId: kotlin.Int) : $name {\n")
+        append("        override val constructorId: kotlin.Int get() = TlReader(bytes).readInt()\n\n")
+        append("        override fun serializeBare(writer: TlWriter) {\n")
+        append("            writer.writeRaw(bytes, 4)\n")
+        append("        }\n\n")
+        append("        override fun serialize(writer: TlWriter) {\n")
+        append("            writer.writeRaw(bytes)\n")
+        append("        }\n")
+        for (field in recoverable.fields) {
+            val property = camel(field)
+            require(property !in setOf("bytes", "unknownConstructorId", "intAt")) { "field $field of $type clashes with Undecodable" }
+            val places = constructors.mapNotNull { c -> fixedField(c, field)?.let { c to it } }
+            require(places.isNotEmpty()) { "no constructor of $type has $field at a fixed offset" }
+            val flag = places.first().second.bit != null
+            require(places.all { (it.second.bit != null) == flag }) { "field $field of $type is an int in one constructor and a flag in another" }
+            if (flag) {
+                append("\n        /** the `$field` flag where the constructor has its flags at a fixed offset, false otherwise */\n")
+                append("        public val $property: kotlin.Boolean get() = when (constructorId) {\n")
+                for ((c, place) in places) {
+                    append("            ${constructorFq(c)}.CONSTRUCTOR_ID -> ((intAt(${place.offset}) ?: 0) and (1 shl ${place.bit})) != 0\n")
+                }
+                append("            else -> false\n")
+            } else {
+                append("\n        /** the `$field` field where the constructor has it at a fixed offset, null otherwise */\n")
+                append("        public val $property: kotlin.Int? get() = when (constructorId) {\n")
+                for ((c, place) in places) {
+                    append("            ${constructorFq(c)}.CONSTRUCTOR_ID -> intAt(${place.offset})\n")
+                }
+                append("            else -> null\n")
+            }
+            append("        }\n")
+        }
+        append("\n        private fun intAt(offset: kotlin.Int): kotlin.Int? = if (bytes.size >= offset + 4) TlReader(bytes, offset).readInt() else null\n")
+        append("\n        override fun equals(other: kotlin.Any?): kotlin.Boolean =\n")
+        append("            other is Undecodable && other.unknownConstructorId == unknownConstructorId && other.bytes.contentEquals(bytes)\n")
+        append("\n        override fun hashCode(): kotlin.Int = 31 * bytes.contentHashCode() + unknownConstructorId\n")
+        append("\n        override fun toString(): kotlin.String =\n")
+        append("            \"$name.Undecodable(constructor=0x\${constructorId.toUInt().toString(16)}, unknownConstructor=0x\${unknownConstructorId.toUInt().toString(16)}, \${bytes.size} bytes)\"\n")
+        append("    }\n")
     }
 
     // ---------------------------------------------------------------- test samples
@@ -659,6 +779,12 @@ class KotlinGenerator(
             FieldInterface("WithUsers", "users", "User"),
             FieldInterface("WithChats", "chats", "Chat"),
             FieldInterface("WithMessages", "messages", "Message"),
+        )
+
+        /** messages and updates, so one unknown constructor costs one element instead of a history page or an update batch */
+        val DEFAULT_RECOVERABLE_TYPES: List<RecoverableType> = listOf(
+            RecoverableType("Message", listOf("id", "out")),
+            RecoverableType("Update", emptyList()),
         )
     }
 }

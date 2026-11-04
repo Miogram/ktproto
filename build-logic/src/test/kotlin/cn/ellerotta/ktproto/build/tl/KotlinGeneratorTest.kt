@@ -77,6 +77,26 @@ class KotlinGeneratorTest {
     }
 
     @Test
+    fun recoverableTypesGetAStandInAndVectorsThatSkipIt() {
+        val tl = """
+            messageEmpty#1 flags:# id:int = Message;
+            message#2 flags:# out:flags.1?true flags2:# id:int text:string = Message;
+            page#3 flags:# count:flags.0?int messages:Vector<Message> big:flags.1?true users:Vector<long> = Page;
+            tail#4 messages:Vector<Message> date:int = Tail;
+        """.trimIndent()
+        val generator = KotlinGenerator(TlParser.parse(tl), "p", "test.tl", recoverableTypes = listOf(RecoverableType("Message", listOf("id", "out"))))
+        val files = generator.generate()
+        val type = files.getValue("p/types/TypeMessage.kt")
+        assertTrue("public companion object : cn.ellerotta.ktproto.tl.TlRecoverableDecoder<TypeMessage>" in type)
+        assertTrue("public class Undecodable(public val bytes: kotlin.ByteArray, public val unknownConstructorId: kotlin.Int) : TypeMessage" in type)
+        assertTrue("p.types.MessageEmpty.CONSTRUCTOR_ID -> intAt(8)" in type)
+        assertTrue("p.types.Message.CONSTRUCTOR_ID -> intAt(12)" in type)
+        assertTrue("p.types.Message.CONSTRUCTOR_ID -> ((intAt(4) ?: 0) and (1 shl 1)) != 0" in type)
+        assertTrue("reader.readVector(p.types.TypeMessage, followedByVector = true)" in files.getValue("p/types/Page.kt"))
+        assertTrue("reader.readVector(p.types.TypeMessage, followedByVector = false)" in files.getValue("p/types/Tail.kt"))
+    }
+
+    @Test
     fun samplesCoverEveryCombinator() {
         val samples = generate("a#1 = T;\nb#2 x:flags.0?T flags:# = T;\n---functions---\nf#3 t:T = T;").generateSamples()
         val index = samples.getValue("p/samples/AllSamples.kt")

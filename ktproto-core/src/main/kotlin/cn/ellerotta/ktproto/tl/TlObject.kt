@@ -27,6 +27,18 @@ public fun interface TlDecoder<out T> {
     public fun decode(reader: TlReader): T
 }
 
+/**
+ * decoder of a type whose elements in vectors can be replaced by a stand-in when they hold a
+ * constructor the schema does not know, see [TlReader.readRecovering]
+ */
+public interface TlRecoverableDecoder<out T> : TlDecoder<T> {
+    /** whether [id] is the constructor number of one of the type's constructors */
+    public fun isConstructor(id: Int): Boolean
+
+    /** the stand-in for an element whose tl [bytes] could not be decoded because of [unknownConstructorId] */
+    public fun undecodable(bytes: ByteArray, unknownConstructorId: Int): T
+}
+
 /** serializes this object in boxed form into a new byte array */
 public fun TlObject.toByteArray(): ByteArray {
     val writer = TlWriter()

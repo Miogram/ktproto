@@ -193,6 +193,11 @@ see [decisions/](decisions/) for ADRs
   `updateNewMessage`, `updateNewChannelMessage` or `updateNewEncryptedMessage` with pts 0, so an
   app handles one shape; short updates (`updateShortMessage`, `updateShortChatMessage`) become
   `updateNewMessage` with a full `message`
+- an update with an unknown constructor (PROTOCOL, "unknown constructors") is delivered as
+  `TypeUpdate.Undecodable` and applies nothing: a pts it carried is missed, so the next update
+  shows a gap and `updates.getDifference` follows, whose `new_messages` then hold such a message
+  as `TypeMessage.Undecodable` (no peer, so no channel pts either). a `updateShort` with one fails
+  as before and is dropped with a log line
 - a channel's pts starts with the first update seen for it (also `updateChannelTooLong` with a
   pts, which getDifference sends for channels to catch up on), its access hash comes from the
   `chats` of updates; apps can add channels from their dialogs with `rememberChannel`. a gap in a

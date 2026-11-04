@@ -20,6 +20,36 @@ all reads are bounds-checked (`TlDecodeException`), as required by the
 [security guidelines](https://core.telegram.org/mtproto/security_guidelines) ("on no account
 access data past the end of the buffer")
 
+### unknown constructors
+
+TL objects carry no length, so a constructor the schema does not know (a newer layer, a layer
+telegram changed after the schema was pinned) cannot be skipped: its fields are unknown. the
+decoder of the type throws `TlDecodeException` with `constructorId`. rpc results (in
+`MtProtoSession`) and pushed updates (`updates()`) are decoded inside `TlReader.readRecovering`,
+which narrows the loss to one element of a `Vector<Message>` or `Vector<Update>` (the recoverable
+types of the generator):
+
+1. the vector read notes where the element started and where the unknown constructor was found,
+   for the innermost recoverable element and every one around it
+2. the end of that element is searched from the failure on, in 4-byte steps: a position that
+   starts another constructor of the element type, or, for the last element, the `vector`
+   constructor of the next field (the generator knows it: in every message and update container
+   a vector follows) or the end of the value
+3. each candidate is checked by decoding the whole value again with that element replaced; it is
+   taken only when everything after it decodes with the right element counts and ends exactly at
+   the end of the result. more failed elements are searched the same way (depth first, at most 8
+   candidates per element and 256 decodes in total)
+4. the element becomes `TypeMessage.Undecodable` / `TypeUpdate.Undecodable` with its bytes (so the
+   result serializes back unchanged), the unknown constructor, and for messages `id` and `out` read
+   from their fixed offsets; the session logs the range and the constructor
+
+without such a position the first error stands and the call fails as before. an unknown
+constructor outside those vectors (a user, a chat, the single update of `updateShort`) still fails
+the result. telegram android's native decoder stops reading a vector at an element it cannot
+read (`if (object == nullptr) return;` in `tgnet/ApiScheme.cpp`) and so loses the rest of the
+object; it relies on a current schema, and the search here is the extra safety for an app
+between schema updates
+
 ## TL schema to Kotlin
 
 sources: https://core.telegram.org/mtproto/TL, https://core.telegram.org/mtproto/TL-combinators
@@ -36,6 +66,7 @@ sources: https://core.telegram.org/mtproto/TL, https://core.telegram.org/mtproto
 | `Vector<T>` / `vector<T>` | `List<T>` (boxed / bare) |
 | type with one constructor | the constructor class |
 | type with several constructors | `sealed interface Type<Name>` |
+| element of `Vector<Message>` / `Vector<Update>` with an unknown constructor | `TypeMessage.Undecodable` / `TypeUpdate.Undecodable` inside `readRecovering` |
 | `{X:Type} query:!X = X` | `class F<X>(query: TlFunction<X>) : TlFunction<X>` |
 
 ## cryptography

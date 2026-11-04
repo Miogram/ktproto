@@ -43,7 +43,12 @@ TL classes are generated at build time from `schema/*.tl` by the `ktproto.tl-sch
 - no global registry, no reflection, no static initializers with side effects;
 - constructors with a required `users:Vector<User>`, `chats:Vector<Chat>` or
   `messages:Vector<Message>` field implement `WithUsers`, `WithChats` or `WithMessages`, so
-  code reads those fields from any result with one cast instead of a `when` over the schema
+  code reads those fields from any result with one cast instead of a `when` over the schema;
+- the recoverable types `Message` and `Update` have a companion that is a
+  `TlRecoverableDecoder` and a nested `Undecodable` stand-in, and their vector fields are read
+  with `readVector(decoder, followedByVector)`, so `TlReader.readRecovering` can replace one
+  element with an unknown constructor instead of failing the result (PROTOCOL, "unknown
+  constructors"); the dispatch stays inside the type
 
 calling one method therefore keeps only that method class and the closure of its result type
 

@@ -64,6 +64,9 @@ runs the JUnit Platform tests of every module. results are written to
   golden test that decodes and re-encodes the `resPQ` sample from
   https://core.telegram.org/mtproto/samples-auth_key
 - `GzipTest`: gzip round trip, `gzip_packed` unwrapping, size limit, trailing byte detection
+- `TlRecoveryTest`: `readRecovering` over a tiny hand-written schema: strict outside of it, an
+  element replaced before the next one, a last element ending at the limit or at the next
+  vector, the first error when no end decodes, no recovery outside recoverable vectors
 - `KtprotoVersionTest`: `KtprotoVersion.VERSION` is `version` of `gradle.properties` (read
   from the file), `NAME` is `VERSION`, commit and `-dirty` as the fields say
 
@@ -74,7 +77,8 @@ runs the JUnit Platform tests of every module. results are written to
 - `TlParserTest`: flags, conditional fields, namespaces, high constructor numbers, generics,
   bare types, built-in skipping, sections and the layer header
 - `KotlinGeneratorTest`: generated layout, namespaces, generic functions, transitive skipping of
-  `Object`, keyword escaping, clash detection, sample coverage
+  `Object`, keyword escaping, clash detection, sample coverage, the `Undecodable` stand-in of a
+  recoverable type (fixed offsets of `id` and `out`) and `followedByVector` of its vector fields
 - `VersionSourceTest`: names with and without a commit and the dirty mark, the generated
   `KtprotoVersion` source with and without git
 
@@ -99,6 +103,13 @@ exits with status 1 if anything failed
 - `GeneratedRoundTripTest`: 4303 samples, every API constructor and non-generic function
 - `ApiSchemaTest`: layer constant, generic wrappers, flags, shared flag bits, `Bool` and vector
   results, decoder dispatch, `toString`
+- `UnknownConstructorTest`: crafted history pages and update batches with a constructor no layer
+  has (`0x0badc0de` in place of `messageMediaContact`, `message`, `updateDeleteMessages`,
+  `userEmpty`): strict decoding fails naming it; `readRecovering` keeps every other message
+  equal, the bad one is `TypeMessage.Undecodable` with its id and `out` and the page serializes
+  back to the same bytes, for a middle, a last and three bad messages; an unknown message
+  constructor gives no id; updates lose only the bad update (a message outside a vector takes its
+  update along); an unknown user still fails the page
 
 ### ktproto-crypto
 
@@ -221,6 +232,11 @@ exits with status 1 if anything failed
 - `FloodGateTest` with a fake clock: a flood wait closes its method only, the rest counts down
   to open, the longer wait wins, `FLOOD_WAIT_0` closes for a second, `SLOWMODE_WAIT_X` and
   `2FA_CONFIRM_WAIT_X` close nothing
+- `UnknownConstructorTest` against `FakeCluster`: a `messages.getHistory` page whose middle
+  message has a media constructor of no layer arrives with the other two messages and a
+  `TypeMessage.Undecodable` of id 2, the session log naming `0xbadc0de`; a pushed `updates` with
+  such a message in `updateNewMessage` reaches `updates()` with that update as
+  `TypeUpdate.Undecodable` and the next one intact
 - `TelegramClientTest` against `FakeCluster` (two fake dcs over tcp): connect and config, an
   expiring config (`configSeconds = 1`) fetched again without any call, nothing while
   disconnected, again after the next `connect`, one

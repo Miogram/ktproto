@@ -1114,7 +1114,10 @@ public class MtProtoSession(
             return finish(pending, RpcException.of(error.errorCode, error.errorMessage), null)
         }
         try {
-            val value = pending.decode(reader)
+            // one message or update of a newer layer costs that element, not the whole result
+            val value = reader.readRecovering({ start, end, id ->
+                log("<- skipped ${end - start} bytes of ${pending.description} with the unknown constructor 0x${id.toUInt().toString(16)}")
+            }) { pending.decode(this) }
             logLazy { "<- result ${value.toString().take(MAX_LOG)}" }
             finish(pending, null, value)
         } catch (e: TlDecodeException) {
