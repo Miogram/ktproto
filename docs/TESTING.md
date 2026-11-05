@@ -159,7 +159,8 @@ exits with status 1 if anything failed
 - `AuthKeyExchangeGoldenTest`: the client against the server messages of the official sample
   (exact `set_client_DH_params` bytes, auth key and salt); unknown key, wrong nonce, a prime `pq`
   and transport error cases
-- `EncryptedMessagesTest`: both directions, padding limits, transport padding, tampering,
+- `EncryptedMessagesTest`: both directions, padding limits, 1 to 15 bytes after the last block
+  dropped only with `paddedTransport` and refused otherwise, a cut block refused, tampering,
   wrong direction, wrong key, msg_id parity
 - `FakeServerSessionTest`: the session against the fake server over tcp: every transport,
   30 concurrent calls batched in containers and acknowledged, `bad_server_salt`, bad msg 16 and

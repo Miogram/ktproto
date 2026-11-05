@@ -43,9 +43,16 @@ class EncryptedMessagesTest {
     }
 
     @Test
-    fun transportPaddingIsIgnored() {
-        val payload = encrypt(ByteArray(40), fromServer = true) + ByteArray(13)
-        assertEquals(40, EncryptedMessages.decrypt(key, payload, fromServer = true).body.size)
+    fun onlyThePaddedTransportMayAddBytesAfterTheLastBlock() {
+        val payload = encrypt(ByteArray(40), fromServer = true)
+        for (extra in 1..15) {
+            val padded = payload + ByteArray(extra)
+            assertEquals(40, EncryptedMessages.decrypt(key, padded, fromServer = true, paddedTransport = true).body.size)
+            // abridged and intermediate frames carry whole blocks: a cut or longer ciphertext is refused, not truncated
+            assertFailsWith<InvalidMessageException> { EncryptedMessages.decrypt(key, padded, fromServer = true) }
+            assertFailsWith<InvalidMessageException> { EncryptedMessages.decrypt(key, payload.copyOf(payload.size - extra), fromServer = true) }
+        }
+        assertEquals(40, EncryptedMessages.decrypt(key, payload, fromServer = true, paddedTransport = true).body.size)
     }
 
     @Test

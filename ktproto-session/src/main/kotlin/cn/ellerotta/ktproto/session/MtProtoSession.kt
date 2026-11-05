@@ -31,6 +31,7 @@ import cn.ellerotta.ktproto.tl.toByteArray
 import cn.ellerotta.ktproto.tl.unwrapGzipPacked
 import cn.ellerotta.ktproto.transport.MtProtoTransport
 import cn.ellerotta.ktproto.transport.TransportPacket
+import cn.ellerotta.ktproto.transport.TransportProtocol
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -251,7 +252,7 @@ public class MtProtoSession(
     private sealed interface Event {
         class Send(val pending: Pending) : Event
         class Cancel(val pending: Pending) : Event
-        class Incoming(val payload: ByteArray, val connection: Int) : Event
+        class Incoming(val payload: ByteArray, val connection: Int, val paddedTransport: Boolean) : Event
         class Connected(val transport: MtProtoTransport, val connection: Int, val temporaryKey: TemporaryKey?) : Event
         class Disconnected(val connection: Int, val cause: Throwable) : Event
         class NotFound(val cause: TransportErrorException) : Event
@@ -376,7 +377,7 @@ public class MtProtoSession(
                     when (val packet = t.receive()) {
                         is TransportPacket.Payload -> {
                             backoff = config.reconnectDelayMillis
-                            if (!report(Event.Incoming(packet.bytes, id))) return t.close()
+                            if (!report(Event.Incoming(packet.bytes, id, t.protocol == TransportProtocol.PaddedIntermediate))) return t.close()
                         }
                         is TransportPacket.QuickAck -> Unit
                         is TransportPacket.Error -> throw TransportErrorException(-packet.code)
@@ -490,7 +491,7 @@ public class MtProtoSession(
                 // unanswered calls go again on the old key over a new connection, with their ids
                 dropNextKey()
             }
-            is Event.Incoming -> if (event.connection == connectionId) onPayload(event.payload)
+            is Event.Incoming -> if (event.connection == connectionId) onPayload(event.payload, event.paddedTransport)
             is Event.NotFound -> onNotFound(event.cause)
             is Event.NextKeyReady -> onNextKey(event)
             is Event.NextKeyFailed -> if (event.generation == nextKeyGeneration && nextKeyJob != null) {
@@ -947,9 +948,9 @@ public class MtProtoSession(
     }
 
 
-    private fun onPayload(payload: ByteArray) {
+    private fun onPayload(payload: ByteArray, paddedTransport: Boolean) {
         val message = try {
-            EncryptedMessages.decrypt(key, payload, fromServer = true)
+            EncryptedMessages.decrypt(key, payload, fromServer = true, paddedTransport)
         } catch (e: InvalidMessageException) {
             // security guidelines: discard the message and reconnect
             log("discarding invalid message: ${e.message}")

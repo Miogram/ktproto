@@ -40,6 +40,7 @@ import cn.ellerotta.ktproto.tl.TlWriter
 import cn.ellerotta.ktproto.tl.gzipPacked
 import cn.ellerotta.ktproto.tl.toByteArray
 import cn.ellerotta.ktproto.transport.MtProtoTransport
+import cn.ellerotta.ktproto.transport.TransportProtocol
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -185,7 +186,7 @@ internal class ServerConnection(
             return
         }
         val message = try {
-            EncryptedMessages.decrypt(key, payload, fromServer = false)
+            EncryptedMessages.decrypt(key, payload, fromServer = false, transport.protocol == TransportProtocol.PaddedIntermediate)
         } catch (e: InvalidMessageException) {
             server.events += "invalid client message: ${e.message}"
             return

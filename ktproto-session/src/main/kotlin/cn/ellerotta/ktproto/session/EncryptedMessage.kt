@@ -71,14 +71,15 @@ public object EncryptedMessages {
     public fun authKeyIdOf(payload: ByteArray): Long? = if (payload.size >= 8) payload.readLongLe(0) else null
 
     /**
-     * decrypts and verifies one message
+     * decrypts and verifies one message; only with [paddedTransport] are the 0 to 15 bytes after the last block dropped
      * see https://core.telegram.org/mtproto/security_guidelines#mtproto-encrypted-messages:
      */
-    public fun decrypt(authKey: AuthKey, payload: ByteArray, fromServer: Boolean): DecryptedMessage {
+    public fun decrypt(authKey: AuthKey, payload: ByteArray, fromServer: Boolean, paddedTransport: Boolean = false): DecryptedMessage {
         if (payload.size < 24 + HEADER + 16) throw InvalidMessageException("encrypted message too short")
         if (payload.readLongLe(0) != authKey.id) throw InvalidMessageException("unknown auth_key_id")
         val msgKey = payload.copyOfRange(8, 24)
-        val encryptedLength = (payload.size - 24) / 16 * 16
+        val encryptedLength = if (paddedTransport) (payload.size - 24) / 16 * 16 else payload.size - 24
+        if (encryptedLength % 16 != 0) throw InvalidMessageException("encrypted data not a multiple of 16 bytes")
         val (key, iv) = MtProtoKdf.aesKeyIv(authKey, msgKey, fromServer)
         val plaintext = AesIge.decrypt(payload.copyOfRange(24, 24 + encryptedLength), key, iv)
         val expectedKey = MtProtoKdf.messageKey(authKey, plaintext, fromServer)

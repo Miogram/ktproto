@@ -299,8 +299,10 @@ done for every module before the first release
 - a bare `pong` or `future_salts` completes only the request it can answer (`ping` /
   `ping_delay_disconnect`, `get_future_salts`); `invoke` casts its result unchecked, so one naming
   another call used to reach the caller as a `ClassCastException` (journal 0121)
-- trailing bytes that do not fill a 16 byte block are dropped on purpose, the padded
-  intermediate transport appends 0 to 15 random bytes
+- the encrypted data must be whole 16 byte blocks; only on the padded intermediate transport,
+  which appends 0 to 15 random bytes, are the bytes after the last block dropped. they used to be
+  dropped on every transport, so bytes added to an abridged or intermediate frame went unnoticed
+  (journal 0127)
 - msg_id window (journal 0126): once the clock is synced (a key exchange, or a
   `bad_msg_notification` 16 or 17) a server message whose outer msg_id is more than 300 s behind
   the server time is ignored, except the `bad_msg_notification` 16 and 17 in it, which set the

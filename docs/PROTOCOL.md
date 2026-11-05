@@ -134,8 +134,10 @@ source: https://core.telegram.org/mtproto/description, /mtproto/security_guideli
 
 - layout `auth_key_id | msg_key | aes-ige(salt | session_id | msg_id | seq_no | length | body | padding)`
 - padding 12..1024 bytes, total a multiple of 16
-- receive checks: auth key id, msg_key (constant time, always computed), length and padding range,
-  msg_id parity, session id, replay window of the last 1000 msg_ids
+- receive checks: auth key id, encrypted data a multiple of 16 bytes (the padded intermediate
+  transport's 0 to 15 bytes after the last block dropped first, only on that transport), msg_key
+  (constant time, always computed), length and padding range, msg_id parity, session id, replay
+  window of the last 1000 msg_ids
 - msg_id window, once the clock is synced (key exchange, `bad_msg_notification` 16 / 17): the
   server time first moves forward to a later msg_id (tdlib's `AuthData::check_packet`), then an
   outer msg_id more than 300 s behind it is ignored, except the `bad_msg_notification` 16 and 17
