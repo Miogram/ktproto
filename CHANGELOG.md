@@ -69,6 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `RsaPublicKey.fromPem` (the cdn keys of `help.getCdnConfig`) throws `IllegalArgumentException` for a pem cut anywhere instead of reading past its end into an `ArrayIndexOutOfBoundsException` (journal 0123)
 - `DhChecks` keeps the last 8 verified dh primes instead of every prime a server ever sent; the published prime needs no entry (journal 0124)
 - `applyDcUpdate` takes the address of a `DC_UPDATE` push only as an ipv4 or ipv6 literal with a port, as telegram sends it (`111.112.113.114:443`); a host name, which the device's dns would resolve, is refused and nothing is stored (journal 0125)
+- a server message whose msg_id is more than 300 s behind the server time is ignored once the clock is synced (a key exchange or a `bad_msg_notification` 16 / 17); the `bad_msg_notification` 16 and 17 in it are still taken, so a device clock that jumped ahead is set again. a later msg_id moves the server time forward first, as tdlib does, so a message from the future is taken and the clock follows it; its replay is still dropped by the recent ids (`MessageIdGenerator.synced`, `advanceTo`, journal 0126)
 
 ## [0.2.0] - 2026-10-04
 

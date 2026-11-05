@@ -301,8 +301,14 @@ done for every module before the first release
   another call used to reach the caller as a `ClassCastException` (journal 0121)
 - trailing bytes that do not fill a 16 byte block are dropped on purpose, the padded
   intermediate transport appends 0 to 15 random bytes
-- no 300 s / 30 s window on incoming msg_ids: the guidelines mainly ask the server for it, and
-  replays are already blocked by session_id and the recent ids
+- msg_id window (journal 0126): once the clock is synced (a key exchange, or a
+  `bad_msg_notification` 16 or 17) a server message whose outer msg_id is more than 300 s behind
+  the server time is ignored, except the `bad_msg_notification` 16 and 17 in it, which set the
+  clock again. like tdlib's `AuthData::check_packet` a later msg_id first moves the server time
+  forward, so a message from the future is taken rather than refused: a device clock set back
+  must not make every server message unacceptable, and ids sent from a clock that went too far
+  get 17, which brings it back. the recent ids still drop the replay of a future id. without pfs a
+  restored key has no synced clock until telegram corrects it, and the window is off until then
 - the protocol log printed whole requests, so `auth.sendCode` showed the api hash,
   `auth.signIn` the code and `auth.importAuthorization` the start of the token. it now logs
   only request names (`InvokeWithLayer > InitConnection > SignIn`), and results only by their

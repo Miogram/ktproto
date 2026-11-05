@@ -191,7 +191,11 @@ exits with status 1 if anything failed
   discarded, gzip in gzip discarded while gzip around a container and a container around gzip
   still arrive, and the session answering calls afterwards; a `pong` and `future_salts` naming
   a pending `help.getNearestDc` (sent by a fake handler through `FakeCall.messageId`) ignored, the
-  call returning its own result and no salts stored
+  call returning its own result and no salts stored; a message 400 s old ignored while one
+  200 s old arrives; a message 120 s in the future taken once (its replay dropped), the client's
+  ids following it until `bad_msg_notification` 17 sets the clock back; a device clock jumping
+  10 minutes ahead after the key exchange: a server message ignored, the
+  `bad_msg_notification` 17 for the next call taken, the clock set back and the call answered
 - `SessionCloseTest`: closing a session while its connection loop is busy, against fake
   connections: 600 sessions whose loop reports the connection the shutdown closed 0 to 4 µs
   after the close (before the event channel closes, between that and the cancellation of the

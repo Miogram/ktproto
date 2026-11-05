@@ -962,9 +962,59 @@ public class MtProtoSession(
             return
         }
         lastReceivedAt = clock.nowMillis()
+        if (!inTimeWindow(message.messageId)) {
+            val notices = clockNotices(message.messageId, message.seqNo, message.body)
+            logLazy { "ignoring message ${message.messageId.toULong().toString(16)} older than $MAX_PAST_SECONDS s, ${notices.size} clock notices in it" }
+            notices.forEach { processMessage(it.messageId, it.seqNo, it.body, it.nesting) }
+            return
+        }
         processMessage(message.messageId, message.seqNo, message.body)
         onReadyCandidate()
     }
+
+    /**
+     * the msg_id window of https://core.telegram.org/mtproto/description#message-identifier-msg-id for the
+     * outer message, once the clock is synced. like tdlib's `AuthData::check_packet` a later server time
+     * moves the clock forward first, so a message from the future is taken and only one older than
+     * [MAX_PAST_SECONDS] is refused; RecentIds still drops its replays
+     */
+    private fun inTimeWindow(messageId: Long): Boolean {
+        if (!messageIds.synced) return true
+        messageIds.advanceTo(messageId)
+        return messageIds.serverTimeSeconds() - (messageId ushr 32) <= MAX_PAST_SECONDS
+    }
+
+    /** the `bad_msg_notification` 16 and 17 in [body], alone or in a container: they re-sync a clock the window refuses */
+    private fun clockNotices(messageId: Long, seqNo: Int, body: ByteArray): List<Notice> {
+        if (isClockNotice(body)) return listOf(Notice(messageId, seqNo, body, nesting = 0))
+        val reader = TlReader(body)
+        if (reader.remaining < 8 || reader.readInt() != MSG_CONTAINER) return emptyList()
+        val count = reader.readInt()
+        if (count < 0 || count > MAX_CONTAINER_SIZE) return emptyList()
+        val notices = mutableListOf<Notice>()
+        repeat(count) {
+            if (reader.remaining < 16) return notices
+            val innerId = reader.readLong()
+            val innerSeq = reader.readInt()
+            val length = reader.readInt()
+            if (length < 0 || length > reader.remaining) return notices
+            val inner = reader.readRaw(length)
+            if (isClockNotice(inner)) notices += Notice(innerId, innerSeq, inner, IN_CONTAINER)
+        }
+        return notices
+    }
+
+    private fun isClockNotice(body: ByteArray): Boolean {
+        if (body.size < 20) return false
+        val reader = TlReader(body)
+        if (reader.readInt() != BadMsgNotification.CONSTRUCTOR_ID) return false
+        reader.readLong()
+        reader.readInt()
+        val code = reader.readInt()
+        return code == 16 || code == 17
+    }
+
+    private class Notice(val messageId: Long, val seqNo: Int, val body: ByteArray, val nesting: Int)
 
     /**
      * transport error -404 without pfs: the server does not know the key, or a field was wrong
@@ -1261,6 +1311,8 @@ public class MtProtoSession(
         const val DEAD_CONNECTION_GRACE_MILLIS = 10_000L
         const val FRESH_SECONDS = 250L
         const val SALT_MARGIN_SECONDS = 60L
+        // https://core.telegram.org/mtproto/description#message-identifier-msg-id
+        const val MAX_PAST_SECONDS = 300L
         const val MIN_FUTURE_SALTS = 2
         const val SALTS_REFETCH_MILLIS = 60_000L
         const val MAX_LOG = 300

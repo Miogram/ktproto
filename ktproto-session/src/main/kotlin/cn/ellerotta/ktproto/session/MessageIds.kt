@@ -22,6 +22,11 @@ public class MessageIdGenerator(private val clock: Clock = Clock.System) {
     @Volatile
     public var timeOffsetMillis: Long = 0L
 
+    /** true once the offset came from the server (a key exchange or a `bad_msg_notification`), not only from the local clock */
+    @Volatile
+    public var synced: Boolean = false
+        private set
+
     /** returns the next message id */
     @Synchronized
     public fun next(): Long {
@@ -44,13 +49,23 @@ public class MessageIdGenerator(private val clock: Clock = Clock.System) {
     /** sets the offset from a server unix time in seconds (for example `server_time`) */
     public fun syncWithServerTime(serverTimeSeconds: Long) {
         timeOffsetMillis = serverTimeSeconds * 1000 - clock.nowMillis()
+        synced = true
     }
 
     /** sets the offset from a server `msg_id`, whose upper 32 bits are the server unix time */
     public fun syncWithServerMessageId(serverMessageId: Long) {
-        val serverMillis = (serverMessageId ushr 32) * 1000 + ((serverMessageId and 0xFFFFFFFFL) * 1000 ushr 32)
-        timeOffsetMillis = serverMillis - clock.nowMillis()
+        timeOffsetMillis = serverMillis(serverMessageId) - clock.nowMillis()
+        synced = true
     }
+
+    /** moves the offset forward when the server `msg_id` is later than the server time it gives, never back */
+    public fun advanceTo(serverMessageId: Long) {
+        val offset = serverMillis(serverMessageId) - clock.nowMillis()
+        if (offset > timeOffsetMillis) timeOffsetMillis = offset
+    }
+
+    private fun serverMillis(serverMessageId: Long): Long =
+        (serverMessageId ushr 32) * 1000 + ((serverMessageId and 0xFFFFFFFFL) * 1000 ushr 32)
 
     /**
      * forgets the ids handed out so far, so ids follow the current offset even when it moved back;

@@ -27,6 +27,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 
 /** messages a server holding the key could send to break the client: discarded, the session goes on */
 class HostileMessagesTest {
@@ -141,6 +143,57 @@ class HostileMessagesTest {
         assertTrue(log.any { it == "<- pong for GetNearestDc of another type, ignored" }, log.toString())
         assertTrue(log.any { it == "<- future_salts for GetNearestDc of another type, ignored" }, log.toString())
         assertTrue(log.none { it.startsWith("stored") }, "salts that answer nothing are not taken: $log")
+        opened.close()
+    }
+
+    @Test
+    fun aMessageOlderThan300SecondsIsIgnored() = test { server ->
+        val opened = open(server)
+        val (session, log, pushes) = opened
+        val update = UpdatesTooLong.toByteArray()
+        server.pushRaw(update, serverId(-400), contentRelated = true)
+        server.pushRaw(update, serverId(-200), contentRelated = true)
+        waitFor(pushes, 1)
+        assertEquals(1, pushes.size, "only the message within 300 s arrives")
+        assertTrue(log.any { it.startsWith("ignoring message") && it.contains("older than 300 s, 0 clock notices") }, log.toString())
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        opened.close()
+    }
+
+    @Test
+    fun aMessageFromTheFutureMovesTheClockForwardOnce() = test { server ->
+        val ids = MessageIdGenerator()
+        val opened = open(server, ids)
+        val (session, _, pushes) = opened
+        val future = serverId(120)
+        server.pushRaw(UpdatesTooLong.toByteArray(), future, contentRelated = true)
+        server.pushRaw(UpdatesTooLong.toByteArray(), future, contentRelated = true)
+        waitFor(pushes, 1)
+        assertEquals(1, pushes.size, "the replay with the same future msg_id is dropped")
+        // the client's ids follow the server two minutes ahead: the server refuses them with
+        // bad_msg_notification 17 and the clock goes back with it, the call still gets its answer
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        assertTrue(server.events.contains("bad_msg_notification 17"), server.events.toString())
+        assertTrue(abs(ids.timeOffsetMillis) < 30_000, "offset ${ids.timeOffsetMillis}")
+        opened.close()
+    }
+
+    @Test
+    fun aBadMsgNotificationSyncsAClockTheWindowRefuses() = test { server ->
+        val skew = AtomicLong()
+        val ids = MessageIdGenerator { System.currentTimeMillis() + skew.get() }
+        val opened = open(server, ids)
+        val (session, log, pushes) = opened
+        // the device clock jumps 10 minutes ahead after the key exchange: server messages look 600 s old
+        skew.set(600_000)
+        server.pushRaw(UpdatesTooLong.toByteArray(), contentRelated = true)
+        delay(500)
+        assertEquals(0, pushes.size)
+        // the call's msg_id gets bad_msg_notification 17, taken although it looks old too
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        assertTrue(server.events.contains("bad_msg_notification 17"), server.events.toString())
+        assertTrue(log.any { it.contains("older than 300 s, 1 clock notices") }, log.toString())
+        assertTrue(abs(ids.timeOffsetMillis + 600_000) < 30_000, "offset ${ids.timeOffsetMillis}")
         opened.close()
     }
 

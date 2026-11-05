@@ -2,6 +2,7 @@ package cn.ellerotta.ktproto.session
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
@@ -44,13 +45,25 @@ class MessageIdsTest {
     fun syncWithServerTime() {
         var now = 1_000_000_000_000L
         val generator = MessageIdGenerator { now }
+        assertFalse(generator.synced)
         generator.syncWithServerTime(1_000_000_100L)
+        assertTrue(generator.synced)
         assertEquals(100_000L, generator.timeOffsetMillis)
         assertEquals(1_000_000_100L, generator.next() ushr 32)
         generator.syncWithServerMessageId((1_000_000_050L shl 32) or 1L)
         assertEquals(50_000L, generator.timeOffsetMillis)
         now += 1000
         assertEquals(1_000_000_051L, generator.serverTimeSeconds())
+    }
+
+    @Test
+    fun advanceMovesOnlyForward() {
+        val generator = MessageIdGenerator { 1_000_000_000_000L }
+        generator.advanceTo((1_000_000_120L shl 32) or 1L)
+        assertEquals(120_000L, generator.timeOffsetMillis)
+        generator.advanceTo((999_999_000L shl 32) or 1L)
+        assertEquals(120_000L, generator.timeOffsetMillis, "an older msg_id does not move the clock back")
+        assertFalse(generator.synced, "only a server time or a bad_msg_notification syncs")
     }
 
     @Test

@@ -136,6 +136,10 @@ source: https://core.telegram.org/mtproto/description, /mtproto/security_guideli
 - padding 12..1024 bytes, total a multiple of 16
 - receive checks: auth key id, msg_key (constant time, always computed), length and padding range,
   msg_id parity, session id, replay window of the last 1000 msg_ids
+- msg_id window, once the clock is synced (key exchange, `bad_msg_notification` 16 / 17): the
+  server time first moves forward to a later msg_id (tdlib's `AuthData::check_packet`), then an
+  outer msg_id more than 300 s behind it is ignored, except the `bad_msg_notification` 16 and 17
+  in it; a message from the future is never refused, its replay is a known id
 
 ## perfect forward secrecy
 
