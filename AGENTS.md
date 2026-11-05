@@ -86,7 +86,7 @@ cd ../ktproto-poc && ./gradlew :app:testSandboxDebugUnitTest :app:assembleSandbo
 | path | what |
 |---|---|
 | `ktproto-core` | `TlWriter`, `TlReader`, `TlObject`, `TlFunction`, gzip, generated `KtprotoVersion` |
-| `ktproto-crypto` | aes-ige, aes-ctr, rsa_pad, pq factorization, dh checks, kdf, `PasswordSrp` |
+| `ktproto-crypto` | aes-ige, aes-ctr, rsa_pad, pq factorization, dh checks, kdf, `PasswordSrp`, secret chat crypto (`SecretChatCrypto`, `SecretChatDh`, `SecretFileCrypto`) |
 | `ktproto-transport` | abridged, intermediate, padded intermediate, tcp, obfuscation |
 | `ktproto-mtproto` | generated service schema (`schema/mtproto.tl`) |
 | `ktproto-api` | generated api schema (`schema/api.tl`, layer constant `LAYER`) |

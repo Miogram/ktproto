@@ -88,6 +88,9 @@ older forms of a constructor named after their layer (`decryptedMessage45`)
 | server salt | new_nonce[0..8] xor server_nonce[0..8] | /mtproto/auth_key step 9 |
 | DH checks | `DhChecks.checkDhParams`, `checkPublicValue` | /mtproto/security_guidelines |
 | pq | `PqFactorization` (Pollard rho, Brent) | /mtproto/auth_key step 3 |
+| secret chat messages | `SecretChatCrypto`: fingerprint (8) + msg_key (16) + aes-ige(int32 le length + `decryptedMessageLayer` + 12..1024 random bytes), msg_key and keys as cloud messages with the chat key, x = 0 from the creator and 8 the other way | /api/end-to-end |
+| secret chat keys | `SecretChatDh`: p and g checked like the auth key exchange, a = own random xor the server's, g_a/g_b in `[2^1984, p - 2^1984]`, key = pow(g_b, a) mod p padded to 256 bytes, fingerprint = last 64 bits of sha1(key), visualization = sha1(key)[0..16] + sha256(key)[0..20] | /api/end-to-end, /api/end-to-end/pfs |
+| secret chat files | `SecretFileCrypto`: random 32 byte key and iv, aes-256-ige over the file padded to 16, fingerprint = md5(key + iv)[0..4] xor [4..8]; parts chained with `nextIv` | /api/end-to-end#sending-encrypted-files |
 
 ## transports
 

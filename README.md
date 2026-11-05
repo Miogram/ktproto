@@ -44,7 +44,7 @@ for android (minSdk 31), built to be tree-shakeable
 | module | content |
 |--------|---------|
 | `ktproto-core` | tl reader/writer, `TlObject`, `TlFunction`, gzip |
-| `ktproto-crypto` | aes-ige, aes-ctr, rsa_pad, pq factorization, dh checks, key derivation |
+| `ktproto-crypto` | aes-ige, aes-ctr, rsa_pad, pq factorization, dh checks, key derivation, secret chat encryption |
 | `ktproto-transport` | transports, tcp, obfuscation |
 | `ktproto-mtproto` | generated mtproto service schema |
 | `ktproto-api` | generated telegram api schema |

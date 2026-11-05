@@ -148,7 +148,7 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 ## M18. secret chats
 
 - [x] end-to-end schema generated into `ktproto-secret` (layer 144)
-- [ ] mtproto 2.0 end-to-end encryption, key fingerprint and visualization, dh, file keys, with tests
+- [x] mtproto 2.0 end-to-end encryption, key fingerprint and visualization, dh, file keys, with tests
 - [ ] `SecretChats`: request, accept, discard, sending and receiving in sequence order, gaps and
       resends, ttl, read, typing, storage (memory, file, encrypted, android), updates wiring
 - [ ] encrypted files: upload and download with their own keys

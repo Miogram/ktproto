@@ -152,6 +152,10 @@ exits with status 1 if anything failed
   a check; `newPassword` appends the 32 random bytes to `salt1` (another salt each call), its
   verifier is the one of that salt, a bad g is refused
 - `RsaPemTest`: a pkcs#1 key parses, every truncation of it throws `IllegalArgumentException`
+- `SecretChatCryptoTest`: end-to-end encryption against a literal second implementation of the
+  spec (both directions, 0 to 1000 bytes), padding range, round trips, any changed byte, bad padding
+  and length with a valid msg_key, fingerprint, visualization, dh agreement and rejected public
+  values and primes, the file fingerprint and part-wise aes-ige
 - `RecentPrimesTest`: 1000 primes through the cache of checked dh primes leave the last 8, a prime used again outlives an older one
 
 ### ktproto-transport

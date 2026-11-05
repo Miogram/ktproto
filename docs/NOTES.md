@@ -301,6 +301,10 @@ done for every module before the first release
 - encrypted messages: auth_key_id, msg_key (constant time), length and 12 to 1024 bytes of
   padding, msg_id parity, session_id, replays dropped by a window of recent msg_ids. a failed
   check discards the message and reconnects
+- secret chat messages (journal 0135): the key fingerprint, `msg_key` (constant time, over the
+  padding too), the length and 12 to 1024 bytes of padding are checked before anything is decoded;
+  the dh `p` and `g` of `messages.getDhConfig` and every `g_a` and `g_b` (also of re-keying) get the
+  checks of the auth key exchange; the server's random is mixed into the exponent, never used alone
 - a container inside a container and `gzip_packed` inside `gzip_packed` are discarded: the spec
   forbids the first, and nesting either without bound (24 bytes a container level, frames up to
   16 mib) overflowed the stack of the session actor, which then died with every pending call;

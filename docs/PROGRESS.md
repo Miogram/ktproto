@@ -313,3 +313,11 @@ BUILD SUCCESSFUL in 1m 29s
 build-logic tests 21 failed 0, ktproto-secret 6/0, ktproto-api (HiddenFieldsTest) 4/0
 tl-generation (secret.tl, layer 144): constructors generated: 81 of 82, skipped: none
 ```
+
+crypto (journal 0135):
+
+```
+./gradlew :ktproto-crypto:test
+BUILD SUCCESSFUL in 1m 29s
+ktproto-crypto tests 39 failed 0 (SecretChatCryptoTest 12)
+```
