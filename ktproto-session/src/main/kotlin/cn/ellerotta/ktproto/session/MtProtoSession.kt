@@ -102,7 +102,7 @@ public sealed interface SessionEvent {
      */
     public data class Connected(val connection: Int) : SessionEvent
 
-    /** the server does not know the auth key any more (without pfs a second transport error -404 in a row, with pfs the permanent key on binding) */
+    /** the server does not know the auth key any more: without pfs a second transport error -404 in a row, plaintext anyone on the path can send; with pfs `ENCRYPTED_MESSAGE_INVALID` on binding, encrypted with the temporary key (a -404 there only renews the temporary key) */
     public data object AuthKeyInvalid : SessionEvent
 
     /** the salts of the auth key changed; stored with the key so a restored session skips `bad_server_salt` */

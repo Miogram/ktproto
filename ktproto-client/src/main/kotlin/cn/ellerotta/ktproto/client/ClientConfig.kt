@@ -20,7 +20,10 @@ import cn.ellerotta.ktproto.transport.TransportOptions
  *   every call of the same method waits until the wait is over (or fails at once when the rest is
  *   over this) instead of being sent. `SLOWMODE_WAIT_X` always goes to the caller
  * @property perfectForwardSecrecy encrypt with temporary keys bound to the stored permanent keys,
- *   see https://core.telegram.org/api/pfs
+ *   see https://core.telegram.org/api/pfs. a transport error -404 is plaintext and unauthenticated
+ *   (telegram has no authenticated rejection of a key): with pfs it only renews the temporary key,
+ *   without pfs two in a row before any message decrypts reset the permanent key, and on the home
+ *   dc the login, so anyone on the network path can force a new login
  * @property fileSessionIdleMillis download and upload sessions without a call for this long are
  *   closed and opened again on the next file call (0 or less: never); main sessions stay open
  * @property appVersion the version of the app, sent in `initConnection` (`app_version`) and

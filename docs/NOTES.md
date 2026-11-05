@@ -363,6 +363,14 @@ done for every module before the first release
   the fake server verifies the binding like telegram (key ids, `msg_key` in constant time,
   seq_no 0, the msg_id of the request, nonce, temporary key, session and `expires_at`) and
   refuses api calls on unbound keys with `AUTH_KEY_PERM_EMPTY`
+- transport error -404 (journal 0128) is a plaintext 4 byte frame: anyone on the network path can
+  send it, and telegram has no authenticated way to reject a key. with pfs it only makes the
+  session renew its temporary key; the permanent key is dropped only on `ENCRYPTED_MESSAGE_INVALID`,
+  which comes encrypted with the temporary key. without pfs two -404 in a row before any message
+  decrypts drop the permanent key (`SessionEvent.AuthKeyInvalid`), on the home dc with the login, so
+  an attacker on the path can force a new login. this is the cost of turning pfs off, documented on
+  `ClientConfig.perfectForwardSecrecy`. it stays: a key telegram really lost is reported by
+  nothing but -404, and a client that ignored it could never log in again
 - encrypted pushes (https://core.telegram.org/api/push-updates#notification-encryption) are
   checked like messages: the `auth_key_id` of the secret, `msg_key` recomputed with x = 8 and
   compared with `constantTimeEquals`, a ciphertext of whole 16 byte blocks, and a length prefix
