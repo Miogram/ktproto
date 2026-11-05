@@ -118,6 +118,10 @@ exits with status 1 if anything failed
 - `HiddenFieldsTest`: `toString` hides the api hash, login codes and their hash, srp `A` and
   `M1`, login, bot, fcm and logout tokens, the push secret, file bytes, exported authorizations
   and file references, and masks phone numbers
+- `NestingDepthTest`: `textBold` nested up to `MAX_TL_NESTING` decodes, one level more and a
+  million levels (4 mb) fail with `TlDecodeException` instead of a `StackOverflowError`, two
+  values near the limit side by side both decode, a nested `jsonArray` and a `pageBlockParagraph`
+  around deep text fail the same way
 
 ### ktproto-crypto
 

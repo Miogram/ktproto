@@ -43,6 +43,9 @@ class KotlinGenerator(
     /** recoverable types with more than one generated constructor, by name */
     private val recoverableTypes: Map<String, RecoverableType>
 
+    /** types that can hold themselves through some chain of fields (`RichText`, `PageBlock`, `JSONValue`) */
+    private val recursiveTypes: Set<String>
+
     init {
         val all = schema.constructors.filter { it.name !in builtinConstructors && it.result.nameOrNull() != "Object" }
         var current = all
@@ -73,7 +76,31 @@ class KotlinGenerator(
         skipped = skippedMap
         this.fieldInterfaces = fieldInterfaces.filter { it.elementType in constructorsByType }
         this.recoverableTypes = recoverableTypes.filter { (constructorsByType[it.type]?.size ?: 0) > 1 }.associateBy { it.type }
+        recursiveTypes = findRecursiveTypes()
         checkNameClashes()
+    }
+
+    private fun findRecursiveTypes(): Set<String> {
+        val edges = constructorsByType.mapValues { (_, cs) -> cs.flatMapTo(HashSet()) { c -> c.params.flatMap { referencedTypes(it.type) } } }
+        return edges.keys.filterTo(HashSet()) { start ->
+            val seen = HashSet<String>()
+            val stack = ArrayDeque(edges[start].orEmpty())
+            while (stack.isNotEmpty()) {
+                val type = stack.removeLast()
+                if (type == start) return@filterTo true
+                if (seen.add(type)) stack.addAll(edges[type].orEmpty())
+            }
+            false
+        }
+    }
+
+    private fun referencedTypes(type: TlTypeRef): List<String> = when (type) {
+        is TlTypeRef.Named -> when {
+            type.name == "Vector" || type.name == "vector" -> type.args.flatMap { referencedTypes(it) }
+            type.bare && type.name in constructorsByName -> listOf((constructorsByName.getValue(type.name).result as TlTypeRef.Named).name)
+            else -> listOf(type.name)
+        }
+        else -> emptyList()
     }
 
     /** field interfaces [c] implements */
@@ -491,7 +518,14 @@ class KotlinGenerator(
             append("        }\n\n")
             
             append("        public fun decodeBare(reader: TlReader): $className {\n")
-            decodeBody(c, className, fs, "            ")
+            if (!c.isFunction && (c.result as TlTypeRef.Named).name in recursiveTypes) {
+                // a recursive type counts its depth, so hostile nesting fails to decode instead of overflowing the stack
+                append("            reader.nested {\n")
+                decodeBody(c, className, fs, "                ")
+                append("            }\n")
+            } else {
+                decodeBody(c, className, fs, "            ")
+            }
             append("        }\n")
             append("    }\n")
         }

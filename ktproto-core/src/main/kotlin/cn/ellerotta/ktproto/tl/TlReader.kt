@@ -19,6 +19,33 @@ public class TlReader(
     // elements replaced by readRecovering, by their start; null outside of it
     private var skips: Map<Int, Skip>? = null
 
+    // levels of recursive types being decoded, see nested
+    private var depth = 0
+
+    /**
+     * runs [decode] one level deeper in a recursive type (`RichText`, `PageBlock`, `JSONValue`); more
+     * than [MAX_TL_NESTING] levels fail with [TlDecodeException] instead of overflowing the stack
+     */
+    public inline fun <T> nested(decode: () -> T): T {
+        enterNested()
+        try {
+            return decode()
+        } finally {
+            leaveNested()
+        }
+    }
+
+    @PublishedApi
+    internal fun enterNested() {
+        if (depth >= MAX_TL_NESTING) throw TlDecodeException("nested deeper than $MAX_TL_NESTING levels at $position")
+        depth++
+    }
+
+    @PublishedApi
+    internal fun leaveNested() {
+        depth--
+    }
+
     /** number of unread bytes */
     public val remaining: Int get() = limit - position
 
@@ -249,6 +276,9 @@ public class TlReader(
         if (id != expected) throw TlDecodeException.unexpectedConstructor(id, typeName)
     }
 }
+
+/** levels of recursive types one value may nest, far beyond what telegram sends (formatted text, instant view blocks, json) */
+public const val MAX_TL_NESTING: Int = 128
 
 private const val MAX_ATTEMPTS = 256
 private const val MAX_CANDIDATES = 8

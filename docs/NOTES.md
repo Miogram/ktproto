@@ -290,6 +290,10 @@ done for every module before the first release
   each level of nested gzip cost an inflate of up to 32 mib. any other error a message makes the
   decoders throw discards the message and reconnects like a failed check, it never ends the actor
   (journal 0117)
+- generated decoders of types that can hold themselves (found by the generator from the field
+  graph: `RichText`, `PageBlock`, `JSONValue` and 14 more in layer 229) run their `decodeBare`
+  inside `TlReader.nested`, which fails past 128 levels (`MAX_TL_NESTING`); telegram's formatted
+  text and instant view blocks nest a few levels, a hostile result a million (journal 0118)
 - trailing bytes that do not fill a 16 byte block are dropped on purpose, the padded
   intermediate transport appends 0 to 15 random bytes
 - no 300 s / 30 s window on incoming msg_ids: the guidelines mainly ask the server for it, and
