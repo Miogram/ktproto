@@ -282,6 +282,14 @@ public class FakeTelegramServer(
         connections.forEach { it.pushService(message) }
     }
 
+    /**
+     * sends the serialized [body] to every encrypted session as it is, with [messageId] instead of a
+     * fresh one when given: messages telegram would not send, for the checks of a client
+     */
+    public suspend fun pushRaw(body: ByteArray, messageId: Long? = null, contentRelated: Boolean = false) {
+        connections.forEach { it.pushRaw(body, messageId, contentRelated) }
+    }
+
     init {
         accept(listener, media = false)
         accept(mediaListener, media = true)

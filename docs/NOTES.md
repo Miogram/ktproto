@@ -284,6 +284,12 @@ done for every module before the first release
 - encrypted messages: auth_key_id, msg_key (constant time), length and 12 to 1024 bytes of
   padding, msg_id parity, session_id, replays dropped by a window of recent msg_ids. a failed
   check discards the message and reconnects
+- a container inside a container and `gzip_packed` inside `gzip_packed` are discarded: the spec
+  forbids the first, and nesting either without bound (24 bytes a container level, frames up to
+  16 mib) overflowed the stack of the session actor, which then died with every pending call;
+  each level of nested gzip cost an inflate of up to 32 mib. any other error a message makes the
+  decoders throw discards the message and reconnects like a failed check, it never ends the actor
+  (journal 0117)
 - trailing bytes that do not fill a 16 byte block are dropped on purpose, the padded
   intermediate transport appends 0 to 15 random bytes
 - no 300 s / 30 s window on incoming msg_ids: the guidelines mainly ask the server for it, and

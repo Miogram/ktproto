@@ -976,7 +976,7 @@ public class MtProtoSession(
         startNewSession(emptyList())
     }
 
-    private fun processMessage(messageId: Long, seq: Int, body: ByteArray) {
+    private fun processMessage(messageId: Long, seq: Int, body: ByteArray, nesting: Int = 0) {
         if ((messageId and 1L) == 0L) {
             log("ignoring message with even msg_id")
             return
@@ -989,9 +989,15 @@ public class MtProtoSession(
         }
         if (contentRelated) addAck(messageId)
         try {
-            processBody(messageId, body)
+            processBody(messageId, body, nesting)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: TlDecodeException) {
             log("cannot decode message ${messageId.toULong().toString(16)}: ${e.message}")
+        } catch (e: Throwable) {
+            // whatever else a message makes the decoders throw, it must not end the actor: discard it like an invalid one
+            log("discarding message ${messageId.toULong().toString(16)}: ${e::class.simpleName}")
+            transport?.close()
         }
     }
 
@@ -1000,10 +1006,13 @@ public class MtProtoSession(
         pendingAcks += messageId
     }
 
-    private fun processBody(messageId: Long, body: ByteArray) {
+    /** [nesting] holds [IN_CONTAINER] and [IN_GZIP] of the wrappers around [body]; neither nests in itself */
+    private fun processBody(messageId: Long, body: ByteArray, nesting: Int) {
         val reader = TlReader(body)
         when (reader.peekInt()) {
             MSG_CONTAINER -> {
+                // https://core.telegram.org/mtproto/service_messages#simple-container: no container inside a container
+                if (nesting and IN_CONTAINER != 0) throw TlDecodeException("msg_container inside a container")
                 reader.readInt()
                 val count = reader.readInt()
                 if (count < 0 || count > MAX_CONTAINER_SIZE) throw TlDecodeException("bad container size $count")
@@ -1012,7 +1021,7 @@ public class MtProtoSession(
                     val innerSeq = reader.readInt()
                     val length = reader.readInt()
                     if (length < 0 || length > reader.remaining) throw TlDecodeException("bad message length in container")
-                    processMessage(innerId, innerSeq, reader.readRaw(length))
+                    processMessage(innerId, innerSeq, reader.readRaw(length), nesting or IN_CONTAINER)
                 }
             }
             RPC_RESULT -> {
@@ -1021,8 +1030,9 @@ public class MtProtoSession(
                 onRpcResult(requestId, reader)
             }
             TlConstants.GZIP_PACKED -> {
+                if (nesting and IN_GZIP != 0) throw TlDecodeException("gzip_packed inside gzip_packed")
                 val unpacked = reader.unwrapGzipPacked()
-                processBody(messageId, unpacked.readRaw(unpacked.remaining))
+                processBody(messageId, unpacked.readRaw(unpacked.remaining), nesting or IN_GZIP)
             }
             Pong.CONSTRUCTOR_ID -> {
                 val pong = Pong.decode(reader)
@@ -1220,6 +1230,8 @@ public class MtProtoSession(
 
     private companion object {
         const val MSG_CONTAINER = 0x73f1f8dc
+        const val IN_CONTAINER = 1
+        const val IN_GZIP = 2
         const val RPC_RESULT = 0xf35c6d01.toInt()
         const val MAX_IDS = 8192
         const val ACK_THRESHOLD = 16

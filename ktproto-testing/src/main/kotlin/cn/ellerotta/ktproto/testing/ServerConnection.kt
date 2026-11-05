@@ -163,6 +163,13 @@ internal class ServerConnection(
         sendEncrypted(outgoing(message.toByteArray(), contentRelated = false, response = false))
     }
 
+    /** sends [body] as it is, with [messageId] instead of a fresh one when given */
+    suspend fun pushRaw(body: ByteArray, messageId: Long?, contentRelated: Boolean) {
+        if (sessionId == null) return
+        val seqNo = if (contentRelated) seq++ * 2 + 1 else seq * 2
+        sendEncrypted(Outgoing(messageId ?: nextMessageId(response = false), seqNo, body))
+    }
+
     suspend fun onEncrypted(payload: ByteArray) {
         if (server.behaviour.notFoundOnce) {
             server.behaviour.notFoundOnce = false

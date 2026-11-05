@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `FakeTelegramServer.pushRaw(body, messageId, contentRelated)` sends serialized bytes as they are, with a chosen msg_id when given, for tests of messages a client must refuse
 - an unknown constructor (a newer layer than the schema) in one element of a `Vector<Message>` or `Vector<Update>` no longer fails the whole result: `TlReader.readRecovering` searches the end of that element, checked by decoding the rest exactly to the end, and puts `TypeMessage.Undecodable` / `TypeUpdate.Undecodable` (bytes, unknown constructor, a message's `id` and `out`) in its place; rpc results in the session and `updates()` decode this way and log the skipped range and constructor; without a fitting end the result fails as before (ADR 0007, journal 0115). the generator takes `recoverableTypes` (`TlRecoverableDecoder`, `readVector(decoder, followedByVector)`)
 - `PeerCache.photoPeer(peer)`: the input peer for `inputPeerPhotoFileLocation`, a user known only as min by its min access hash (the one place telegram takes it, https://core.telegram.org/constructor/user); `FakeUpdates.groupMessage(mentions = ...)` mentions users by name
 - `PeerCache` addresses a min peer through any message that names it, like tdlib's `get_message_user_ids`: also the bot it came via, the replied chat and a reply's origin, users mentioned by name (`messageEntityMentionName`), a shared contact and the users a service message adds or removes, not only the sender and the forward's origin (https://core.telegram.org/api/min)
@@ -58,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - generated `toString`, and so the protocol log's `<- result` lines, prints `<hidden>` for secret fields: nonces, dh values, salts, the key and session ids of `bind_auth_key_inner` and the encrypted binding, login codes and `phone_code_hash`, the api hash, passwords and srp `A` / `M1`, every `*token`, `*tokens` and `*secret` field (login, bot, fcm and logout tokens, push secrets), file bytes, exported authorizations and file references; `phone` and `phone_number` are masked to their first digits and the last two (`+7999 *** ** 67`); new runtime helpers `tlHidden` and `tlMaskPhone` (journal 0116)
 - the handshake's `dh_gen_ok` and the temporary key lines (made, bound, the next one ready) no longer log key ids, and `AuthKey.toString` is `AuthKey(<hidden>)`
+- a server message nesting `msg_container` in `msg_container` (or `gzip_packed` in `gzip_packed`) is discarded instead of unpacked recursively: a few hundred kb of nested containers overflowed the session actor's stack and ended the session with every pending call; any other error a message makes the decoders throw now discards it and reconnects instead of ending the actor (journal 0117)
 
 ## [0.2.0] - 2026-10-04
 

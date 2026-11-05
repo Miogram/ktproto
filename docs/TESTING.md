@@ -174,6 +174,10 @@ exits with status 1 if anything failed
   new session after the offset moved back, seq_no
   rules, plain message codec (golden bytes of step 1), RPC error classification, handshake DC
   ids, built-in key fingerprints
+- `HostileMessagesTest`: what a server holding the key could send, through
+  `FakeTelegramServer.pushRaw`: 100000 nested containers (2.4 mb) and a container in a container
+  discarded, gzip in gzip discarded while gzip around a container and a container around gzip
+  still arrive, and the session answering calls afterwards
 - `SessionCloseTest`: closing a session while its connection loop is busy, against fake
   connections: 600 sessions whose loop reports the connection the shutdown closed 0 to 4 µs
   after the close (before the event channel closes, between that and the cancellation of the
@@ -207,6 +211,9 @@ exits with status 1 if anything failed
   and `invokeWithoutUpdates` (https://core.telegram.org/api/updates#subscribing-to-updates);
   pings and `auth.bindTempAuthKey` do not count, and a closed one loses the update
 - `FakePush.registerErrors` queues errors for the next `account.registerDevice` calls (one each, before a device is registered)
+- `FakeTelegramServer.pushRaw(body, messageId, contentRelated)` sends serialized bytes as they
+  are to every encrypted session, with a chosen msg_id when given: messages telegram would not
+  send, for the checks of the client
 - `FakeTelegramServer.moveMediaAddress` moves the media address; file calls over the old one
   get `MTPROTO_CLUSTER_INVALID`. `configSeconds` sets the lifetime of `help.getConfig`
   and `webfileDcId` its `webfile_dc_id` (4 by default), the dc of `upload.getWebFile`
