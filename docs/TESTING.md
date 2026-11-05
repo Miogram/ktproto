@@ -173,7 +173,11 @@ exits with status 1 if anything failed
   first connection, no `NewSession` for the same session; a ping does not move the updates, a
   call does), the default 20 s ping and 35 s disconnect delay, and a connection whose incoming
   data stops without a close (`SilenceableConnection`, test clock) kept 29 s and replaced after
-  31 s
+  31 s, and a result logged as `<- result NearestDc` by default and with its fields only with
+  `logRequestBodies`
+- `RequestNameTest`: request names without fields, wrappers unwrapped, a `query` field of a
+  normal function not followed; results as their constructor, a vector's size, a bool or a class
+  name, never a field
 - `MessageIdsTest`: msg_id rules, clock going backwards, fraction encoding, time sync, ids of a
   new session after the offset moved back, seq_no
   rules, plain message codec (golden bytes of step 1), RPC error classification, handshake DC

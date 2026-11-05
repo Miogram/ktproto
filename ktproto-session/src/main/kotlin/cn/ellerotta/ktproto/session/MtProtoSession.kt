@@ -67,7 +67,7 @@ public data class SessionConfig(
     val maxReconnectDelayMillis: Long = 30_000,
     val fetchFutureSalts: Boolean = true,
     val maxContainerMessages: Int = 100,
-    /** log whole requests with their fields; off by default because they hold codes, hashes and tokens */
+    /** log whole requests and results with their fields; off by default because they hold codes, hashes, tokens and messages */
     val logRequestBodies: Boolean = false,
     /** `expires_in` of temporary keys with perfect forward secrecy, see https://core.telegram.org/api/pfs */
     val temporaryKeySeconds: Int = 86_400,
@@ -1129,7 +1129,7 @@ public class MtProtoSession(
             val value = reader.readRecovering({ start, end, id ->
                 log("<- skipped ${end - start} bytes of ${pending.description} with the unknown constructor 0x${id.toUInt().toString(16)}")
             }) { pending.decode(this) }
-            logLazy { "<- result ${value.toString().take(MAX_LOG)}" }
+            logLazy { "<- result ${if (config.logRequestBodies) value.toString().take(MAX_LOG) else resultName(value)}" }
             finish(pending, null, value)
         } catch (e: TlDecodeException) {
             log("<- undecodable result for ${pending.description}: ${e.message}")
@@ -1277,6 +1277,14 @@ internal fun requestName(text: String): String {
         rest = rest.substring(query + "query=".length)
     }
     return names.joinToString(" > ")
+}
+
+/** a result as the log shows it without [SessionConfig.logRequestBodies]: its constructor, a vector's size or a bool */
+internal fun resultName(value: Any?): String = when (value) {
+    null, is Boolean -> value.toString()
+    is List<*> -> "vector of ${value.size}"
+    is TlObject -> value.toString().takeWhile { it.isLetterOrDigit() || it == '_' }
+    else -> value::class.simpleName ?: "value"
 }
 
 /** remembers the last [capacity] message ids to drop replays */

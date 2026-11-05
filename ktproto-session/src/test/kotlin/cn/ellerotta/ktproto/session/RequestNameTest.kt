@@ -6,6 +6,7 @@ import cn.ellerotta.ktproto.api.functions.InvokeWithLayer
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
 import cn.ellerotta.ktproto.api.functions.help.GetConfig
 import cn.ellerotta.ktproto.api.functions.messages.GetInlineBotResults
+import cn.ellerotta.ktproto.api.types.ChatInviteExported
 import cn.ellerotta.ktproto.api.types.InputPeerSelf
 import cn.ellerotta.ktproto.api.types.InputUserSelf
 import kotlin.test.Test
@@ -40,5 +41,15 @@ class RequestNameTest {
     fun aQueryFieldOfANormalFunctionIsNotFollowed() {
         val call = GetInlineBotResults(InputUserSelf, InputPeerSelf, query = "Private words", offset = "")
         assertEquals("GetInlineBotResults", requestName(call.toString()))
+    }
+
+    @Test
+    fun resultsShowTheirConstructorOnly() {
+        val invite = ChatInviteExported(link = "https://t.me/+secret", adminId = 1, date = 2)
+        assertEquals("ChatInviteExported", resultName(invite))
+        assertEquals("vector of 2", resultName(listOf(invite, invite)))
+        assertEquals("true", resultName(true))
+        assertEquals("null", resultName(null))
+        assertEquals("String", resultName("private words"))
     }
 }

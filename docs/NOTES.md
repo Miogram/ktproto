@@ -300,13 +300,16 @@ done for every module before the first release
   replays are already blocked by session_id and the recent ids
 - the protocol log printed whole requests, so `auth.sendCode` showed the api hash,
   `auth.signIn` the code and `auth.importAuthorization` the start of the token. it now logs
-  only request names (`InvokeWithLayer > InitConnection > SignIn`); full requests need
-  `SessionConfig(logRequestBodies = true)`
-- results are still logged whole (the first 300 characters), so generated `toString` never
-  prints a secret field: key material (nonces, dh values, salts, key and session ids of a
-  binding, the encrypted binding), login codes and their hashes, the api hash, passwords and srp
-  `A` / `M1`, every `*token`, `*tokens` and `*secret` field, file bytes and file references read
-  `<hidden>`; `phone` and `phone_number` keep their first digits and the last two
+  only request names (`InvokeWithLayer > InitConnection > SignIn`), and results only by their
+  constructor (`<- result ChatInviteExported`, `<- result vector of 20`, a bool as itself, since
+  journal 0119: the first 300 characters of every result put invite links, ips of other sessions,
+  the password hint and message texts into a log apps let users share); full requests and
+  results need `SessionConfig(logRequestBodies = true)`
+- with `logRequestBodies` results are logged whole (the first 300 characters), so generated
+  `toString` never prints a secret field: key material (nonces, dh values, salts, key and session
+  ids of a binding, the encrypted binding), login codes and their hashes, the api hash, passwords
+  and srp `A` / `M1`, every `*token`, `*tokens` and `*secret` field, file bytes and file
+  references read `<hidden>`; `phone` and `phone_number` keep their first digits and the last two
   (`+7999 *** ** 67`). handshake and temporary key log lines name no key id, and
   `AuthKey.toString` neither (journal 0116). msg ids, session ids and access hashes stay: they are
   what a protocol log is read for and are useless without the key or the account

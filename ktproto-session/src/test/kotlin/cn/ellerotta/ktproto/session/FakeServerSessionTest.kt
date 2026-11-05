@@ -393,6 +393,23 @@ class FakeServerSessionTest {
     }
 
     @Test
+    fun resultsAreLoggedByNameUnlessBodiesAreOn() = test { server ->
+        // an invite link, an ip, a password hint or a message text in a result reached the shared log
+        server.rpc.on(GetNearestDc.CONSTRUCTOR_ID) { FakeAnswer.Result(NearestDc("ZZ", 9, 8)) }
+        val log = mutableListOf<String>()
+        val session = openSession(server, log = log)
+        session.invoke(GetNearestDc)
+        assertEquals(listOf("<- result NearestDc"), synchronized(log) { log.filter { it.startsWith("<- result") } })
+        session.close()
+        val full = mutableListOf<String>()
+        val verbose = openSession(server, SessionConfig(fetchFutureSalts = false, logRequestBodies = true), log = full)
+        verbose.invoke(GetNearestDc)
+        val line = synchronized(full) { full.single { it.startsWith("<- result") } }
+        assertTrue(line.startsWith("<- result NearestDc(") && line.contains("country=ZZ"), line)
+        verbose.close()
+    }
+
+    @Test
     fun resentFilePartsStayWithinTheContainerBudget() = test { server ->
         val calls = AtomicInteger()
         val entered = CompletableDeferred<Unit>()

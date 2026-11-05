@@ -189,9 +189,9 @@ every change updates, in the same commit:
   such a test needs a stored key dated back (`authKeyCreatedAt`) or `perfectForwardSecrecy = false`
 - `initConnection` is added by the session (`ConnectionInit`) to the first api call after each
   new or newly bound key; do not wrap calls in `TelegramClient` again
-- the protocol log prints request names only; full bodies need
+- the protocol log prints request names and result constructors only; full bodies need
   `SessionConfig(logRequestBodies = true)` and must never be on by default (they contain the
-  api hash, login codes and tokens)
+  api hash, login codes, tokens, invite links and message texts)
 - `Configuration.setVisible(boolean)` deprecation comes from a third-party plugin; ignore it
 - the session and peer file format is `KTPE` + version + (format 2) the file key wrapped by the
   keystore key + iv + gcm ciphertext with the file name as associated data; format 1 files still
