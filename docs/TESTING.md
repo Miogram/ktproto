@@ -139,6 +139,7 @@ exits with status 1 if anything failed
   the server side of the protocol (`src/test/resources/srp-sample.txt`), pbkdf2 against the
   jdk, rejection of a bad g, prime and `srp_B`
 - `RsaPemTest`: a pkcs#1 key parses, every truncation of it throws `IllegalArgumentException`
+- `RecentPrimesTest`: 1000 primes through the cache of checked dh primes leave the last 8, a prime used again outlives an older one
 
 ### ktproto-transport
 

@@ -25,9 +25,8 @@ public object DhChecks {
         16,
     )
 
-    private val verifiedPrimes = java.util.concurrent.ConcurrentHashMap.newKeySet<BigInteger>().apply {
-        add(KNOWN_SAFE_PRIME)
-    }
+    // primes a server sent before, without the known one: a server sending new ones must not grow it
+    private val verifiedPrimes = RecentPrimes(capacity = 8)
 
     /**
      * checks that [dhPrime] is a safe 2048-bit prime and that [g] generates the subgroup of prime order
@@ -45,7 +44,7 @@ public object DhChecks {
             else -> false
         }
         if (!ok) throw SecurityCheckException("g=$g does not generate a subgroup of order (p-1)/2")
-        if (dhPrime !in verifiedPrimes) {
+        if (dhPrime != KNOWN_SAFE_PRIME && !verifiedPrimes.contains(dhPrime)) {
             if (!dhPrime.isProbablePrime(certainty)) throw SecurityCheckException("dh_prime is not prime")
             val half = dhPrime.subtract(BigInteger.ONE).shiftRight(1)
             if (!half.isProbablePrime(certainty)) throw SecurityCheckException("(dh_prime-1)/2 is not prime")
@@ -65,4 +64,22 @@ public object DhChecks {
             throw SecurityCheckException("$name is out of range [2^1984, dh_prime - 2^1984]")
         }
     }
+}
+
+/** the last [capacity] primes that passed the checks, the most recently used kept */
+internal class RecentPrimes(private val capacity: Int) {
+    private val primes = object : LinkedHashMap<BigInteger, Unit>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<BigInteger, Unit>?): Boolean = size > capacity
+    }
+
+    @Synchronized
+    fun contains(prime: BigInteger): Boolean = primes[prime] != null
+
+    @Synchronized
+    fun add(prime: BigInteger) {
+        primes[prime] = Unit
+    }
+
+    @get:Synchronized
+    val size: Int get() = primes.size
 }
