@@ -64,10 +64,11 @@ public suspend fun TelegramClient.decryptPush(payload: String): PushNotification
     pushSecret()?.let { PushNotification.decrypt(payload, it) }
 
 /**
- * adds the address of a `DC_UPDATE` push (`custom.dc`, `custom.addr` as `host:port`) to the
+ * adds the address of a `DC_UPDATE` push (`custom.dc`, `custom.addr` as `ip:port`) to the
  * addresses the client knows for [dcId], first in line, so the next connection to that dc tries it
  * (the next `help.getConfig` replaces the list with the server's). false for an address that is
- * no `host:port` or a dc id below 1
+ * no ipv4 or ipv6 literal with a port (telegram sends no host names, a name would be resolved by
+ * whoever controls dns) or a dc id below 1
  * see https://core.telegram.org/api/push-updates
  */
 public suspend fun TelegramClient.applyDcUpdate(dcId: Int, address: String): Boolean {
@@ -105,7 +106,7 @@ public suspend fun TelegramClient.forgetLogin(): Boolean {
     return loggedOut(user = null, dropHomeKey = true)
 }
 
-/** `host:port` (the host of an ipv6 address in brackets) of a dc address, null when it is neither */
+/** `ip:port` (an ipv6 address in brackets) of a dc address, null for anything else: telegram sends ip literals only, never a host name */
 internal fun parseDcAddress(text: String): Pair<String, Int>? {
     val value = text.trim()
     val host: String
@@ -122,7 +123,29 @@ internal fun parseDcAddress(text: String): Pair<String, Int>? {
         rest = value.substring(colon + 1)
     }
     val port = rest.toIntOrNull()?.takeIf { it in 1..65_535 } ?: return null
-    return if (host.isEmpty() || host.any { it.isWhitespace() }) null else host to port
+    return if (isIpv4(host) || isIpv6(host)) host to port else null
+}
+
+/** four decimal parts of 0 to 255, no sign and no leading zero */
+private fun isIpv4(host: String): Boolean {
+    val parts = host.split('.')
+    return parts.size == 4 && parts.all { part ->
+        part.length in 1..3 && part.all { it in '0'..'9' } && (part.length == 1 || part[0] != '0') && part.toInt() <= 255
+    }
+}
+
+/** eight groups of 1 to 4 hex digits, `::` once for a run of zero groups, the last two groups optionally as ipv4; no zone */
+private fun isIpv6(host: String): Boolean {
+    if (host.count { it == ':' } < 2 || host.indexOf("::") != host.lastIndexOf("::") || ":::" in host) return false
+    val compressed = "::" in host
+    val groups = host.split("::").flatMap { half -> if (half.isEmpty()) emptyList() else half.split(':') }
+    if (groups.any { it.isEmpty() }) return false
+    val tail = groups.lastOrNull()?.takeIf { '.' in it }
+    if (tail != null && (!host.endsWith(tail) || !isIpv4(tail))) return false
+    val hex = if (tail != null) groups.dropLast(1) else groups
+    if (!hex.all { group -> group.length in 1..4 && group.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' } }) return false
+    val count = hex.size + if (tail != null) 2 else 0
+    return if (compressed) count <= 7 else count == 8
 }
 
 /**

@@ -212,10 +212,20 @@ class PushTest {
         assertTrue(storage.applyDcUpdate(2, "[2001:b28:f23d:f001::a]:443"))
         assertEquals(DcAddress(2, "2001:b28:f23d:f001::a", 443, ipv6 = true), storage.load()?.dcs?.first())
 
+        // an ipv4-mapped ipv6 address
+        assertTrue(storage.applyDcUpdate(2, "[::ffff:91.108.56.1]:443"))
+
         // refused: no address, a port out of range, an empty host, a dc id below 1, nothing stored
         for (bad in listOf("", "no-port", "1.2.3.4:0", "1.2.3.4:70000", ":443", "1.2.3.4:x", "[::1")) assertFalse(storage.applyDcUpdate(2, bad), bad)
+        // host names (resolved by whoever controls dns) and malformed literals
+        val names = listOf(
+            "dc2.evil.example:443", "localhost:443", "[dc2.evil.example]:443", "1.2.3:443", "1.2.3.256:443", "01.2.3.4:443",
+            "1.2.3.4.5:443", "+1.2.3.4:443", "[fe80::1%25en0]:443", "[2001:db8::1::2]:443", "[2001:db8:1:2:3:4:5:6:7]:443",
+            "[12345::1]:443", "[1.2.3.4::]:443", "[::ffff:1.2.3.256]:443",
+        )
+        for (bad in names) assertFalse(storage.applyDcUpdate(2, bad), bad)
         assertFalse(storage.applyDcUpdate(0, "1.2.3.4:443"))
-        assertEquals(4, storage.load()?.dcs?.size ?: -1, "the list kept its length after the refused ones")
+        assertEquals(5, storage.load()?.dcs?.size ?: -1, "the list kept its length after the refused ones")
         assertFalse(InMemorySessionStorage().applyDcUpdate(2, "1.2.3.4:443"), "no session, no list")
     }
 
