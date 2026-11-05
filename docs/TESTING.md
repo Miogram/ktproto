@@ -137,7 +137,9 @@ exits with status 1 if anything failed
   derivation vectors, `AuthKey` basics (its `toString` shows no key id)
 - `PasswordSrpTest`: 2fa srp against a sample computed with telethon 1.45.0 and checked with
   the server side of the protocol (`src/test/resources/srp-sample.txt`), pbkdf2 against the
-  jdk, rejection of a bad g, prime and `srp_B`
+  jdk, rejection of a bad g, prime and `srp_B`, the caller's password, salt and `x` intact after
+  a check; `newPassword` appends the 32 random bytes to `salt1` (another salt each call), its
+  verifier is the one of that salt, a bad g is refused
 - `RsaPemTest`: a pkcs#1 key parses, every truncation of it throws `IllegalArgumentException`
 - `RecentPrimesTest`: 1000 primes through the cache of checked dh primes leave the last 8, a prime used again outlives an older one
 

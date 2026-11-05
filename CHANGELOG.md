@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `PasswordSrp.newPassword(password, salt1, salt2, g, p, random)`: the `salt1` and verifier of a new 2fa password, `salt1` extended by 32 random bytes as https://core.telegram.org/api/srp#setting-a-new-2fa-password asks and p, g checked first (`SrpNewPassword`); `verifier`'s kdoc says its hash needs such a `salt1` (journal 0130)
 - `FakeTelegramServer.pushRaw(body, messageId, contentRelated)` sends serialized bytes as they are, with a chosen msg_id when given, for tests of messages a client must refuse
 - `FakeCall.messageId`: the msg_id of the request a fake rpc handler answers
 - an unknown constructor (a newer layer than the schema) in one element of a `Vector<Message>` or `Vector<Update>` no longer fails the whole result: `TlReader.readRecovering` searches the end of that element, checked by decoding the rest exactly to the end, and puts `TypeMessage.Undecodable` / `TypeUpdate.Undecodable` (bytes, unknown constructor, a message's `id` and `out`) in its place; rpc results in the session and `updates()` decode this way and log the skipped range and constructor; without a fitting end the result fails as before (ADR 0007, journal 0115). the generator takes `recoverableTypes` (`TlRecoverableDecoder`, `readVector(decoder, followedByVector)`)

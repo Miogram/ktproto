@@ -4,7 +4,9 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 
 class PasswordSrpTest {
     private val sample: Map<String, ByteArray> = javaClass.getResource("/srp-sample.txt")!!.readText().lines()
@@ -31,6 +33,20 @@ class PasswordSrpTest {
         assertContentEquals(sample.getValue("x"), x)
         assertContentEquals(sample.getValue("M1"), PasswordSrp.checkWithHash(x, salt1, salt2, 3, p, sample.getValue("srpB"), fixedRandom(sample.getValue("a"))).m1)
         assertContentEquals(sample.getValue("x"), x)
+    }
+
+    @Test
+    fun newPasswordExtendsSalt1By32RandomBytes() {
+        val extra = ByteArray(32) { (it + 200).toByte() }
+        val created = PasswordSrp.newPassword(password, salt1, salt2, 3, p, fixedRandom(extra))
+        assertEquals(salt1.size + 32, created.salt1.size)
+        assertContentEquals(salt1 + extra, created.salt1)
+        assertContentEquals(PasswordSrp.verifier(PasswordSrp.passwordHash(password, created.salt1, salt2), 3, p), created.verifier)
+        // the default random gives every new password its own salt
+        val first = PasswordSrp.newPassword(password, salt1, salt2, 3, p).salt1
+        val second = PasswordSrp.newPassword(password, salt1, salt2, 3, p).salt1
+        assertFalse(first.contentEquals(second))
+        assertFailsWith<SecurityCheckException> { PasswordSrp.newPassword(password, salt1, salt2, 2, p) }
     }
 
     @Test

@@ -9,6 +9,10 @@ import javax.crypto.spec.SecretKeySpec
 @InternalKtprotoApi
 public class SrpAnswer(public val a: ByteArray, public val m1: ByteArray)
 
+/** a new password's `salt1` (the server's plus 32 random bytes) and its verifier, for `new_algo` and `new_password_hash` */
+@InternalKtprotoApi
+public class SrpNewPassword(public val salt1: ByteArray, public val verifier: ByteArray)
+
 /**
  * 2fa password check with srp 6a, algorithm
  * `passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow`
@@ -19,6 +23,8 @@ public object PasswordSrp {
     private const val SIZE = 256
     private const val ITERATIONS = 100_000
     private const val MAX_TRIES = 16
+    // https://core.telegram.org/api/srp#setting-a-new-2fa-password: the client adds 32 random bytes to salt1
+    private const val SALT1_EXTRA = 32
     // shiftLeft, not BigInteger.TWO: android has TWO only from api 33
     private val GAP = BigInteger.ONE.shiftLeft(2048 - 64)
 
@@ -32,10 +38,34 @@ public object PasswordSrp {
         return x
     }
 
-    /** `v = g^x mod p`, 256 bytes: what the server stores, and `new_password_hash` when setting a password */
+    /**
+     * `v = g^x mod p`, 256 bytes: what the server stores, and `new_password_hash` when setting a password; the
+     * caller must extend the server's `salt1` by 32 random bytes before hashing, as [newPassword] does
+     */
     public fun verifier(passwordHash: ByteArray, g: Int, p: ByteArray): ByteArray {
         val prime = unsignedBigInteger(p)
         return BigInteger.valueOf(g.toLong()).modPow(unsignedBigInteger(passwordHash), prime).toFixedBytes(SIZE)
+    }
+
+    /**
+     * the `salt1` and verifier of a new password for the server's `new_algo`: `salt1` gets 32 random bytes
+     * appended, p and g are checked first ([SecurityCheckException] if unsafe)
+     * see https://core.telegram.org/api/srp#setting-a-new-2fa-password
+     */
+    public fun newPassword(
+        password: ByteArray,
+        salt1: ByteArray,
+        salt2: ByteArray,
+        g: Int,
+        p: ByteArray,
+        random: RandomSource = SecureRandomSource(),
+    ): SrpNewPassword {
+        DhChecks.checkDhParams(g, unsignedBigInteger(p))
+        val newSalt1 = salt1 + random.bytes(SALT1_EXTRA)
+        val x = passwordHash(password, newSalt1, salt2)
+        val v = verifier(x, g, p)
+        x.fill(0)
+        return SrpNewPassword(newSalt1, v)
     }
 
     /** `k = H(p | g)` */
