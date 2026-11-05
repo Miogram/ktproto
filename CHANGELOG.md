@@ -66,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - generated `toString` also hides `hint`, `email_unconfirmed_pattern`, `login_email_pattern`, `link`, `url`, `access_hash`, `ip` and `message` (the 2fa hint, invite links, addresses of other sessions, message texts), for logs with `logRequestBodies` on (journal 0120)
 - a bare `pong` or `future_salts` no longer completes whatever request its msg_id names: a pong only completes a ping, future salts only `get_future_salts` (and only then are they stored); one naming an api call used to return the wrong object to the caller, a `ClassCastException` at the call site (journal 0121)
 - the key exchange refuses a prime `pq` at once and gives pollard's rho at most 2^22 steps (`PqFactorization.MAX_STEPS`, telegram's `pq` needs about 2^16): a server-chosen prime kept a thread busy without any bound, the step timeout only covers waiting for the server (journal 0122)
+- `RsaPublicKey.fromPem` (the cdn keys of `help.getCdnConfig`) throws `IllegalArgumentException` for a pem cut anywhere instead of reading past its end into an `ArrayIndexOutOfBoundsException` (journal 0123)
 
 ## [0.2.0] - 2026-10-04
 

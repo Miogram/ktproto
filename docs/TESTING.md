@@ -138,6 +138,7 @@ exits with status 1 if anything failed
 - `PasswordSrpTest`: 2fa srp against a sample computed with telethon 1.45.0 and checked with
   the server side of the protocol (`src/test/resources/srp-sample.txt`), pbkdf2 against the
   jdk, rejection of a bad g, prime and `srp_B`
+- `RsaPemTest`: a pkcs#1 key parses, every truncation of it throws `IllegalArgumentException`
 
 ### ktproto-transport
 

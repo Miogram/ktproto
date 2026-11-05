@@ -23,7 +23,7 @@ public class RsaPublicKey(
     }
 
     public companion object {
-        /** parses a PKCS#1 `-----BEGIN RSA PUBLIC KEY-----` PEM block (DER `SEQUENCE { n, e }`) */
+        /** parses a PKCS#1 `-----BEGIN RSA PUBLIC KEY-----` PEM block (DER `SEQUENCE { n, e }`); a malformed or truncated one throws [IllegalArgumentException] */
         public fun fromPem(pem: String): RsaPublicKey {
             val base64 = pem.lineSequence()
                 .map { it.trim() }
@@ -46,15 +46,21 @@ private class DerReader(private val data: ByteArray) {
     fun read(expectedTag: Int): ByteArray {
         require(pos < data.size && (data[pos].toInt() and 0xFF) == expectedTag) { "unexpected DER tag" }
         pos++
-        var length = data[pos++].toInt() and 0xFF
+        var length = next()
         if (length and 0x80 != 0) {
             val count = length and 0x7F
             require(count in 1..3) { "unsupported DER length" }
             length = 0
-            repeat(count) { length = (length shl 8) or (data[pos++].toInt() and 0xFF) }
+            repeat(count) { length = (length shl 8) or next() }
         }
-        require(pos + length <= data.size) { "truncated DER" }
+        require(length <= data.size - pos) { "truncated DER" }
         return data.copyOfRange(pos, pos + length).also { pos += length }
+    }
+
+    // a length byte past the end of a truncated pem fails like any other malformed key
+    private fun next(): Int {
+        require(pos < data.size) { "truncated DER" }
+        return data[pos++].toInt() and 0xFF
     }
 }
 

@@ -328,7 +328,8 @@ done for every module before the first release
   can still use the key through the keystore. `setUnlockedDeviceRequired` is not set: it would
   stop background reconnects while the screen is locked
 - cdn downloads: a cdn dc is untrusted. its key must be one of `help.getCdnConfig` for that
-  dc (the main keys are not offered), it gets no authorization and its pushes are ignored.
+  dc (the main keys are not offered, a truncated pem fails as malformed, journal 0123),
+  it gets no authorization and its pushes are ignored.
   every decrypted byte is checked against a sha-256 hash from the master dc
   (`upload.fileCdnRedirect`, `upload.getCdnFileHashes`, `upload.reuploadCdnFile`) with
   `constantTimeEquals` before the part is emitted; bytes without a hash are refused. a part
