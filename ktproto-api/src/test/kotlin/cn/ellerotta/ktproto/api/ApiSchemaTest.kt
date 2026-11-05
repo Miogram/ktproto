@@ -124,7 +124,7 @@ class ApiSchemaTest {
     fun objectsAndToString() {
         assertIs<cn.ellerotta.ktproto.tl.TlFunction<NearestDc>>(GetNearestDc)
         assertEquals("GetNearestDc", GetNearestDc.toString())
-        assertEquals("InputPeerUser(userId=1, accessHash=2)", InputPeerUser(1, 2).toString())
+        assertEquals("InputPeerUser(userId=1, accessHash=<hidden>)", InputPeerUser(1, 2).toString())
         assertEquals(
             "DcOption(ipv6=false, mediaOnly=false, tcpoOnly=false, cdn=false, static=false, thisPortOnly=false, " +
                 "id=1, ipAddress=a, port=2, secret=<hidden>)",

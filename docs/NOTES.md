@@ -309,10 +309,13 @@ done for every module before the first release
   `toString` never prints a secret field: key material (nonces, dh values, salts, key and session
   ids of a binding, the encrypted binding), login codes and their hashes, the api hash, passwords
   and srp `A` / `M1`, every `*token`, `*tokens` and `*secret` field, file bytes and file
-  references read `<hidden>`; `phone` and `phone_number` keep their first digits and the last two
-  (`+7999 *** ** 67`). handshake and temporary key log lines name no key id, and
-  `AuthKey.toString` neither (journal 0116). msg ids, session ids and access hashes stay: they are
-  what a protocol log is read for and are useless without the key or the account
+  references read `<hidden>`, and since journal 0120 the 2fa `hint`, `email_unconfirmed_pattern`
+  and `login_email_pattern`, `link` (invite links are bearer secrets), `url`, `access_hash`, `ip`
+  (of other sessions) and `message` (texts) as well; `phone` and `phone_number` keep their first
+  digits and the last two (`+7999 *** ** 67`). handshake and temporary key log lines name no key
+  id, and `AuthKey.toString` neither (journal 0116). msg ids, session ids and peer ids stay: they
+  are what a protocol log is read for and are useless without the key or the account. Miogram's
+  `LogRedaction` hides the same field names in its own log lines
 - the session file lives in `noBackupFilesDir` and is written through a temp file, one write at
   a time (two concurrent saves used to share the temp file)
 - on android the session file is encrypted with aes-256-gcm under a non-exportable keystore key

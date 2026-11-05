@@ -6,10 +6,18 @@ import cn.ellerotta.ktproto.api.functions.auth.ImportBotAuthorization
 import cn.ellerotta.ktproto.api.functions.auth.ImportLoginToken
 import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
+import cn.ellerotta.ktproto.api.types.Authorization
+import cn.ellerotta.ktproto.api.types.ChatInviteExported
 import cn.ellerotta.ktproto.api.types.CodeSettings
 import cn.ellerotta.ktproto.api.types.InputCheckPasswordSRP
 import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
 import cn.ellerotta.ktproto.api.types.InputPhoneContact
+import cn.ellerotta.ktproto.api.types.Message
+import cn.ellerotta.ktproto.api.types.PasswordKdfAlgoUnknown
+import cn.ellerotta.ktproto.api.types.PeerUser
+import cn.ellerotta.ktproto.api.types.SecurePasswordKdfAlgoUnknown
+import cn.ellerotta.ktproto.api.types.WebPageEmpty
+import cn.ellerotta.ktproto.api.types.account.Password
 import cn.ellerotta.ktproto.api.types.auth.ExportedAuthorization
 import cn.ellerotta.ktproto.api.types.auth.LoginToken
 import cn.ellerotta.ktproto.api.types.auth.SentCode
@@ -17,9 +25,11 @@ import cn.ellerotta.ktproto.api.types.auth.SentCodeTypeSms
 import cn.ellerotta.ktproto.api.types.storage.FileJpeg
 import cn.ellerotta.ktproto.api.types.upload.File
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 
-/** secrets never reach `toString`, and so no log: codes and their hashes, the api hash, tokens, passwords, file contents; phones masked */
+/** secrets and private texts never reach `toString`, and so no log: codes, tokens, passwords, hints, links, ips, messages; phones masked */
 class HiddenFieldsTest {
     private val bytes = byteArrayOf(1, 2, 3, 4)
 
@@ -59,12 +69,34 @@ class HiddenFieldsTest {
     fun fileContentsAndReferencesAreHiddenPhonesMasked() {
         assertEquals("File(type=FileJpeg, mtime=1, bytes=<hidden>)", File(FileJpeg, 1, bytes).toString())
         assertEquals(
-            "InputDocumentFileLocation(id=1, accessHash=2, fileReference=<hidden>, thumbSize=)",
+            "InputDocumentFileLocation(id=1, accessHash=<hidden>, fileReference=<hidden>, thumbSize=)",
             InputDocumentFileLocation(1, 2, bytes, "").toString(),
         )
         assertEquals(
             "InputPhoneContact(clientId=1, phone=+7999 *** ** 67, firstName=a, lastName=b, note=null)",
             InputPhoneContact(1, "+7 999 123-45-67", "a", "b").toString(),
         )
+    }
+
+    @Test
+    fun hintsLinksAddressesAndTextsAreHidden() {
+        val password = Password(
+            hint = "my cat", emailUnconfirmedPattern = "a***@b.c", newAlgo = PasswordKdfAlgoUnknown,
+            newSecureAlgo = SecurePasswordKdfAlgoUnknown, secureRandom = bytes, loginEmailPattern = "x***@y.z",
+        ).toString()
+        for (field in listOf("hint", "emailUnconfirmedPattern", "loginEmailPattern")) assertContains(password, "$field=<hidden>")
+        val invite = ChatInviteExported(link = "https://t.me/+AbCdEf", adminId = 1, date = 2).toString()
+        assertContains(invite, "link=<hidden>")
+        val session = Authorization(
+            hash = 1, deviceModel = "d", platform = "p", systemVersion = "s", apiId = 1, appName = "a", appVersion = "1",
+            dateCreated = 1, dateActive = 2, ip = "203.0.113.7", country = "NL", region = "x",
+        ).toString()
+        assertContains(session, "ip=<hidden>")
+        assertEquals("WebPageEmpty(id=1, url=<hidden>)", WebPageEmpty(1, "https://example.com/private").toString())
+        val message = Message(id = 1, peerId = PeerUser(1), date = 2, message = "private words").toString()
+        assertContains(message, "message=<hidden>")
+        for (text in listOf(password, invite, session, message)) {
+            for (secret in listOf("my cat", "@b.c", "@y.z", "AbCdEf", "203.0.113.7", "private words")) assertFalse(secret in text, text)
+        }
     }
 }

@@ -62,6 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - a server message nesting `msg_container` in `msg_container` (or `gzip_packed` in `gzip_packed`) is discarded instead of unpacked recursively: a few hundred kb of nested containers overflowed the session actor's stack and ended the session with every pending call; any other error a message makes the decoders throw now discards it and reconnects instead of ending the actor (journal 0117)
 - the decoders of recursive tl types (17 in layer 229: `RichText`, `PageBlock`, `JSONValue`, `InputPeer`, `MessageMedia`, `WebPage` and the ones they reach) count their nesting through `TlReader.nested`; more than `MAX_TL_NESTING` (128) levels fail with `TlDecodeException` instead of overflowing the stack of whoever decodes the result (journal 0118)
 - the protocol log shows rpc results by their constructor only (`<- result ChatInviteExported`, `<- result vector of 20`, a bool as itself) unless `SessionConfig.logRequestBodies` is on; the first 300 characters of every result reached any logger, with invite links, ips of other sessions, the 2fa hint and message texts (journal 0119)
+- generated `toString` also hides `hint`, `email_unconfirmed_pattern`, `login_email_pattern`, `link`, `url`, `access_hash`, `ip` and `message` (the 2fa hint, invite links, addresses of other sessions, message texts), for logs with `logRequestBodies` on (journal 0120)
 
 ## [0.2.0] - 2026-10-04
 
