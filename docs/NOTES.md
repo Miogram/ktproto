@@ -280,7 +280,9 @@ done for every module before the first release
 
 - key exchange: nonce, server_nonce and new_nonce hashes compared in constant time, answer
   hash and padding of `encrypted_answer` checked, dh_prime, g, g_a and g_b checked as in the
-  security guidelines
+  security guidelines. a prime `pq` is refused before rho runs, and rho stops after 2^22 steps
+  (telegram's `pq` needs about 2^16): the factorization runs on a thread no timeout covers
+  (journal 0122)
 - encrypted messages: auth_key_id, msg_key (constant time), length and 12 to 1024 bytes of
   padding, msg_id parity, session_id, replays dropped by a window of recent msg_ids. a failed
   check discards the message and reconnects

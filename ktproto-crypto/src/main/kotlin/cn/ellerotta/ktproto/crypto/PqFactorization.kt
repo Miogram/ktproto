@@ -1,6 +1,7 @@
 package cn.ellerotta.ktproto.crypto
 
 import cn.ellerotta.ktproto.InternalKtprotoApi
+import java.math.BigInteger
 
 /**
  * factorizes the proof-of-work number `pq` from `resPQ` into `p < q`
@@ -20,10 +21,17 @@ public object PqFactorization {
         return factorize(pq)
     }
 
-    /** factorizes a positive [pq] into two factors `p < q` */
-    public fun factorize(pq: Long): Factors {
+    /**
+     * factorizes a positive [pq] into two factors `p < q`; a prime, or a number that takes more than
+     * [MAX_STEPS] steps of pollard's rho, fails with [SecurityCheckException]
+     */
+    public fun factorize(pq: Long): Factors = factorize(pq, MAX_STEPS)
+
+    internal fun factorize(pq: Long, maxSteps: Long): Factors {
         if (pq <= 3) throw SecurityCheckException("pq out of range")
-        val divisor = if (pq % 2 == 0L) 2L else rho(pq)
+        // rho would walk the whole cycle of a prime for every seed
+        if (BigInteger.valueOf(pq).isProbablePrime(64)) throw SecurityCheckException("pq is prime")
+        val divisor = if (pq % 2 == 0L) 2L else rho(pq, Budget(maxSteps))
         val other = pq / divisor
         val p = minOf(divisor, other)
         val q = maxOf(divisor, other)
@@ -31,17 +39,24 @@ public object PqFactorization {
         return Factors(p, q)
     }
 
-    private fun rho(n: Long): Long {
+    /** steps of pollard's rho for one `pq`: telegram's, two primes below 2^32, take about 2^16 */
+    public const val MAX_STEPS: Long = 1L shl 22
+
+    private class Budget(val max: Long) {
+        var used = 0L
+    }
+
+    private fun rho(n: Long, budget: Budget): Long {
         var seed = 1L
         while (seed < 64) {
-            val d = brent(n, seed, c = seed * 2 + 1)
+            val d = brent(n, seed, c = seed * 2 + 1, budget)
             if (d != n && d > 1) return d
             seed++
         }
         throw SecurityCheckException("pq could not be factorized")
     }
 
-    private fun brent(n: Long, seed: Long, c: Long): Long {
+    private fun brent(n: Long, seed: Long, c: Long, budget: Budget): Long {
         var y = seed % n
         var r = 1L
         var q = 1L
@@ -51,12 +66,12 @@ public object PqFactorization {
         val m = 128L
         do {
             x = y
-            for (i in 0 until r) y = f(y, c, n)
+            for (i in 0 until r) y = step(y, c, n, budget)
             var k = 0L
             do {
                 ys = y
                 for (i in 0 until minOf(m, r - k)) {
-                    y = f(y, c, n)
+                    y = step(y, c, n, budget)
                     q = mulMod(q, if (x > y) x - y else y - x, n)
                 }
                 g = gcd(q, n)
@@ -66,11 +81,17 @@ public object PqFactorization {
         } while (g == 1L)
         if (g == n) {
             do {
-                ys = f(ys, c, n)
+                ys = step(ys, c, n, budget)
                 g = gcd(if (x > ys) x - ys else ys - x, n)
             } while (g == 1L)
         }
         return g
+    }
+
+    // a server-chosen pq must not hold a thread for long: the handshake fails instead
+    private fun step(x: Long, c: Long, n: Long, budget: Budget): Long {
+        if (++budget.used > budget.max) throw SecurityCheckException("pq not factorized within ${budget.max} steps")
+        return f(x, c, n)
     }
 
     private fun f(x: Long, c: Long, n: Long): Long = addMod(mulMod(x, x, n), c % n, n)

@@ -105,7 +105,7 @@ source: https://core.telegram.org/mtproto/auth_key. implementation: `AuthKeyExch
 | Step | Message | Checks |
 |------|---------|--------|
 | 1-2 | `req_pq_multi` -> `resPQ` | nonce equal, a known fingerprint offered |
-| 3 | factorize `pq` | `p < q`, `p * q == pq` |
+| 3 | factorize `pq` | not prime, `p < q`, `p * q == pq`, found within 2^22 steps of rho |
 | 4-5 | `req_DH_params` with `RSA_PAD(p_q_inner_data_dc)` | data <= 144 bytes |
 | 6 | `server_DH_params_ok` | nonces, SHA-1 of the answer, padding < 16, safe prime, generator, `g_a` range |
 | 7 | `set_client_DH_params` | `g_b` range, `retry_id` = previous aux hash on retry |

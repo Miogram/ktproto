@@ -97,6 +97,18 @@ class PrimitivesTest {
     }
 
     @Test
+    fun aPqThatRhoCannotSplitFailsFast() {
+        // the largest prime below 2^63: rho used to walk its whole cycle for each of 63 seeds
+        val start = System.nanoTime()
+        assertFailsWith<SecurityCheckException> { PqFactorization.factorize(Long.MAX_VALUE - 24) }
+        assertFailsWith<SecurityCheckException> { PqFactorization.factorize(hex("7FFFFFFFFFFFFFE7")) }
+        assertTrue(System.nanoTime() - start < 1_000_000_000L, "a prime is refused at once")
+        // a product of two 32 bit primes, telegram's kind, with too few steps allowed
+        assertFailsWith<SecurityCheckException> { PqFactorization.factorize(1786331737L * 3037000493L, maxSteps = 1_000) }
+        assertEquals(PqFactorization.Factors(1786331737L, 3037000493L), PqFactorization.factorize(1786331737L * 3037000493L, PqFactorization.MAX_STEPS))
+    }
+
+    @Test
     fun mulModDoesNotOverflow() {
         val n = Long.MAX_VALUE - 24
         val a = n - 1

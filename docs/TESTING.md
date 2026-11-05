@@ -131,7 +131,8 @@ exits with status 1 if anything failed
 - `AuthKeySampleCryptoTest`: replays every crypto step of the official auth key sample
   (tmp key/iv, answer decryption, client data encryption, g_b, auth_key, new_nonce_hash1, pq)
 - `PrimitivesTest`: AES-IGE OpenSSL vectors, AES-CTR NIST vector and streaming, SHA vectors,
-  pq factorization, overflow-safe mulmod, DH parameter and range checks, production key
+  pq factorization (a prime and a number rho cannot split within its step limit refused at once),
+  overflow-safe mulmod, DH parameter and range checks, production key
   fingerprint, RSA_PAD round trip with a generated key and tamper detection, MTProto 2.0 key
   derivation vectors, `AuthKey` basics (its `toString` shows no key id)
 - `PasswordSrpTest`: 2fa srp against a sample computed with telethon 1.45.0 and checked with
@@ -154,8 +155,8 @@ exits with status 1 if anything failed
 `./gradlew :ktproto-session:test`
 
 - `AuthKeyExchangeGoldenTest`: the client against the server messages of the official sample
-  (exact `set_client_DH_params` bytes, auth key and salt); unknown key, wrong nonce and transport
-  error cases
+  (exact `set_client_DH_params` bytes, auth key and salt); unknown key, wrong nonce, a prime `pq`
+  and transport error cases
 - `EncryptedMessagesTest`: both directions, padding limits, transport padding, tampering,
   wrong direction, wrong key, msg_id parity
 - `FakeServerSessionTest`: the session against the fake server over tcp: every transport,

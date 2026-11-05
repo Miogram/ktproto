@@ -1,8 +1,11 @@
 package cn.ellerotta.ktproto.session
 
+import cn.ellerotta.ktproto.mtproto.types.ResPQ
 import cn.ellerotta.ktproto.testing.AuthKeySample
 import cn.ellerotta.ktproto.testing.PipeConnection
 import cn.ellerotta.ktproto.testing.ScriptedRandom
+import cn.ellerotta.ktproto.tl.TlReader
+import cn.ellerotta.ktproto.tl.toByteArray
 import cn.ellerotta.ktproto.transport.MtProtoTransport
 import cn.ellerotta.ktproto.transport.TransportCodec
 import cn.ellerotta.ktproto.transport.TransportPacket
@@ -115,6 +118,34 @@ class AuthKeyExchangeGoldenTest {
             server.await()
             assertIs<AuthKeyExchangeException>(error)
             assertEquals("security check failed: nonce mismatch", error.message)
+        }
+    }
+
+    @Test
+    fun aPrimePqFailsTheHandshake() = runBlocking {
+        val (clientEnd, serverEnd) = PipeConnection.pair()
+        val serverTransport = MtProtoTransport.wrap(serverEnd, TransportCodec.Intermediate())
+        val sample = PlainMessage.decode(AuthKeySample.resPqPayload)
+        val resPq = ResPQ.decode(TlReader(sample.body))
+        // the largest prime below 2^63 has no factors for the proof of work
+        val prime = ResPQ(resPq.nonce, resPq.serverNonce, "7FFFFFFFFFFFFFE7".hexToByteArray(), resPq.serverPublicKeyFingerprints)
+        coroutineScope {
+            val server = async {
+                serverTransport.receive()
+                serverTransport.send(PlainMessage(sample.messageId, prime.toByteArray()).encode())
+            }
+            val error = runCatching {
+                AuthKeyExchange(
+                    transport = MtProtoTransport.wrap(clientEnd, TransportCodec.Intermediate()),
+                    serverKeys = TelegramServers.productionKeys(),
+                    handshakeDcId = 2,
+                    random = ScriptedRandom(listOf(AuthKeySample.nonce)),
+                    messageIds = MessageIdGenerator(),
+                ).run()
+            }.exceptionOrNull()
+            server.await()
+            assertIs<AuthKeyExchangeException>(error)
+            assertEquals("security check failed: pq is prime", error.message)
         }
     }
 

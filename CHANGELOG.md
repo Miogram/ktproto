@@ -65,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the protocol log shows rpc results by their constructor only (`<- result ChatInviteExported`, `<- result vector of 20`, a bool as itself) unless `SessionConfig.logRequestBodies` is on; the first 300 characters of every result reached any logger, with invite links, ips of other sessions, the 2fa hint and message texts (journal 0119)
 - generated `toString` also hides `hint`, `email_unconfirmed_pattern`, `login_email_pattern`, `link`, `url`, `access_hash`, `ip` and `message` (the 2fa hint, invite links, addresses of other sessions, message texts), for logs with `logRequestBodies` on (journal 0120)
 - a bare `pong` or `future_salts` no longer completes whatever request its msg_id names: a pong only completes a ping, future salts only `get_future_salts` (and only then are they stored); one naming an api call used to return the wrong object to the caller, a `ClassCastException` at the call site (journal 0121)
+- the key exchange refuses a prime `pq` at once and gives pollard's rho at most 2^22 steps (`PqFactorization.MAX_STEPS`, telegram's `pq` needs about 2^16): a server-chosen prime kept a thread busy without any bound, the step timeout only covers waiting for the server (journal 0122)
 
 ## [0.2.0] - 2026-10-04
 
