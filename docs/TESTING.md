@@ -82,7 +82,8 @@ runs the JUnit Platform tests of every module. results are written to
 - `KotlinGeneratorTest`: generated layout, namespaces, generic functions, transitive skipping of
   `Object`, keyword escaping, clash detection, sample coverage, the `Undecodable` stand-in of a
   recoverable type (fixed offsets of `id` and `out`) and `followedByVector` of its vector fields,
-  secret fields printed through `tlHidden` and phones through `tlMaskPhone` in `toString`
+  secret fields printed through `tlHidden` and phones through `tlMaskPhone` in `toString`, file
+  keys and ivs of secret media hidden while `key:string` stays visible
 - `VersionSourceTest`: names with and without a commit and the dirty mark, the generated
   `KtprotoVersion` source with and without git
 
@@ -124,6 +125,15 @@ exits with status 1 if anything failed
   million levels (4 mb) fail with `TlDecodeException` instead of a `StackOverflowError`, two
   values near the limit side by side both decode, a nested `jsonArray` and a `pageBlockParagraph`
   around deep text fail the same way
+
+### ktproto-secret
+
+`./gradlew :ktproto-secret:test`
+
+- `GeneratedRoundTripTest`: a minimal and a full sample of every end-to-end constructor
+- `SecretSchemaTest`: layer 144, the bytes of `decryptedMessageActionNotifyLayer` and of the head of
+  a `decryptedMessageLayer`, old service constructors still decode, file keys and ivs hidden in
+  `toString`
 
 ### ktproto-crypto
 

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ktproto-secret`: the end-to-end schema of secret chats (`schema/secret.tl`, layer 144, from https://core.telegram.org/schema/end-to-end) generated into `cn.ellerotta.ktproto.secret`, older layers' constructors kept with their layer appended (`decryptedMessage45`); `scripts/update-schema.py` downloads and flattens it; `toString` hides the `key`, `iv` and `random_bytes` bytes of secret media (journal 0134)
 - `PasswordSrp.newPassword(password, salt1, salt2, g, p, random)`: the `salt1` and verifier of a new 2fa password, `salt1` extended by 32 random bytes as https://core.telegram.org/api/srp#setting-a-new-2fa-password asks and p, g checked first (`SrpNewPassword`); `verifier`'s kdoc says its hash needs such a `salt1` (journal 0130)
 - `FakeTelegramServer.pushRaw(body, messageId, contentRelated)` sends serialized bytes as they are, with a chosen msg_id when given, for tests of messages a client must refuse
 - `FakeCall.messageId`: the msg_id of the request a fake rpc handler answers

@@ -2,8 +2,8 @@
 """downloads the tl schemas into schema/
 
 the api schema comes from core.telegram.org unless a pinned url is given, for a layer telegram
-has not published there yet. the mtproto schema always comes from core.telegram.org. the first
-lines of api.tl record the source url and the layer
+has not published there yet. the mtproto and end-to-end schemas always come from
+core.telegram.org. the first lines of api.tl and secret.tl record the source url and the layer
 
 usage:
   scripts/update-schema.py [output-dir]                       # core.telegram.org
@@ -19,6 +19,8 @@ import urllib.request
 
 OFFICIAL_API = "https://core.telegram.org/schema"
 OFFICIAL_MTPROTO = "https://core.telegram.org/schema/mtproto"
+OFFICIAL_SECRET = "https://core.telegram.org/schema/end-to-end"
+SECRET_ROOT = "DecryptedMessageLayer"
 
 
 def fetch(url: str) -> str:
@@ -76,6 +78,47 @@ def pinned_url(path: pathlib.Path):
     return None
 
 
+def secret_schema(text: str):
+    """the end-to-end page lists constructors under the layer that added or changed them (`===N===`).
+
+    one flat file comes out: the newest form of a constructor keeps its name, older forms get the
+    layer they come from appended (`decryptedMessage8`, as tdlib names them), and only constructors
+    reachable from decryptedMessageLayer stay (the page also carries group call types). the layer is
+    the newest one that changed a kept constructor
+    """
+    entries = []
+    layer = 0
+    for line in text.splitlines():
+        line = line.strip()
+        section = re.fullmatch(r"===(\d+)===", line)
+        if section:
+            layer = int(section.group(1))
+            continue
+        if not line or line.startswith("//"):
+            continue
+        match = re.fullmatch(r"([A-Za-z_][\w.]*)#([0-9a-f]+)((?:\s+[^=]+?)?)\s*=\s*([\w.]+)\s*;", line)
+        if not match:
+            raise SystemExit(f"unexpected line in the end-to-end schema: {line}")
+        name, ident, params, result = match.groups()
+        entries.append((layer, name, ident, params.strip(), result))
+    newest = {name: index for index, (_, name, _, _, _) in enumerate(entries)}
+    reachable = {SECRET_ROOT}
+    while True:
+        found = set(reachable)
+        for _, _, _, params, result in entries:
+            if result in reachable:
+                found.update(re.findall(r"\b([A-Z]\w*)", params))
+        if found == reachable:
+            break
+        reachable = found
+    kept = [(index, entry) for index, entry in enumerate(entries) if entry[4] in reachable]
+    lines = ["---types---", "", "true#3fedd339 = True;", ""]
+    for index, (layer, name, ident, params, result) in kept:
+        renamed = name if newest[name] == index else f"{name}{layer}"
+        lines.append(" ".join(part for part in (f"{renamed}#{ident}", params, f"= {result};") if part))
+    return "\n".join(lines) + "\n", max(entry[0] for _, entry in kept)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="download the tl schemas")
     parser.add_argument("out_dir", nargs="?", default="schema")
@@ -105,6 +148,10 @@ def main() -> None:
     mtproto = extract_tl(fetch(OFFICIAL_MTPROTO))
     (out_dir / "mtproto.tl").write_text(f"// Source: {OFFICIAL_MTPROTO}\n" + mtproto, encoding="utf-8")
     print(f"mtproto.tl: {len(mtproto.splitlines())} lines from {OFFICIAL_MTPROTO}")
+
+    secret, secret_layer = secret_schema(extract_tl(fetch(OFFICIAL_SECRET)))
+    (out_dir / "secret.tl").write_text(f"// Source: {OFFICIAL_SECRET}\n// LAYER {secret_layer}\n" + secret, encoding="utf-8")
+    print(f"secret.tl: layer {secret_layer}, {len(secret.splitlines())} lines from {OFFICIAL_SECRET}")
 
 
 if __name__ == "__main__":

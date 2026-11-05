@@ -7,6 +7,7 @@ script to update them
 |------|--------|-------|
 | `api.tl` | https://core.telegram.org/schema, or the url in `source.txt` | Telegram API, first lines record the source and `// LAYER N` |
 | `mtproto.tl` | https://core.telegram.org/schema/mtproto | MTProto service schema |
+| `secret.tl` | https://core.telegram.org/schema/end-to-end | end-to-end schema of secret chats, flattened: older forms of a constructor carry their layer (`decryptedMessage45`), group call types left out, `// LAYER N` the newest secret chat layer |
 | `source.txt` | | pinned url of `api.tl` while its layer is not on core.telegram.org; delete it once it is |
 
 ```

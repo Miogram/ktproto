@@ -48,6 +48,7 @@ for android (minSdk 31), built to be tree-shakeable
 | `ktproto-transport` | transports, tcp, obfuscation |
 | `ktproto-mtproto` | generated mtproto service schema |
 | `ktproto-api` | generated telegram api schema |
+| `ktproto-secret` | generated end-to-end schema of secret chat contents |
 | `ktproto-session` | auth key exchange, encrypted session |
 | `ktproto-client` | `TelegramClient`, storage, updates, peer cache, downloads |
 | `ktproto-android` | android library with device config, session and peer storage and a network watcher |

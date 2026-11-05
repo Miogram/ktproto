@@ -69,6 +69,11 @@ sources: https://core.telegram.org/mtproto/TL, https://core.telegram.org/mtproto
 | element of `Vector<Message>` / `Vector<Update>` with an unknown constructor | `TypeMessage.Undecodable` / `TypeUpdate.Undecodable` inside `readRecovering` |
 | `{X:Type} query:!X = X` | `class F<X>(query: TlFunction<X>) : TlFunction<X>` |
 
+three schemas are generated: `schema/mtproto.tl` (`cn.ellerotta.ktproto.mtproto`), `schema/api.tl`
+(`cn.ellerotta.ktproto.api`) and `schema/secret.tl` (`cn.ellerotta.ktproto.secret`), the contents
+of secret chat messages, https://core.telegram.org/schema/end-to-end flattened to layer 144 with
+older forms of a constructor named after their layer (`decryptedMessage45`)
+
 ## cryptography
 
 | Piece | Implementation | Source |

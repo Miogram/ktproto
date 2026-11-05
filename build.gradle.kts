@@ -8,6 +8,7 @@ dependencies {
     kover(project(":ktproto-transport"))
     kover(project(":ktproto-mtproto"))
     kover(project(":ktproto-api"))
+    kover(project(":ktproto-secret"))
     kover(project(":ktproto-session"))
     kover(project(":ktproto-client"))
 }

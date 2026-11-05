@@ -115,4 +115,13 @@ class KotlinGeneratorTest {
         assertTrue("sb.append(\", fileReference=\").append(cn.ellerotta.ktproto.tl.tlHidden(this.fileReference))" in code)
         assertTrue("sb.append(\", id=\").append(this.id)" in code)
     }
+
+    @Test
+    fun fileKeysOfSecretMediaAreHiddenButNamedKeysAreNot() {
+        val code = generate("media#1 key:bytes iv:bytes size:int = Media;\nentry#2 key:string = Entry;").generate()
+        val media = code.getValue("p/types/Media.kt")
+        assertTrue("sb.append(\"key=\").append(cn.ellerotta.ktproto.tl.tlHidden(this.key))" in media)
+        assertTrue("sb.append(\", iv=\").append(cn.ellerotta.ktproto.tl.tlHidden(this.iv))" in media)
+        assertTrue("sb.append(\"key=\").append(this.key)" in code.getValue("p/types/Entry.kt"))
+    }
 }

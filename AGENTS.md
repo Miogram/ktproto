@@ -90,6 +90,7 @@ cd ../ktproto-poc && ./gradlew :app:testSandboxDebugUnitTest :app:assembleSandbo
 | `ktproto-transport` | abridged, intermediate, padded intermediate, tcp, obfuscation |
 | `ktproto-mtproto` | generated service schema (`schema/mtproto.tl`) |
 | `ktproto-api` | generated api schema (`schema/api.tl`, layer constant `LAYER`) |
+| `ktproto-secret` | generated end-to-end schema of secret chats (`schema/secret.tl`, layer 144, package `cn.ellerotta.ktproto.secret`) |
 | `ktproto-session` | auth key exchange, the encrypted session actor (msg_id, seq_no, salts, acks, resends) |
 | `ktproto-client` | `TelegramClient`, `ClientConfig`, session storage (plain and encrypted), `updates()`, `UpdatesManager`, `PeerCache`, downloads, `checkPassword`, push (`registerPushDevice`, `PushNotification`), deep links (`parseTelegramLink`, `TelegramLink`) |
 | `ktproto-android` | android library: `androidClientConfig`, keystore key, encrypted `androidSessionStorage` and `androidPeerStorage`, `watchNetwork` |

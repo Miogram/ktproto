@@ -28,6 +28,11 @@ kept = sorted(
     for m in re.finditer(r"^(\S+) -> \S+:$", mapping.read_text(), re.M)
     if m.group(1).startswith("cn.ellerotta.ktproto.api.")
 )
+kept_secret = sorted(
+    m.group(1)
+    for m in re.finditer(r"^(\S+) -> \S+:$", mapping.read_text(), re.M)
+    if m.group(1).startswith("cn.ellerotta.ktproto.secret.")
+)
 top_level = lambda names: sorted({n.split("$")[0] for n in names})
 
 lines = [
@@ -36,6 +41,7 @@ lines = [
     f"- generated api classes (incl. companions): {len(api_classes)}",
     f"- api classes kept by r8: {len(kept)}",
     f"- top-level api classes: {len(top_level(api_classes))} generated, {len(top_level(kept))} kept",
+    f"- secret chat schema classes kept by r8: {len(kept_secret)}",
     f"- dex size: release {dex_size(release_apk):,} bytes, debug (no r8) {dex_size(debug_apk):,} bytes",
     f"- apk size: release {release_apk.stat().st_size:,} bytes, debug {debug_apk.stat().st_size:,} bytes",
     "",
@@ -54,6 +60,9 @@ checks = {
 }
 lines += ["", "checks:", ""]
 ok = True
+if kept_secret:
+    ok = False
+    lines.append(f"- secret chat schema classes kept without secret chats in use: {len(kept_secret)} (UNEXPECTED)")
 kept_set = set(top_level(kept))
 for name, expected in checks.items():
     present = name in kept_set

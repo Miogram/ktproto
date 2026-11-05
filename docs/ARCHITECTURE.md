@@ -13,6 +13,7 @@ ktproto-crypto      AES-IGE, AES-CTR, SHA, RSA_PAD, pq factorisation, DH checks,
 ktproto-transport   abridged / intermediate / padded intermediate framing, TCP  [done]
 ktproto-mtproto     generated MTProto service schema (handshake + service messages)  [done]
 ktproto-api         generated Telegram API schema  [done]
+ktproto-secret      generated end-to-end schema of secret chat contents  [done]
 ktproto-session     auth key exchange and the encrypted MTProto session  [done]
 ktproto-client      TelegramClient: RPC, errors, migration, updates  [done]
 ktproto-android     Android library (minSdk 31) bundling the above  [done]
@@ -51,6 +52,11 @@ TL classes are generated at build time from `schema/*.tl` by the `ktproto.tl-sch
   constructors"); the dispatch stays inside the type
 
 calling one method therefore keeps only that method class and the closure of its result type
+
+the end-to-end schema of secret chats (`schema/secret.tl`) is generated the same way into its own
+module, `ktproto-secret` (`cn.ellerotta.ktproto.secret`): its constructors are tl objects inside
+encrypted messages, never rpc results, and several share their names with api constructors
+(`messageEntityBold`, `sendMessageTypingAction`), so they need their own package
 
 ## public API boundary
 

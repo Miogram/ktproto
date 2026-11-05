@@ -431,7 +431,7 @@ class KotlinGenerator(
             val t = propertyType(f, owner)
             val tlName = f.param.name
             val value = when {
-                hidden(tlName) -> "$runtimePackage.tlHidden(this.${f.name})"
+                hidden(tlName) || (tlName in hiddenBytesFields && t.startsWith("kotlin.ByteArray")) -> "$runtimePackage.tlHidden(this.${f.name})"
                 tlName in maskedPhones && t.startsWith("kotlin.String") -> "$runtimePackage.tlMaskPhone(this.${f.name})"
                 t.startsWith("kotlin.ByteArray") -> "$runtimePackage.tlBytesToString(this.${f.name})"
                 t.startsWith("kotlin.collections.List<kotlin.ByteArray>") -> "$runtimePackage.tlBytesListToString(this.${f.name})"
@@ -452,6 +452,9 @@ class KotlinGenerator(
         "auth_key_id", "perm_auth_key_id", "temp_auth_key_id", "temp_session_id", "bytes", "file_reference",
         "hint", "email_unconfirmed_pattern", "login_email_pattern", "link", "url", "access_hash", "ip", "message",
     )
+
+    // file keys and ivs of secret chat media, hidden only as bytes: the api's `key:string` fields are names
+    private val hiddenBytesFields = setOf("key", "iv", "random_bytes")
 
     private fun hidden(name: String) =
         name in hiddenFields || name.endsWith("token") || name.endsWith("tokens") || name.endsWith("secret")

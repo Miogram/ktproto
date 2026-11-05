@@ -40,6 +40,16 @@ generator (0 skipped) and cost nothing in apps thanks to tree shaking, so the fi
 published. `updateBotStarsSubscription` and `updateBotSubscriptionExpire` carry a `qts`, so
 `UpdatesManager` sequences them like the other qts updates
 
+### the end-to-end schema page
+
+https://core.telegram.org/schema/end-to-end says "layer 225" in its header (the api layer of the
+site) and lists constructors under the layer that changed them, the last secret chat one being 144
+(spoiler and custom emoji entities); its section 216 adds json and group call message types that
+no secret chat message contains. `schema/secret.tl` keeps what `decryptedMessageLayer` can reach and
+records layer 144, the layer tdlib speaks as well. older forms of a constructor stay under their
+layer's name, so a client of layer 46 to 142 still sends `decryptedMessageMediaDocument45` with a
+32-bit size and it decodes
+
 ### test DC addresses
 
 the docs say the test DC addresses are shown in the API development tools panel on

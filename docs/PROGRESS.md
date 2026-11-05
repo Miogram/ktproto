@@ -302,3 +302,14 @@ app tests 9 failed 0 (PushFlowTest, LoginFlowTest with the library row), core ui
 ```
 
 not checked: a real fcm push (no device, no firebase project here)
+
+## M18. secret chats
+
+schema (journal 0134):
+
+```
+./gradlew :build-logic:test :ktproto-secret:test :ktproto-api:test --tests '*HiddenFieldsTest*'
+BUILD SUCCESSFUL in 1m 29s
+build-logic tests 21 failed 0, ktproto-secret 6/0, ktproto-api (HiddenFieldsTest) 4/0
+tl-generation (secret.tl, layer 144): constructors generated: 81 of 82, skipped: none
+```

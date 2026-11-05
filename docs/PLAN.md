@@ -145,6 +145,16 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 - [x] `qrLogin` flow: export, renew, `updateLoginToken`, migrate and import, success recorded like `auth.signIn`
 - [x] login tokens and a scanning phone in `FakeCluster`, with 2fa after the scan
 
+## M18. secret chats
+
+- [x] end-to-end schema generated into `ktproto-secret` (layer 144)
+- [ ] mtproto 2.0 end-to-end encryption, key fingerprint and visualization, dh, file keys, with tests
+- [ ] `SecretChats`: request, accept, discard, sending and receiving in sequence order, gaps and
+      resends, ttl, read, typing, storage (memory, file, encrypted, android), updates wiring
+- [ ] encrypted files: upload and download with their own keys
+- [ ] re-keying after 100 messages or a week, concurrent requests
+- [ ] fake server support with a simulated peer (`FakeSecretPeer`), two-client tests
+
 ## M17. publishing
 
 - [x] `maven-publish` in the convention plugins, sources jars, the release aar
