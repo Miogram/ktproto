@@ -31,7 +31,7 @@ public sealed interface TransportPacket {
     public data class Error(val code: Int) : TransportPacket
 }
 
-/** maximum accepted frame size; larger frames are treated as a protocol violation */
+/** maximum accepted frame size; larger frames are treated as a protocol violation, smaller ones are read into a buffer that grows as the bytes arrive */
 internal const val MAX_PACKET_SIZE: Int = 16 * 1024 * 1024
 
 /** framing of one transport protocol */

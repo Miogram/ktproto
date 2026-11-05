@@ -297,6 +297,11 @@ done for every module before the first release
   each level of nested gzip cost an inflate of up to 32 mib. any other error a message makes the
   decoders throw discards the message and reconnects like a failed check, it never ends the actor
   (journal 0117)
+- a frame's buffer grows as its bytes arrive (64 kib, doubling, journal 0131): `TcpConnection`
+  allocated the announced length, up to `MAX_PACKET_SIZE` (16 mib), before the first byte, so a
+  peer could cost 16 mib per frame header. the 16 mib limit stays (an rpc result may be large:
+  `upload.getFile` parts of 1 mib, long vectors); `gunzip` presizes four times the input but at
+  most 1 mib instead of up to 64 mib
 - generated decoders of types that can hold themselves (found by the generator from the field
   graph: `RichText`, `PageBlock`, `JSONValue` and 14 more in layer 229) run their `decodeBare`
   inside `TlReader.nested`, which fails past 128 levels (`MAX_TL_NESTING`); telegram's formatted

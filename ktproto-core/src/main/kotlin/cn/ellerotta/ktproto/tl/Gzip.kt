@@ -8,11 +8,14 @@ import java.util.zip.GZIPOutputStream
 /** default upper bound for unpacked `gzip_packed` data, to defend against decompression bombs */
 public const val DEFAULT_MAX_GUNZIP_SIZE: Int = 32 * 1024 * 1024
 
+// the output starts at four times the input, at most 1 mib, and grows from there: a large frame of garbage costs no 64 mib at once
+private const val GUNZIP_PRESIZE = 1024 * 1024
+
 /** decompresses gzip [data] */
 public fun gunzip(data: ByteArray, maxSize: Int = DEFAULT_MAX_GUNZIP_SIZE): ByteArray {
     try {
         GZIPInputStream(ByteArrayInputStream(data)).use { input ->
-            val out = ByteArrayOutputStream(data.size * 4)
+            val out = ByteArrayOutputStream(minOf(data.size.toLong() * 4, GUNZIP_PRESIZE.toLong(), maxSize.toLong()).toInt())
             val chunk = ByteArray(8192)
             while (true) {
                 val n = input.read(chunk)

@@ -3,9 +3,9 @@ package cn.ellerotta.ktproto.transport
 import cn.ellerotta.ktproto.InternalKtprotoApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.DataInputStream
 import java.io.EOFException
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -39,7 +39,7 @@ public class TransportClosedException(message: String, cause: Throwable? = null)
  */
 @InternalKtprotoApi
 public class TcpConnection private constructor(private val socket: Socket) : Connection {
-    private val input = DataInputStream(socket.getInputStream().buffered(64 * 1024))
+    private val input: InputStream = socket.getInputStream().buffered(READ_CHUNK)
     private val output: OutputStream = socket.getOutputStream()
 
     override suspend fun write(bytes: ByteArray) {
@@ -54,15 +54,13 @@ public class TcpConnection private constructor(private val socket: Socket) : Con
     }
 
     override suspend fun readExactly(count: Int): ByteArray = withContext(Dispatchers.IO) {
-        val buffer = ByteArray(count)
         try {
-            input.readFully(buffer)
+            readGrowing(input, count)
         } catch (e: EOFException) {
             throw TransportClosedException("connection closed by peer", e)
         } catch (e: IOException) {
             throw TransportClosedException("read failed: ${e.message}", e)
         }
-        buffer
     }
 
     override fun close() {
@@ -92,4 +90,22 @@ public class TcpConnection private constructor(private val socket: Socket) : Con
         /** wraps an already connected [socket] (used by the in-process test server) */
         public fun wrap(socket: Socket): Connection = TcpConnection(socket)
     }
+}
+
+private const val READ_CHUNK = 64 * 1024
+
+/**
+ * reads exactly [count] bytes from [input] into a buffer that starts at 64 kib and doubles as bytes
+ * arrive, so a frame announcing up to `MAX_PACKET_SIZE` costs memory only for what was sent
+ */
+internal fun readGrowing(input: InputStream, count: Int): ByteArray {
+    var buffer = ByteArray(minOf(count, READ_CHUNK))
+    var filled = 0
+    while (filled < count) {
+        if (filled == buffer.size) buffer = buffer.copyOf(if (buffer.size > count / 2) count else buffer.size * 2)
+        val read = input.read(buffer, filled, buffer.size - filled)
+        if (read < 0) throw EOFException("$filled of $count bytes")
+        filled += read
+    }
+    return buffer
 }

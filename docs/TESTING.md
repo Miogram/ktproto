@@ -63,7 +63,8 @@ runs the JUnit Platform tests of every module. results are written to
   (0, 253, 254, 65536, ...), zero padding, vectors, `Bool`, truncated input rejection, and a
   golden test that decodes and re-encodes the `resPQ` sample from
   https://core.telegram.org/mtproto/samples-auth_key
-- `GzipTest`: gzip round trip, `gzip_packed` unwrapping, size limit, trailing byte detection
+- `GzipTest`: gzip round trip, `gzip_packed` unwrapping, size limit, trailing byte detection, an
+  8 mib input that unpacks to 5 bytes allocating less than 4 mib (not four times its length)
 - `TlRecoveryTest`: `readRecovering` over a tiny hand-written schema: strict outside of it, an
   element replaced before the next one, a last element ending at the limit or at the next
   vector, the first error when no end decodes, no recovery outside recoverable vectors
@@ -153,6 +154,9 @@ exits with status 1 if anything failed
   both directions with and without an MTProxy secret
 - `TcpTransportTest`: real loopback TCP exchange for every protocol, plain and obfuscated,
   connect failure and peer close
+- `ReadGrowingTest`: 100 bytes of a frame announced as 16 mib allocate less than 256 kib (the
+  thread's allocation counter) before the end of the stream fails the read; lengths around the
+  64 kib start and its doublings arrive whole from a stream giving 4093 bytes a read
 
 ### ktproto-session
 

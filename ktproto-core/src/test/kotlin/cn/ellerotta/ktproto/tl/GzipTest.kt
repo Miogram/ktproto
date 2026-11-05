@@ -5,6 +5,8 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
+import java.lang.management.ManagementFactory
 
 class GzipTest {
     @Test
@@ -36,6 +38,20 @@ class GzipTest {
         val data = ByteArray(100_000)
         assertFailsWith<TlDecodeException> { gunzip(gzip(data), maxSize = 1000) }
         assertFailsWith<TlDecodeException> { gunzip(byteArrayOf(1, 2, 3)) }
+    }
+
+    @Test
+    fun aLargeInputDoesNotPresizeFourTimesItsLength() {
+        val threads = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
+        val text = "small".encodeToByteArray()
+        // gzip ignores bytes after its member: 8 mib of them unpack to 5 bytes
+        val input = gzip(text) + ByteArray(8 * 1024 * 1024) { 0x55 }
+        assertContentEquals(text, gunzip(input))
+        val before = threads.currentThreadAllocatedBytes
+        assertContentEquals(text, gunzip(input))
+        val allocated = threads.currentThreadAllocatedBytes - before
+        // the output buffer used to start at 32 mib
+        assertTrue(allocated < 4 * 1024 * 1024, "$allocated bytes to unpack 5")
     }
 
     @Test
