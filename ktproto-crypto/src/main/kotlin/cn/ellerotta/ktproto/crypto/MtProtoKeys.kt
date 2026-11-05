@@ -62,10 +62,18 @@ public object MtProtoKdf {
         require(msgKey.size == 16) { "msg_key must be 16 bytes" }
         val x = if (fromServer) 8 else 0
         val key = authKey.rawBytes()
-        val a = sha256(msgKey, key.copyOfRange(x, x + 36))
-        val b = sha256(key.copyOfRange(40 + x, 40 + x + 36), msgKey)
-        val aesKey = a.copyOfRange(0, 8) + b.copyOfRange(8, 24) + a.copyOfRange(24, 32)
-        val aesIv = b.copyOfRange(0, 8) + a.copyOfRange(8, 24) + b.copyOfRange(24, 32)
+        // the key is hashed in place: copies of its slices would stay in the heap
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        digest.update(msgKey)
+        digest.update(key, x, 36)
+        val a = digest.digest()
+        digest.update(key, 40 + x, 36)
+        digest.update(msgKey)
+        val b = digest.digest()
+        val aesKey = ByteArray(32).also { a.copyInto(it, 0, 0, 8); b.copyInto(it, 8, 8, 24); a.copyInto(it, 24, 24, 32) }
+        val aesIv = ByteArray(32).also { b.copyInto(it, 0, 0, 8); a.copyInto(it, 8, 8, 24); b.copyInto(it, 24, 24, 32) }
+        a.fill(0)
+        b.fill(0)
         return aesKey to aesIv
     }
 
@@ -84,12 +92,23 @@ public object MtProtoKdf {
         require(msgKey.size == 16) { "msg_key must be 16 bytes" }
         val x = if (fromServer) 8 else 0
         val key = authKey.rawBytes()
-        val a = sha1(msgKey, key.copyOfRange(x, x + 32))
-        val b = sha1(key.copyOfRange(32 + x, 48 + x), msgKey, key.copyOfRange(48 + x, 64 + x))
-        val c = sha1(key.copyOfRange(64 + x, 96 + x), msgKey)
-        val d = sha1(msgKey, key.copyOfRange(96 + x, 128 + x))
-        val aesKey = a.copyOfRange(0, 8) + b.copyOfRange(8, 20) + c.copyOfRange(4, 16)
-        val aesIv = a.copyOfRange(8, 20) + b.copyOfRange(0, 8) + c.copyOfRange(16, 20) + d.copyOfRange(0, 8)
+        val digest = java.security.MessageDigest.getInstance("SHA-1")
+        digest.update(msgKey)
+        digest.update(key, x, 32)
+        val a = digest.digest()
+        digest.update(key, 32 + x, 16)
+        digest.update(msgKey)
+        digest.update(key, 48 + x, 16)
+        val b = digest.digest()
+        digest.update(key, 64 + x, 32)
+        digest.update(msgKey)
+        val c = digest.digest()
+        digest.update(msgKey)
+        digest.update(key, 96 + x, 32)
+        val d = digest.digest()
+        val aesKey = ByteArray(32).also { a.copyInto(it, 0, 0, 8); b.copyInto(it, 8, 8, 20); c.copyInto(it, 20, 4, 16) }
+        val aesIv = ByteArray(32).also { a.copyInto(it, 0, 8, 20); b.copyInto(it, 12, 0, 8); c.copyInto(it, 20, 16, 20); d.copyInto(it, 24, 0, 8) }
+        for (part in arrayOf(a, b, c, d)) part.fill(0)
         return aesKey to aesIv
     }
 
@@ -98,8 +117,9 @@ public object MtProtoKdf {
         val nnSn = sha1(newNonce, serverNonce)
         val snNn = sha1(serverNonce, newNonce)
         val nnNn = sha1(newNonce, newNonce)
-        val key = nnSn + snNn.copyOfRange(0, 12)
-        val iv = snNn.copyOfRange(12, 20) + nnNn + newNonce.copyOfRange(0, 4)
+        val key = ByteArray(32).also { nnSn.copyInto(it, 0); snNn.copyInto(it, 20, 0, 12) }
+        val iv = ByteArray(32).also { snNn.copyInto(it, 0, 12, 20); nnNn.copyInto(it, 8); newNonce.copyInto(it, 28, 0, 4) }
+        for (part in arrayOf(nnSn, snNn, nnNn)) part.fill(0)
         return key to iv
     }
 

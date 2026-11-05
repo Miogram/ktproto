@@ -64,6 +64,8 @@ public object EncryptedMessages {
         out.writeLong(authKey.id)
         out.writeRaw(msgKey)
         out.writeRaw(AesIge.encrypt(plaintext, key, iv))
+        key.fill(0)
+        iv.fill(0)
         return out.toByteArray()
     }
 
@@ -82,6 +84,8 @@ public object EncryptedMessages {
         if (encryptedLength % 16 != 0) throw InvalidMessageException("encrypted data not a multiple of 16 bytes")
         val (key, iv) = MtProtoKdf.aesKeyIv(authKey, msgKey, fromServer)
         val plaintext = AesIge.decrypt(payload.copyOfRange(24, 24 + encryptedLength), key, iv)
+        key.fill(0)
+        iv.fill(0)
         val expectedKey = MtProtoKdf.messageKey(authKey, plaintext, fromServer)
         if (!constantTimeEquals(expectedKey, msgKey)) throw InvalidMessageException("msg_key mismatch")
         val r = TlReader(plaintext)

@@ -209,6 +209,8 @@ public data class PushNotification(
             val msgKey = bytes.copyOfRange(8, HEADER)
             val (aesKey, aesIv) = MtProtoKdf.aesKeyIv(key, msgKey, fromServer = true)
             val plain = AesIge.decrypt(bytes.copyOfRange(HEADER, bytes.size), aesKey, aesIv)
+            aesKey.fill(0)
+            aesIv.fill(0)
             if (!constantTimeEquals(MtProtoKdf.messageKey(key, plain, fromServer = true), msgKey)) throw SecurityCheckException("push msg_key mismatch")
             val length = (plain[0].toInt() and 0xff) or ((plain[1].toInt() and 0xff) shl 8) or
                 ((plain[2].toInt() and 0xff) shl 16) or ((plain[3].toInt() and 0xff) shl 24)

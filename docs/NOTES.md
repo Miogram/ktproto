@@ -283,6 +283,11 @@ done for every module before the first release
   security guidelines. a prime `pq` is refused before rho runs, and rho stops after 2^22 steps
   (telegram's `pq` needs about 2^16): the factorization runs on a thread no timeout covers
   (journal 0122)
+- byte array secrets are zeroed after use (journal 0129): `new_nonce`, the temporary aes key and iv
+  and the rest of the key exchange, `rsa_pad`'s temporary key and plaintext, the message aes keys
+  (the auth key is hashed in place, no slices copied), srp's intermediate hashes, `x`, `a` and
+  `k_a`. `BigInteger` values (`b`, `g_ab`, srp `a`, `x`, `S`) and the key schedules inside
+  `Cipher` and `Mac` cannot be zeroed and wait for the garbage collector
 - encrypted messages: auth_key_id, msg_key (constant time), length and 12 to 1024 bytes of
   padding, msg_id parity, session_id, replays dropped by a window of recent msg_ids. a failed
   check discards the message and reconnects

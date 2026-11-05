@@ -78,6 +78,16 @@ public class AuthKeyExchange(
     }
 
     private suspend fun exchange(): AuthKeyResult {
+        // new_nonce, the temporary aes key and iv, the decrypted answer and refused keys are zeroed whatever the outcome
+        val secrets = ArrayList<ByteArray>()
+        try {
+            return exchange(secrets)
+        } finally {
+            for (secret in secrets) secret.fill(0)
+        }
+    }
+
+    private suspend fun exchange(secrets: MutableList<ByteArray>): AuthKeyResult {
         // 1-2. req_pq_multi -> resPQ
         val nonce = random.bytes(16)
         listener.onStep("req_pq_multi")
@@ -94,13 +104,15 @@ public class AuthKeyExchange(
         val q = BigInteger.valueOf(factors.q).toUnsignedBytes()
 
         // 4-5. req_DH_params with RSA_PAD(p_q_inner_data)
-        val newNonce = random.bytes(32)
+        val newNonce = random.bytes(32).also { secrets += it }
         val inner: TlObject = if (expiresIn == null) {
             PQInnerDataDc(resPq.pq, p, q, nonce, serverNonce, newNonce, handshakeDcId)
         } else {
             PQInnerDataTempDc(resPq.pq, p, q, nonce, serverNonce, newNonce, handshakeDcId, expiresIn)
         }
-        val encrypted = rsaPad(inner.toByteArray(), key, random)
+        val innerBytes = inner.toByteArray()
+        val encrypted = rsaPad(innerBytes, key, random)
+        innerBytes.fill(0)
         listener.onStep("req_DH_params")
         val dhParams = call(ReqDHParams(nonce, serverNonce, p, q, key.fingerprint, encrypted), ServerDHParamsOk)
         checkSame(nonce, dhParams.nonce, "nonce")
@@ -108,9 +120,11 @@ public class AuthKeyExchange(
 
         // 6. decrypt and verify server_DH_inner_data
         val (tmpKey, tmpIv) = MtProtoKdf.handshakeKeyIv(newNonce, serverNonce)
+        secrets += tmpKey
+        secrets += tmpIv
         val answer = dhParams.encryptedAnswer
         if (answer.isEmpty() || answer.size % 16 != 0) throw AuthKeyExchangeException("bad encrypted_answer length")
-        val answerWithHash = AesIge.decrypt(answer, tmpKey, tmpIv)
+        val answerWithHash = AesIge.decrypt(answer, tmpKey, tmpIv).also { secrets += it }
         val reader = TlReader(answerWithHash, 20)
         val dhInner = ServerDHInnerData.decode(reader)
         val answerEnd = reader.position
@@ -130,7 +144,9 @@ public class AuthKeyExchange(
         // 7-9. set_client_DH_params, retried on dh_gen_retry
         var retryId = 0L
         repeat(MAX_RETRIES) {
-            val b = unsignedBigInteger(random.bytes(256))
+            val bBytes = random.bytes(256)
+            val b = unsignedBigInteger(bBytes)
+            bBytes.fill(0)
             val gB = g.modPow(b, dhPrime)
             DhChecks.checkPublicValue(gB, dhPrime, "g_b")
             val clientInner = ClientDHInnerData(nonce, serverNonce, retryId, gB.toUnsignedBytes()).toByteArray()
@@ -139,13 +155,18 @@ public class AuthKeyExchange(
             val encryptedData = AesIge.encrypt(padded, tmpKey, tmpIv)
             listener.onStep("set_client_DH_params (retry_id=$retryId)")
             val result = call(SetClientDHParams(nonce, serverNonce, encryptedData), TypeSetClientDHParamsAnswer)
-            val authKey = AuthKey(gA.modPow(b, dhPrime).toFixedBytes(256))
+            val sharedKey = gA.modPow(b, dhPrime).toFixedBytes(256)
+            val authKey = AuthKey(sharedKey)
+            sharedKey.fill(0)
+            // only the key of dh_gen_ok leaves the exchange
+            secrets += authKey.rawBytes()
             when (result) {
                 is DhGenOk -> {
                     checkSame(nonce, result.nonce, "nonce")
                     checkSame(serverNonce, result.serverNonce, "server_nonce")
                     checkSame(MtProtoKdf.newNonceHash(newNonce, 1, authKey), result.newNonceHash1, "new_nonce_hash1")
                     listener.onStep("dh_gen_ok")
+                    secrets.remove(authKey.rawBytes())
                     return AuthKeyResult(
                         authKey = authKey,
                         serverSalt = MtProtoKdf.initialServerSalt(newNonce, serverNonce),

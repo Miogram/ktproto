@@ -25,6 +25,12 @@ class PasswordSrpTest {
         val answer = PasswordSrp.check(password, salt1, salt2, 3, p, sample.getValue("srpB"), fixedRandom(sample.getValue("a")))
         assertContentEquals(sample.getValue("A"), answer.a)
         assertContentEquals(sample.getValue("M1"), answer.m1)
+        // the intermediate secrets are zeroed, never what the caller passed or got back
+        assertContentEquals("hunter2 пароль".encodeToByteArray(), password)
+        assertContentEquals(ByteArray(40) { (it + 1).toByte() }, salt1)
+        assertContentEquals(sample.getValue("x"), x)
+        assertContentEquals(sample.getValue("M1"), PasswordSrp.checkWithHash(x, salt1, salt2, 3, p, sample.getValue("srpB"), fixedRandom(sample.getValue("a"))).m1)
+        assertContentEquals(sample.getValue("x"), x)
     }
 
     @Test

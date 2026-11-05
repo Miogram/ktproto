@@ -24,8 +24,12 @@ public object PasswordSrp {
 
     /** `x = PH2(password, salt1, salt2)`, 32 bytes */
     public fun passwordHash(password: ByteArray, salt1: ByteArray, salt2: ByteArray): ByteArray {
-        val ph1 = sh(sh(password, salt1), salt2)
-        return sh(pbkdf2Sha512(ph1, salt1, ITERATIONS), salt2)
+        val inner = sh(password, salt1)
+        val ph1 = sh(inner, salt2)
+        val slow = pbkdf2Sha512(ph1, salt1, ITERATIONS)
+        val x = sh(slow, salt2)
+        for (part in arrayOf(inner, ph1, slow)) part.fill(0)
+        return x
     }
 
     /** `v = g^x mod p`, 256 bytes: what the server stores, and `new_password_hash` when setting a password */
@@ -42,7 +46,12 @@ public object PasswordSrp {
     public fun proof(g: Int, p: ByteArray, salt1: ByteArray, salt2: ByteArray, gA: ByteArray, gB: ByteArray, s: BigInteger): ByteArray {
         val pHash = sha256(pad(unsignedBigInteger(p)))
         val gHash = sha256(pad(BigInteger.valueOf(g.toLong())))
-        return sha256(xor(pHash, gHash), sha256(salt1), sha256(salt2), gA, gB, sha256(pad(s)))
+        val kA = pad(s)
+        val kAHash = sha256(kA)
+        val m1 = sha256(xor(pHash, gHash), sha256(salt1), sha256(salt2), gA, gB, kAHash)
+        kA.fill(0)
+        kAHash.fill(0)
+        return m1
     }
 
     /** `u = H(g_a | g_b)` */
@@ -60,7 +69,14 @@ public object PasswordSrp {
         p: ByteArray,
         srpB: ByteArray,
         random: RandomSource,
-    ): SrpAnswer = checkWithHash(passwordHash(password, salt1, salt2), salt1, salt2, g, p, srpB, random)
+    ): SrpAnswer {
+        val x = passwordHash(password, salt1, salt2)
+        try {
+            return checkWithHash(x, salt1, salt2, g, p, srpB, random)
+        } finally {
+            x.fill(0)
+        }
+    }
 
     /** [check] with a precomputed `x` from [passwordHash] */
     public fun checkWithHash(
@@ -83,7 +99,9 @@ public object PasswordSrp {
         val t = gB.subtract(kv).mod(prime)
         if (!isGood(t, prime)) throw SecurityCheckException("srp_B - k*v is out of range")
         repeat(MAX_TRIES) {
-            val a = unsignedBigInteger(random.bytes(SIZE))
+            val aBytes = random.bytes(SIZE)
+            val a = unsignedBigInteger(aBytes)
+            aBytes.fill(0)
             val gA = generator.modPow(a, prime)
             if (!isGood(gA, prime)) return@repeat
             val gABytes = pad(gA)
@@ -106,12 +124,15 @@ public object PasswordSrp {
         val mac = Mac.getInstance("HmacSHA512")
         mac.init(SecretKeySpec(password, "HmacSHA512"))
         mac.update(salt)
-        var block = mac.doFinal(byteArrayOf(0, 0, 0, 1))
+        // one block for every round, zeroed at the end
+        val block = mac.doFinal(byteArrayOf(0, 0, 0, 1))
         val out = block.copyOf()
         repeat(iterations - 1) {
-            block = mac.doFinal(block)
+            mac.update(block)
+            mac.doFinal(block, 0)
             for (i in out.indices) out[i] = (out[i].toInt() xor block[i].toInt()).toByte()
         }
+        block.fill(0)
         return out
     }
 }

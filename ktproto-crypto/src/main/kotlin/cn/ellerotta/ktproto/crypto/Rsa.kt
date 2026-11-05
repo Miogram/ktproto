@@ -70,15 +70,23 @@ public fun rsaPad(data: ByteArray, key: RsaPublicKey, random: RandomSource): Byt
     require(data.size <= 144) { "data for RSA_PAD must be at most 144 bytes, got ${data.size}" }
     val dataWithPadding = data + random.bytes(192 - data.size)
     val reversed = dataWithPadding.reversedArray()
-    while (true) {
-        val tempKey = random.bytes(32)
-        val dataWithHash = reversed + sha256(tempKey, dataWithPadding)
-        val aesEncrypted = AesIge.encrypt(dataWithHash, tempKey, ByteArray(32))
-        val tempKeyXor = xor(tempKey, sha256(aesEncrypted))
-        val keyAesEncrypted = tempKeyXor + aesEncrypted
-        val value = BigInteger(1, keyAesEncrypted)
-        if (value >= key.modulus) continue
-        return value.modPow(key.exponent, key.modulus).toFixedBytes(256)
+    try {
+        while (true) {
+            val tempKey = random.bytes(32)
+            val hash = sha256(tempKey, dataWithPadding)
+            val dataWithHash = reversed + hash
+            val aesEncrypted = AesIge.encrypt(dataWithHash, tempKey, ByteArray(32))
+            val tempKeyXor = xor(tempKey, sha256(aesEncrypted))
+            val keyAesEncrypted = tempKeyXor + aesEncrypted
+            val value = BigInteger(1, keyAesEncrypted)
+            // every one of them gives the plaintext back; the BigInteger cannot be zeroed
+            for (part in arrayOf(tempKey, hash, dataWithHash, aesEncrypted, tempKeyXor, keyAesEncrypted)) part.fill(0)
+            if (value >= key.modulus) continue
+            return value.modPow(key.exponent, key.modulus).toFixedBytes(256)
+        }
+    } finally {
+        dataWithPadding.fill(0)
+        reversed.fill(0)
     }
 }
 

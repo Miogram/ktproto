@@ -62,6 +62,8 @@ public object BindingMessages {
         out.writeLong(permanentKey.id)
         out.writeRaw(msgKey)
         out.writeRaw(AesIge.encrypt(plaintext, key, iv))
+        key.fill(0)
+        iv.fill(0)
         return out.toByteArray()
     }
 
