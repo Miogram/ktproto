@@ -75,7 +75,7 @@ class AuthKeyExchangeGoldenTest {
     }
 
     @Test
-    fun unknownServerKeyIsRejected() = runBlocking {
+    fun unknownServerKeyIsRejected(): Unit = runBlocking {
         val (clientEnd, serverEnd) = PipeConnection.pair()
         val serverTransport = MtProtoTransport.wrap(serverEnd, TransportCodec.Intermediate())
         coroutineScope {
