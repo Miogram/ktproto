@@ -379,6 +379,7 @@ internal class ServerConnection(
                 val call = FakeCall(server, layer, apiId)
                 // authorizations belong to the permanent key a temporary key is bound to
                 call.authKeyId = temporary?.permanentKeyId ?: keyId
+                call.messageId = messageId
                 // "except for connections needed for downloading / uploading files", https://core.telegram.org/api/updates
                 if (!withoutUpdates && constructor !in TRANSFER_METHODS) server.subscribe(call.authKeyId, this)
                 server.rpc.dispatch(call, reader)

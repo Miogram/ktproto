@@ -186,7 +186,9 @@ exits with status 1 if anything failed
 - `HostileMessagesTest`: what a server holding the key could send, through
   `FakeTelegramServer.pushRaw`: 100000 nested containers (2.4 mb) and a container in a container
   discarded, gzip in gzip discarded while gzip around a container and a container around gzip
-  still arrive, and the session answering calls afterwards
+  still arrive, and the session answering calls afterwards; a `pong` and `future_salts` naming
+  a pending `help.getNearestDc` (sent by a fake handler through `FakeCall.messageId`) ignored, the
+  call returning its own result and no salts stored
 - `SessionCloseTest`: closing a session while its connection loop is busy, against fake
   connections: 600 sessions whose loop reports the connection the shutdown closed 0 to 4 µs
   after the close (before the event channel closes, between that and the cancellation of the

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `FakeTelegramServer.pushRaw(body, messageId, contentRelated)` sends serialized bytes as they are, with a chosen msg_id when given, for tests of messages a client must refuse
+- `FakeCall.messageId`: the msg_id of the request a fake rpc handler answers
 - an unknown constructor (a newer layer than the schema) in one element of a `Vector<Message>` or `Vector<Update>` no longer fails the whole result: `TlReader.readRecovering` searches the end of that element, checked by decoding the rest exactly to the end, and puts `TypeMessage.Undecodable` / `TypeUpdate.Undecodable` (bytes, unknown constructor, a message's `id` and `out`) in its place; rpc results in the session and `updates()` decode this way and log the skipped range and constructor; without a fitting end the result fails as before (ADR 0007, journal 0115). the generator takes `recoverableTypes` (`TlRecoverableDecoder`, `readVector(decoder, followedByVector)`)
 - `PeerCache.photoPeer(peer)`: the input peer for `inputPeerPhotoFileLocation`, a user known only as min by its min access hash (the one place telegram takes it, https://core.telegram.org/constructor/user); `FakeUpdates.groupMessage(mentions = ...)` mentions users by name
 - `PeerCache` addresses a min peer through any message that names it, like tdlib's `get_message_user_ids`: also the bot it came via, the replied chat and a reply's origin, users mentioned by name (`messageEntityMentionName`), a shared contact and the users a service message adds or removes, not only the sender and the forward's origin (https://core.telegram.org/api/min)
@@ -63,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - the decoders of recursive tl types (17 in layer 229: `RichText`, `PageBlock`, `JSONValue`, `InputPeer`, `MessageMedia`, `WebPage` and the ones they reach) count their nesting through `TlReader.nested`; more than `MAX_TL_NESTING` (128) levels fail with `TlDecodeException` instead of overflowing the stack of whoever decodes the result (journal 0118)
 - the protocol log shows rpc results by their constructor only (`<- result ChatInviteExported`, `<- result vector of 20`, a bool as itself) unless `SessionConfig.logRequestBodies` is on; the first 300 characters of every result reached any logger, with invite links, ips of other sessions, the 2fa hint and message texts (journal 0119)
 - generated `toString` also hides `hint`, `email_unconfirmed_pattern`, `login_email_pattern`, `link`, `url`, `access_hash`, `ip` and `message` (the 2fa hint, invite links, addresses of other sessions, message texts), for logs with `logRequestBodies` on (journal 0120)
+- a bare `pong` or `future_salts` no longer completes whatever request its msg_id names: a pong only completes a ping, future salts only `get_future_salts` (and only then are they stored); one naming an api call used to return the wrong object to the caller, a `ClassCastException` at the call site (journal 0121)
 
 ## [0.2.0] - 2026-10-04
 

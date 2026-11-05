@@ -1,8 +1,13 @@
 package cn.ellerotta.ktproto.session
 
 import cn.ellerotta.ktproto.api.functions.help.GetNearestDc
+import cn.ellerotta.ktproto.api.types.NearestDc
 import cn.ellerotta.ktproto.api.types.UpdatesTooLong
 import cn.ellerotta.ktproto.crypto.SecureRandomSource
+import cn.ellerotta.ktproto.mtproto.types.FutureSalt
+import cn.ellerotta.ktproto.mtproto.types.FutureSalts
+import cn.ellerotta.ktproto.mtproto.types.Pong
+import cn.ellerotta.ktproto.testing.FakeAnswer
 import cn.ellerotta.ktproto.testing.FakeTelegramServer
 import cn.ellerotta.ktproto.tl.TlReader
 import cn.ellerotta.ktproto.tl.TlWriter
@@ -116,6 +121,26 @@ class HostileMessagesTest {
         waitFor(pushes, 3)
         assertEquals(3, pushes.size)
         assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        opened.close()
+    }
+
+    @Test
+    fun aPongOrFutureSaltsNamingACallOfAnotherTypeLeaveItPending() = test { server ->
+        val opened = open(server)
+        val (session, log) = opened
+        // both name the msg_id of help.getNearestDc before its result comes
+        server.rpc.on(GetNearestDc.CONSTRUCTOR_ID) {
+            server.pushService(Pong(msgId = messageId, pingId = 1))
+            server.pushService(FutureSalts(reqMsgId = messageId, now = 0, salts = listOf(FutureSalt(0, Int.MAX_VALUE, 42))))
+            delay(300)
+            FakeAnswer.Result(NearestDc("ZZ", server.dcId, server.dcId))
+        }
+        // the pong used to complete the call, and the caller got a ClassCastException
+        val nearest: NearestDc = session.invoke(GetNearestDc)
+        assertEquals("ZZ", nearest.country)
+        assertTrue(log.any { it == "<- pong for GetNearestDc of another type, ignored" }, log.toString())
+        assertTrue(log.any { it == "<- future_salts for GetNearestDc of another type, ignored" }, log.toString())
+        assertTrue(log.none { it.startsWith("stored") }, "salts that answer nothing are not taken: $log")
         opened.close()
     }
 

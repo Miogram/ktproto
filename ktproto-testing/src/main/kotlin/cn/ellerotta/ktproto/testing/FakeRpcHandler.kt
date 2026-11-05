@@ -29,6 +29,10 @@ public class FakeCall internal constructor(
     /** the auth key id of the calling connection */
     public var authKeyId: Long = 0L
         internal set
+
+    /** the msg_id of the request, for answers that name it */
+    public var messageId: Long = 0L
+        internal set
 }
 
 /** api methods of the fake server, keyed by constructor number */

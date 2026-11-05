@@ -294,6 +294,9 @@ done for every module before the first release
   graph: `RichText`, `PageBlock`, `JSONValue` and 14 more in layer 229) run their `decodeBare`
   inside `TlReader.nested`, which fails past 128 levels (`MAX_TL_NESTING`); telegram's formatted
   text and instant view blocks nest a few levels, a hostile result a million (journal 0118)
+- a bare `pong` or `future_salts` completes only the request it can answer (`ping` /
+  `ping_delay_disconnect`, `get_future_salts`); `invoke` casts its result unchecked, so one naming
+  another call used to reach the caller as a `ClassCastException` (journal 0121)
 - trailing bytes that do not fill a 16 byte block are dropped on purpose, the padded
   intermediate transport appends 0 to 15 random bytes
 - no 300 s / 30 s window on incoming msg_ids: the guidelines mainly ask the server for it, and

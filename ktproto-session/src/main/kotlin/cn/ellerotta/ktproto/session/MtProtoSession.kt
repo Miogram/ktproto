@@ -4,6 +4,7 @@ import cn.ellerotta.ktproto.InternalKtprotoApi
 import cn.ellerotta.ktproto.crypto.AuthKey
 import cn.ellerotta.ktproto.crypto.RandomSource
 import cn.ellerotta.ktproto.mtproto.functions.GetFutureSalts
+import cn.ellerotta.ktproto.mtproto.functions.Ping
 import cn.ellerotta.ktproto.mtproto.functions.PingDelayDisconnect
 import cn.ellerotta.ktproto.mtproto.types.BadMsgNotification
 import cn.ellerotta.ktproto.mtproto.types.BindAuthKeyInner
@@ -232,6 +233,8 @@ public class MtProtoSession(
         // builds the body for a msg_id (the binding message must contain it)
         val build: ((Long) -> ByteArray)? = null,
     ) {
+        // the constructor of the request as made, before any initConnection wrapper; 0 for a built body
+        val request: Int = if (body.size >= 4) TlReader(body).peekInt() else 0
         var messageId = 0L
         var seqNo = 0
         var sentAt = 0L
@@ -1037,7 +1040,7 @@ public class MtProtoSession(
             Pong.CONSTRUCTOR_ID -> {
                 val pong = Pong.decode(reader)
                 logLazy { "<- pong ${pong.pingId}" }
-                complete(pong.msgId, pong)
+                if (answers(pong.msgId, "pong", Ping.CONSTRUCTOR_ID, PingDelayDisconnect.CONSTRUCTOR_ID)) complete(pong.msgId, pong)
             }
             BadServerSalt.CONSTRUCTOR_ID -> onBadServerSalt(BadServerSalt.decode(reader))
             BadMsgNotification.CONSTRUCTOR_ID -> onBadMessage(messageId, BadMsgNotification.decode(reader))
@@ -1071,8 +1074,10 @@ public class MtProtoSession(
             }
             FutureSalts.CONSTRUCTOR_ID -> {
                 val salts = FutureSalts.decode(reader)
-                storeSalts(salts)
-                complete(salts.reqMsgId, salts)
+                if (answers(salts.reqMsgId, "future_salts", GetFutureSalts.CONSTRUCTOR_ID)) {
+                    storeSalts(salts)
+                    complete(salts.reqMsgId, salts)
+                }
             }
             MsgDetailedInfo.CONSTRUCTOR_ID -> onDetailedInfo(MsgDetailedInfo.decode(reader).answerMsgId)
             MsgNewDetailedInfo.CONSTRUCTOR_ID -> onDetailedInfo(MsgNewDetailedInfo.decode(reader).answerMsgId)
@@ -1148,6 +1153,14 @@ public class MtProtoSession(
 
     private fun complete(requestId: Long, value: Any?) {
         sent.remove(requestId)?.deferred?.complete(value)
+    }
+
+    /** whether the request sent as [requestId] is one of [requests], the only calls a bare [answer] may complete */
+    private fun answers(requestId: Long, answer: String, vararg requests: Int): Boolean {
+        val pending = sent[requestId] ?: return false
+        if (pending.request in requests) return true
+        log("<- $answer for ${pending.description.ifEmpty { "a request" }} of another type, ignored")
+        return false
     }
 
     /** messages a bad_msg_notification refers to: the message itself or the contents of a container */
