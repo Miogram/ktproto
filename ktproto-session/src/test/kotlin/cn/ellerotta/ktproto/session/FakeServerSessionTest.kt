@@ -39,7 +39,6 @@ import kotlinx.coroutines.withTimeout
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 
 /** the encrypted session against the in-process server over real tcp */
 class FakeServerSessionTest {
@@ -307,21 +306,43 @@ class FakeServerSessionTest {
         val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100)
         assertEquals(20_000, config.pingIntervalMillis)
         assertEquals(35, config.pingDisconnectDelaySeconds)
-        val clock = AtomicLong(System.currentTimeMillis())
+        val clock = TestClock()
         val connections = CopyOnWriteArrayList<SilenceableConnection>()
         val factory = ConnectionFactory { host, port -> SilenceableConnection(TcpConnection.factory().connect(host, port)).also { connections += it } }
         val connect = suspend { MtProtoTransport.connect("127.0.0.1", server.port, TransportOptions(), factory, random) }
-        val session = openSession(server, config, clock = Clock { clock.get() }) { connect }
+        val session = openSession(server, config, clock = clock) { connect }
         assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
         // the network drops everything from now on, without closing the socket
         connections.single().silent.set(true)
-        clock.addAndGet(config.pingIntervalMillis + 9_000)
+        clock.advance(config.pingIntervalMillis + 9_000)
         delay(1_000)
         assertEquals(1, connections.size, "still within the grace")
         assertTrue(server.events.contains("ping_delay_disconnect"))
-        clock.addAndGet(2_000)
+        clock.advance(2_000)
         withTimeout(5_000) { while (connections.size < 2) delay(20) }
         assertEquals(server.dcId, withTimeout(5_000) { session.invoke(GetNearestDc) }.thisDc)
+        session.close()
+    }
+
+    @Test
+    fun anIdleSessionSleepsUntilItsNextDeadline() = test { server ->
+        val config = SessionConfig(fetchFutureSalts = false)
+        val clock = TestClock()
+        val session = openSession(server, config, clock = clock)
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        delay(300)
+        // the ack of the answer is due in a second of the session clock and the ping in 20 s: nothing wakes the session before
+        val reads = clock.reads.get()
+        delay(1_000)
+        assertEquals(reads, clock.reads.get(), "the idle session read the clock")
+        assertTrue(server.receivedAcks.isEmpty())
+        clock.advance(config.ackDelayMillis)
+        withTimeout(2_000) { while (server.receivedAcks.isEmpty()) delay(20) }
+        clock.advance(config.pingIntervalMillis - config.ackDelayMillis - 1)
+        delay(300)
+        assertTrue(server.events.none { it == "ping_delay_disconnect" }, "a ping before its time")
+        clock.advance(1)
+        withTimeout(2_000) { while (server.events.none { it == "ping_delay_disconnect" }) delay(20) }
         session.close()
     }
 
@@ -461,13 +482,13 @@ class FakeServerSessionTest {
     @Test
     fun futureSaltsAreFetchedAgainWhenFewAreLeft() = test { server ->
         server.behaviour.futureSaltCount = 1
-        val clock = AtomicLong(System.currentTimeMillis())
-        val session = openSession(server, SessionConfig(fetchFutureSalts = true), clock = Clock { clock.get() })
+        val clock = TestClock()
+        val session = openSession(server, SessionConfig(fetchFutureSalts = true), clock = clock)
         session.invoke(GetNearestDc)
         withTimeout(5_000) { while (server.events.count { it == "get_future_salts" } < 1) delay(20) }
         delay(500)
         assertEquals(1, server.events.count { it == "get_future_salts" }, "not again at once")
-        clock.addAndGet(61_000)
+        clock.advance(61_000)
         withTimeout(5_000) { while (server.events.count { it == "get_future_salts" } < 2) delay(20) }
         session.close()
     }

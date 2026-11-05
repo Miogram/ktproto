@@ -184,8 +184,10 @@ exits with status 1 if anything failed
   first connection, no `NewSession` for the same session; a ping does not move the updates, a
   call does), the default 20 s ping and 35 s disconnect delay, and a connection whose incoming
   data stops without a close (`SilenceableConnection`, test clock) kept 29 s and replaced after
-  31 s, and a result logged as `<- result NearestDc` by default and with its fields only with
-  `logRequestBodies`
+  31 s, an idle session that reads its clock not once in a second of real time (the old tick
+  did 4 times) and still sends its acks when the ack delay is over and its ping exactly at the
+  ping interval (`TestClock`, which wakes the session's wait when moved), and a result logged
+  as `<- result NearestDc` by default and with its fields only with `logRequestBodies`
 - `RequestNameTest`: request names without fields, wrappers unwrapped, a `query` field of a
   normal function not followed; results as their constructor, a vector's size, a bool or a class
   name, never a field

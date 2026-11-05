@@ -1,11 +1,22 @@
 package cn.ellerotta.ktproto.session
 
 import cn.ellerotta.ktproto.InternalKtprotoApi
+import kotlinx.coroutines.delay
 
 /** wall clock in milliseconds; replaced in tests */
 public fun interface Clock {
     /** current time in milliseconds since the epoch */
     public fun nowMillis(): Long
+
+    /** suspends until [nowMillis] reaches [millis]; a clock that tests move must wake its waiters when it passes it */
+    public suspend fun delayUntil(millis: Long) {
+        // again after the delay: the wall clock may have been set back meanwhile
+        while (true) {
+            val left = millis - nowMillis()
+            if (left <= 0) return
+            delay(left)
+        }
+    }
 
     public companion object {
         /** the system clock */

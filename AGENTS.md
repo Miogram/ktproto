@@ -104,10 +104,12 @@ cd ../ktproto-poc && ./gradlew :app:testSandboxDebugUnitTest :app:assembleSandbo
 
 callers `invoke(fn)`; the request goes through an event channel to the session actor, which
 alone owns msg_ids, seq_no, salts, pending requests and acks, so there are no locks. a reader
-coroutine decrypts incoming messages and feeds them back to the actor; a 250 ms tick handles
-acks, resends and pings. rpc errors become `RpcException` (with `FloodWaitException`,
-`MigrateException`); migrations export and import the authorization. updates arrive as raw
-bytes on `rawUpdates` and are decoded by the `updates()` extension. see `docs/ARCHITECTURE.md`
+coroutine decrypts incoming messages and feeds them back to the actor; a timer wakes it only at
+the next deadline (acks, resends, pings, salts, key renewal), never on a fixed tick, and test
+clocks override `Clock.delayUntil` so moving them wakes the session. rpc errors become
+`RpcException` (with `FloodWaitException`, `MigrateException`); migrations export and import the
+authorization. updates arrive as raw bytes on `rawUpdates` and are decoded by the `updates()`
+extension. see `docs/ARCHITECTURE.md`
 
 ## recipes
 

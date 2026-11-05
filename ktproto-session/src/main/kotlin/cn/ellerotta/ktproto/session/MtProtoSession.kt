@@ -41,13 +41,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -264,14 +264,19 @@ public class MtProtoSession(
 
     private var actorJob: Job? = null
 
+    // the earliest deadline of onTick and of the acks in flush, set by the actor after every batch of events
+    private val deadline = MutableStateFlow(Long.MAX_VALUE)
+
     /** starts the connection loop and the actor */
     public fun start() {
         check(actorJob == null) { "already started" }
         actorJob = scope.launch { runActor() }
         scope.launch { runConnectionLoop() }
         scope.launch {
-            while (isActive) {
-                delay(TICK_MILLIS)
+            // a new deadline replaces the wait for the old one; without one nothing wakes the actor
+            deadline.collectLatest { at ->
+                if (at == Long.MAX_VALUE) return@collectLatest
+                clock.delayUntil(at)
                 events.trySend(Event.Tick)
             }
         }
@@ -451,10 +456,12 @@ public class MtProtoSession(
 
     private suspend fun runActor() {
         for (event in events) {
+            var ticked = event === Event.Tick
             handle(event)
             // drain whatever else is ready, then send everything queued in one container
             while (true) {
                 val next = events.tryReceive().getOrNull() ?: break
+                if (next === Event.Tick) ticked = true
                 handle(next)
             }
             if (closed) break
@@ -465,7 +472,60 @@ public class MtProtoSession(
                 nextKey?.let { switchTo(it) }
                 flush(forceAcks = false)
             }
+            var at = nextDeadline()
+            if (ticked && at != Long.MAX_VALUE) {
+                val now = clock.nowMillis()
+                // a tick that returned early (reconnect, new key) left the rest due: look again shortly, not in a busy loop
+                if (at <= now) at = now + RECHECK_MILLIS
+            }
+            deadline.value = at
         }
+    }
+
+    /** the earliest time [onTick] or the acks in [flush] have something to do; [Long.MAX_VALUE] for none */
+    private fun nextDeadline(): Long {
+        if (transport == null) return Long.MAX_VALUE
+        var at = minOf(
+            lastPingAt + config.pingIntervalMillis,
+            lastReceivedAt + config.pingIntervalMillis + DEAD_CONNECTION_GRACE_MILLIS + 1,
+            saltsDueAt(),
+        )
+        if (rebindAtMillis != 0L) at = minOf(at, rebindAtMillis)
+        if (temporaryKeys != null && bound && !temporaryKeyNeeded) {
+            at = minOf(at, temporaryExpiresAtMillis - forceRenewMillis)
+            if (nextKey != null) {
+                at = minOf(at, nextKeyReadyAt + MAX_HOLD_MILLIS + 1)
+            } else if (nextKeyJob == null) {
+                at = minOf(at, renewAtMillis)
+            }
+        }
+        for (pending in sent.values) {
+            if (!pending.acked) at = minOf(at, pending.sentAt + config.resendAfterMillis + 1)
+        }
+        // with pfs nothing but the binding goes out before it is bound, acks neither
+        if (bound && pendingAcks.isNotEmpty()) at = minOf(at, firstAckPendingAt + config.ackDelayMillis)
+        return at
+    }
+
+    /** when [fetchSaltsIfLow] asks for salts without being forced */
+    private fun saltsDueAt(): Long {
+        if (!config.fetchFutureSalts) return Long.MAX_VALUE
+        val previous = saltsRequest
+        if (previous != null && !previous.deferred.isCompleted) return Long.MAX_VALUE
+        val refetchAt = if (previous != null) saltsRequestedAt + SALTS_REFETCH_MILLIS else Long.MIN_VALUE
+        // local time from which fewer than MIN_FUTURE_SALTS (2) are left: the end of the second latest salt
+        var latest = Long.MIN_VALUE
+        var second = Long.MIN_VALUE
+        for (salt in futureSalts) {
+            val end = ((salt.validUntil.toLong() and 0xFFFFFFFFL) - SALT_MARGIN_SECONDS) * 1000 - messageIds.timeOffsetMillis
+            if (end > latest) {
+                second = latest
+                latest = end
+            } else if (end > second) {
+                second = end
+            }
+        }
+        return maxOf(refetchAt, second)
     }
 
     private suspend fun handle(event: Event) {
@@ -1306,7 +1366,7 @@ public class MtProtoSession(
         const val MAX_REQUEST_BYTES = MAX_CONTAINER_BYTES - 4096
         const val MAX_CONTAINER_SIZE = 1024
         const val MAX_TRACKED_CONTAINERS = 1000
-        const val TICK_MILLIS = 250L
+        const val RECHECK_MILLIS = 250L
         // under the 35 s disconnect delay: with 20 s pings a dead connection is dropped after 30 s,
         // before the server closes it, while a pong delayed by a slow network still counts
         const val DEAD_CONNECTION_GRACE_MILLIS = 10_000L

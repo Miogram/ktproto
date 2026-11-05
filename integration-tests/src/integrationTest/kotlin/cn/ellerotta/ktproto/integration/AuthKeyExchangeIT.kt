@@ -25,11 +25,13 @@ import cn.ellerotta.ktproto.transport.TransportOptions
 import cn.ellerotta.ktproto.transport.TransportProtocol
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -39,6 +41,19 @@ import kotlin.test.assertTrue
 /** auth key exchange and mtproto rpcs against the telegram test servers, no api id needed */
 class AuthKeyExchangeIT {
     private val random = SecureRandomSource()
+
+    /** a session clock that stands still until the test moves it; the session's wait wakes once it passes the deadline */
+    private class JumpingClock : Clock {
+        private val now = MutableStateFlow(System.currentTimeMillis())
+
+        override fun nowMillis(): Long = now.value
+
+        fun advance(millis: Long) = now.update { it + millis }
+
+        override suspend fun delayUntil(millis: Long) {
+            now.first { it >= millis }
+        }
+    }
 
     private suspend fun exchange(dc: DcAddress, options: TransportOptions) = withTimeout(60_000) {
         val transport = MtProtoTransport.connect(dc.host, dc.port, options, TcpConnection.factory(), random)
@@ -150,15 +165,15 @@ class AuthKeyExchangeIT {
         val permanent = permanentKey(dc, ids)
         val log = CopyOnWriteArrayList<String>()
         // the session's clock jumps to half an hour before the end of the key; msg_ids keep the real time
-        val now = AtomicLong(System.currentTimeMillis())
+        val clock = JumpingClock()
         val config = SessionConfig(fetchFutureSalts = false, pingIntervalMillis = 7 * 86_400_000L)
-        val session = pfsSession(dc, permanent, ids, log, clock = { now.get() }, config = config)
+        val session = pfsSession(dc, permanent, ids, log, clock = clock, config = config)
         val self = GetUsers(listOf(InputUserSelf))
         val states = CopyOnWriteArrayList<SessionState>()
         withTimeout(90_000) {
             assertNotEquals("AUTH_KEY_PERM_EMPTY", assertFailsWith<RpcException> { session.invoke(self) }.errorMessage)
             val watcher = launch(start = CoroutineStart.UNDISPATCHED) { session.state.collect { states += it } }
-            now.addAndGet((23 * 3600 + 30 * 60) * 1000L)
+            clock.advance((23 * 3600 + 30 * 60) * 1000L)
             while (log.count { it.startsWith("temporary key ") && it.endsWith(" bound") } < 2) delay(100)
             // the new key is bound: the call reaches the account again
             val error = assertFailsWith<RpcException> { session.invoke(self) }

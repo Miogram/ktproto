@@ -63,11 +63,19 @@ declarations that other ktproto modules need but applications should not use are
 caller --invoke(fn)--> event channel --> session actor --encrypt--> transport --> tcp
                                               ^                                    |
              reader coroutine --Incoming------+------------- decrypt <-------------+
-             tick (250 ms) -------------------+  acks, resends, pings
+             timer --Tick at the deadline-----+  acks, resends, pings, salts, key renewal
 ```
 
 the actor is the only owner of msg_ids, seq_no, salts, pending requests and acks, so the
 session needs no locks; callers suspend on a `CompletableDeferred` per request
+
+there is no periodic tick: after every batch of events the actor works out the earliest moment
+its timers need it (the ack delay, the resend of an unanswered message, the next ping, the dead
+connection check, future salts, the rebinding and renewal of a temporary key) and publishes it.
+the timer coroutine waits for that moment on the session's `Clock` (`delayUntil`) and sends one
+`Tick`; a newer deadline replaces the wait. without a connection nothing is due and the session
+sleeps until an event comes. a tick that returned early (a reconnect, a new key) and left
+something due looks again 250 ms later instead of in a busy loop
 
 `close()` (and a fatal error) end the session in the actor: pending requests fail with
 `SessionClosedException`, the actor's connection and the one the connection loop is opening or

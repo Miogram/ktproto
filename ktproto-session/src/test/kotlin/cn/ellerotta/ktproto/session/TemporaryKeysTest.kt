@@ -25,7 +25,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -34,13 +33,6 @@ import kotlin.test.assertTrue
 /** perfect forward secrecy: temporary keys bound to the permanent key, against the fake server */
 class TemporaryKeysTest {
     private val random = SecureRandomSource()
-
-    /** a clock the test moves forward */
-    private class TestClock : Clock {
-        val now = AtomicLong(System.currentTimeMillis())
-
-        override fun nowMillis(): Long = now.get()
-    }
 
     private val init = object : ConnectionInit {
         override fun <R> wrap(function: TlFunction<R>): TlFunction<R> =
@@ -144,7 +136,7 @@ class TemporaryKeysTest {
         session.self()
         val first = server.boundKeys().keys.single()
         // 23.5 of 24 hours later the idle session has replaced its key
-        clock.now.addAndGet(RENEW_AHEAD_MILLIS)
+        clock.advance(RENEW_AHEAD_MILLIS)
         withTimeout(10_000) { while (server.count("bound temporary key") < 2) delay(20) }
         assertEquals(setup.permanent.id, session.self())
         val keys = server.boundKeys()
@@ -156,7 +148,7 @@ class TemporaryKeysTest {
         server.behaviour.answerDelayMillis = 1_000
         val call = async { session.self() }
         delay(200)
-        clock.now.addAndGet(24 * 3600 * 1000L)
+        clock.advance(24 * 3600 * 1000L)
         assertEquals(setup.permanent.id, call.await())
         assertEquals(3, server.count("bound temporary key"))
         session.close()
@@ -175,7 +167,7 @@ class TemporaryKeysTest {
         val calls = List(40) { i -> async { delay(i * 50L); session.self() } }
         delay(300)
         // half an hour before the end: the next key is made on another connection while calls run
-        clock.now.addAndGet(RENEW_AHEAD_MILLIS)
+        clock.advance(RENEW_AHEAD_MILLIS)
         assertEquals(List(40) { setup.permanent.id }, calls.awaitAll(), "no call lost")
         withTimeout(10_000) { while (server.count("bound temporary key") < 2) delay(20) }
         assertEquals(41, setup.callers.size, "no call ran twice")
@@ -199,7 +191,7 @@ class TemporaryKeysTest {
         session.self()
         delay(200)
         events.clear()
-        clock.now.addAndGet(RENEW_AHEAD_MILLIS)
+        clock.advance(RENEW_AHEAD_MILLIS)
         withTimeout(10_000) { while (events.none { it is SessionEvent.Connected }) delay(20) }
         // the report comes after the binding; the new session it started is covered by the report
         assertEquals(2, server.count("bound temporary key"))
