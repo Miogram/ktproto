@@ -64,6 +64,16 @@ class FakeSecretPeerTest {
     }
 
     @Test
+    fun aMessageGoesOutUnderTheRandomIdTheAppPicked() = oneClient { _, alice, peer ->
+        val id = fromPeer(alice, peer)
+        val sent = alice.chats.sendText(id, "picked", randomId = 4_242L)
+        assertEquals(4_242L, sent.randomId)
+        val answer = peer.next()
+        assertEquals("picked", answer.text)
+        assertEquals(4_242L, (answer.message as cn.ellerotta.ktproto.secret.types.DecryptedMessage).randomId)
+    }
+
+    @Test
     fun theClientAsksAndThePeerAcceptsOrDeclines() = oneClient { _, alice, peer ->
         val first = alice.chats.request(InputUser(peerId, 0))
         assertEquals(first.id, peer.awaitRequest())

@@ -320,8 +320,10 @@ public class SecretChats(
     /**
      * sends [text] with [entities] (dropped where the peer's layer lacks them), as a reply to the
      * message [replyToRandomId], self-destructing after [ttlSeconds] (the chat's ttl by default),
-     * without a notification when [silent]. the message takes its place in the sequence before it is
-     * sent: if sending fails it throws, but the message goes out with the next send or [flush]
+     * without a notification when [silent], under [randomId] (an app that keeps the message picks it
+     * first, so it knows the message also when sending throws). the message takes its place in the
+     * sequence before it is sent: if sending fails it throws, but the message goes out with the next
+     * send or [flush]
      */
     public suspend fun sendText(
         chatId: Int,
@@ -331,7 +333,8 @@ public class SecretChats(
         silent: Boolean = false,
         noWebpage: Boolean = false,
         ttlSeconds: Int? = null,
-    ): SentSecretMessage = sendMedia(chatId, null, null, text, entities, replyToRandomId, silent, noWebpage, ttlSeconds)
+        randomId: Long = random.nextLong(),
+    ): SentSecretMessage = sendMedia(chatId, null, null, text, entities, replyToRandomId, silent, noWebpage, ttlSeconds, randomId = randomId)
 
     /**
      * sends [media] with an optional caption [text]: media without a file (geo point, venue,
@@ -349,9 +352,9 @@ public class SecretChats(
         noWebpage: Boolean = false,
         ttlSeconds: Int? = null,
         groupedId: Long? = null,
+        randomId: Long = random.nextLong(),
     ): SentSecretMessage = locked {
         val record = ready(chatId)
-        val randomId = random.nextLong()
         val layer = record.layer
         val message = DecryptedMessage(
             noWebpage = noWebpage,
@@ -391,6 +394,7 @@ public class SecretChats(
         silent: Boolean = false,
         ttlSeconds: Int? = null,
         groupedId: Long? = null,
+        randomId: Long = random.nextLong(),
         onProgress: ((uploaded: Long, total: Long) -> Unit)? = null,
     ): SentSecretMessage {
         locked { ready(chatId) }
@@ -402,7 +406,7 @@ public class SecretChats(
             }
         }
         val upload = done ?: throw IllegalStateException("the upload ended without a file")
-        return sendMedia(chatId, media(upload.key), upload.file, text, entities, replyToRandomId, silent, ttlSeconds = ttlSeconds, groupedId = groupedId)
+        return sendMedia(chatId, media(upload.key), upload.file, text, entities, replyToRandomId, silent, ttlSeconds = ttlSeconds, groupedId = groupedId, randomId = randomId)
     }
 
     /** sets the self-destruct time of new messages in chat [chatId] for both sides, 0 for none */
