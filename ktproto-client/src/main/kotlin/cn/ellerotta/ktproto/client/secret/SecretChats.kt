@@ -931,7 +931,7 @@ public class SecretChats(
         record.oldFingerprint = 0
     }
 
-    private companion object {
+    internal companion object {
         /** what tdlib sends: 31 bytes, 32 with the tl length byte */
         const val RANDOM_BYTES = 31
 

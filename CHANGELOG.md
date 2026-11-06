@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `SecretChatsEdgeTest`: older layers' constructors, media and entities for older peers, a bad dh prime, unreadable stored chats, typing actions, messages after the end of a chat; kover leaves out the generated `cn.ellerotta.ktproto.secret` schema like the api schema (journal 0140)
 - `FakeSecretChats.peer(userId)`: `FakeSecretPeer`, a simulated secret chat client on the fake server for tests of an app with one client: it requests, accepts and declines chats, sends text, files and service actions, shows what the client sent decrypted, answers resends and re-keys (journal 0139)
 - secret chats re-key after more than 100 messages or a week, and on `SecretChats.rekey(chatId)`: request, accept, commit, abort and noop of https://core.telegram.org/api/end-to-end/pfs, concurrent requests resolved by the larger exchange_id, the old key kept until nothing can need it (journal 0138)
 - files in secret chats: `uploadSecretFile` and `SecretChats.sendFile` (one-time key and iv, aes-256-ige part by part, `inputEncryptedFileUploaded` / `inputEncryptedFileBigUploaded`), `downloadSecretFile` (fingerprint and size checked, decrypted in order), `SecretFileKey` and `secretFileKey()` of received media; the fake server stores, forwards and serves encrypted files (journal 0137)

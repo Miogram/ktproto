@@ -11,6 +11,8 @@ kover {
                     "cn.ellerotta.ktproto.api.*",
                     "cn.ellerotta.ktproto.mtproto.types",
                     "cn.ellerotta.ktproto.mtproto.functions",
+                    "cn.ellerotta.ktproto.secret",
+                    "cn.ellerotta.ktproto.secret.*",
                     "cn.ellerotta.ktproto.testing",
                 )
             }

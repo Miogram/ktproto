@@ -457,6 +457,8 @@ simulated peer
   visualization stays, messages go on both ways
 - `FakeSecretPeerTest`: one client against `FakeSecretPeer`: requests both ways, accept and
   decline, text, files and service actions both ways, re-keying started by either side
+- `SecretChatsEdgeTest`: older constructors normalized, media and entities for older layers, a bad
+  dh prime, an unreadable stored chat, a typing action, a message after the end of a chat
 - `SecretChatStorageTest`: the stored state round trips, wiping zeroes keys, file storage per
   chat, encrypted storage without keys in the clear, tampered, renamed and foreign files skipped
 

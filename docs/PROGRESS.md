@@ -357,3 +357,15 @@ simulated peer (journal 0139):
 BUILD SUCCESSFUL in 21s
 FakeSecretPeerTest tests 4 failed 0, SecretChatsTest 10/0, SecretFilesTest 4/0, SecretRekeyTest 3/0, SecretChatStorageTest 5/0, ktproto-testing 12/0
 ```
+
+full check (journal 0140):
+
+```
+./gradlew -p build-logic test
+BUILD SUCCESSFUL in 7s
+./gradlew build :koverXmlReport :koverHtmlReport :koverVerify :samples:r8-probe:assembleRelease :samples:r8-probe:assembleDebug
+BUILD SUCCESSFUL in 4m 20s
+tree shaking: ok, secret chat schema classes kept by r8: 0, release dex 343,524 bytes
+coverage TOTAL lines 93.5% (4906/5248) branches 72.8% (3288/4517)
+tests TOTAL 408 skipped 0 failed 0
+```
