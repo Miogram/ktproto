@@ -240,6 +240,7 @@ source: https://core.telegram.org/api/end-to-end, /api/end-to-end/seq_no, /api/e
 | kept messages | every sent `decryptedMessageLayer` until the other side's in_seq_no passes it; sent again encrypted with the key in use, a file as `inputEncryptedFile` of the stored file |
 | acknowledgement | pushed `updateNewEncryptedMessage`s with `messages.receivedQueue(max_qts)` after they are stored; the difference's by the next difference's qts |
 | random bytes | 31 in every `decryptedMessageLayer`, at least 15 required in received ones |
+| re-keying | after more than 100 uses of a key or a week with one use: `requestKey(exchange_id, g_a)`, `acceptKey(g_b, fingerprint)`, `commitKey` (last message under the old key), switch on the commit or the first message under the new key, `noop` back; concurrent requests: the smaller exchange_id gives way, equal ones both end; `abortKey` for bad values or a second exchange; the old key zeroed after the first message under the new one without a gap |
 | files | random key and iv per file, padded with random bytes to 16, aes-256-ige part by part (the iv after a part is its last cipher and plain block), `inputEncryptedFileUploaded(md5 of the encrypted file)` up to 10 mb, `inputEncryptedFileBigUploaded` above, fingerprint = md5(key + iv) folded; download through `inputEncryptedFileLocation`, fingerprint and padded size checked first |
 
 ## client

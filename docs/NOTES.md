@@ -190,6 +190,9 @@ see [decisions/](decisions/) for ADRs
   the other side never sees a hole for it; the call still throws, so the app can mark it pending
 - the difference's `new_encrypted_messages` carry no qts; they are acknowledged by the qts the next
   difference passes, as the end-to-end page allows, not with `messages.receivedQueue`
+- re-keying starts by itself on either side once a key has more than 100 uses (encrypted plus
+  decrypted) or is a week old: both sides count the same messages, so they often ask at once,
+  which the concurrent rule of the pfs page settles
 - a log out (`AuthorizationChanged(null)`) clears every chat: their keys belonged to the
   authorization
 

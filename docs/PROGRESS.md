@@ -341,3 +341,11 @@ files (journal 0137):
 BUILD SUCCESSFUL in 39s
 SecretFilesTest tests 4 failed 0, SecretChatsTest 10/0, SecretChatStorageTest 5/0
 ```
+
+re-keying (journal 0138):
+
+```
+./gradlew :ktproto-client:test --tests 'cn.ellerotta.ktproto.client.secret.*'
+BUILD SUCCESSFUL in 16s
+SecretRekeyTest tests 3 failed 0, SecretChatsTest 10/0, SecretFilesTest 4/0, SecretChatStorageTest 5/0
+```

@@ -448,6 +448,9 @@ exits with status 1 if anything failed
 - `SecretFilesTest`: a small and a big file through `sendFile`, the server holding them encrypted,
   download with the media's key, a stored file sent again by id, a wrong key or size refused, parts
   encrypted out of order equal to the whole
+- `SecretRekeyTest`: re-keying by one side, by both at once (requests held back by the server and
+  resent through the gap), and by itself after 110 messages; both sides end on one key, the
+  visualization stays, messages go on both ways
 - `SecretChatStorageTest`: the stored state round trips, wiping zeroes keys, file storage per
   chat, encrypted storage without keys in the clear, tampered, renamed and foreign files skipped
 

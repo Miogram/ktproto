@@ -366,6 +366,7 @@ public class SecretChats(
         )
         val outgoing = enqueue(record, message, file, silent)
         val result = deliverAll(record, outgoing)
+        rekeyIfDue(record)
         val date = when (result) {
             is SentEncryptedMessage -> result.date
             is SentEncryptedFile -> result.date
@@ -613,6 +614,7 @@ public class SecretChats(
 
     private suspend fun sendService(record: SecretChatRecord, action: TypeDecryptedMessageAction) {
         deliverAll(record, enqueue(record, DecryptedMessageService(random.nextLong(), action), null, false))
+        rekeyIfDue(record)
     }
 
     /** like [sendService] while handling updates: a failed send waits for the next one */
@@ -687,13 +689,17 @@ public class SecretChats(
         val record = records[chatId] ?: return log("chat $chatId: message for an unknown chat dropped")
         if (record.state != SecretChatState.Ready) return log("chat $chatId: message for a ${record.state} chat dropped")
         val fingerprint = SecretChatCrypto.fingerprintOf(bytes) ?: return log("chat $chatId: short message dropped")
-        val key = when (fingerprint) {
-            record.fingerprint -> record.key
-            record.oldFingerprint -> record.oldKey.takeIf { it.isNotEmpty() }
+        // a key this side accepted in a re-keying: the other side committed it, its commit may still be on the way
+        val accepted = record.rekey?.takeIf { it.stage == Rekey.ACCEPTED && it.fingerprint == fingerprint && it.key.isNotEmpty() }
+        val key = when {
+            fingerprint == record.fingerprint -> record.key
+            accepted != null -> accepted.key
+            fingerprint == record.oldFingerprint && record.oldKey.isNotEmpty() -> record.oldKey
             else -> null
         } ?: return log("chat $chatId: message with an unknown key dropped")
         val plain = SecretChatCrypto.decrypt(key, bytes, fromCreator = !record.creator)
             ?: return log("chat $chatId: message that fails msg_key or padding checks dropped")
+        if (accepted != null && key === accepted.key) switchKey(record, accepted.key)
         if (key === record.key) {
             record.keyUses++
             if (record.held.isEmpty()) forgetOldKey(record)
@@ -761,6 +767,7 @@ public class SecretChats(
         if (record.state != SecretChatState.Ready) return
         askForGap(record)
         save(record)
+        rekeyIfDue(record)
     }
 
     /** asks once per gap for the messages missing before the held ones */
@@ -807,10 +814,114 @@ public class SecretChats(
             is DecryptedMessageActionFlushHistory -> emit(SecretChatEvent.HistoryCleared(id))
             is DecryptedMessageActionNotifyLayer -> if (action.layer > record.peerLayer) record.peerLayer = action.layer
             is DecryptedMessageActionTyping -> emit(SecretChatEvent.Typing(id, action.action))
-            is DecryptedMessageActionRequestKey -> sendServiceQuietly(record, DecryptedMessageActionAbortKey(action.exchangeId))
-            is DecryptedMessageActionAcceptKey, is DecryptedMessageActionCommitKey, is DecryptedMessageActionAbortKey,
+            is DecryptedMessageActionRequestKey -> requestKey(record, action)
+            is DecryptedMessageActionAcceptKey -> acceptKey(record, action)
+            is DecryptedMessageActionCommitKey -> commitKey(record, action)
+            is DecryptedMessageActionAbortKey -> if (record.rekey?.exchangeId == action.exchangeId) endRekey(record)
             is DecryptedMessageActionNoop, is DecryptedMessageActionResend -> Unit
         }
+    }
+
+    // re-keying, https://core.telegram.org/api/end-to-end/pfs
+
+    /** starts re-keying chat [chatId] now unless one is already running; it also starts by itself after 100 messages or a week */
+    public suspend fun rekey(chatId: Int): Unit = locked {
+        val record = ready(chatId)
+        if (record.rekey == null) startRekey(record)
+    }
+
+    /** re-keys once the key encrypted or decrypted more than 100 messages, or is a week old and was used */
+    private suspend fun rekeyIfDue(record: SecretChatRecord) {
+        if (record.state != SecretChatState.Ready || record.rekey != null) return
+        val old = now() - record.keySince >= REKEY_SECONDS
+        if (record.keyUses > REKEY_MESSAGES || (old && record.keyUses > 0)) startRekey(record)
+    }
+
+    private suspend fun startRekey(record: SecretChatRecord) {
+        val exchangeId = random.nextLong()
+        val (a, gA) = SecretChatDh.newExponent(record.g, record.prime, ByteArray(0), random)
+        record.rekey = Rekey(exchangeId, Rekey.REQUESTED, a, ByteArray(0), 0)
+        save(record)
+        sendServiceQuietly(record, DecryptedMessageActionRequestKey(exchangeId, gA))
+    }
+
+    private suspend fun requestKey(record: SecretChatRecord, action: DecryptedMessageActionRequestKey) {
+        val current = record.rekey
+        if (current != null) {
+            if (current.stage == Rekey.ACCEPTED) return sendServiceQuietly(record, DecryptedMessageActionAbortKey(action.exchangeId))
+            // both asked at once: the smaller exchange_id gives way, equal ones both end, nothing is sent for either
+            when {
+                current.exchangeId > action.exchangeId -> return
+                current.exchangeId == action.exchangeId -> return endRekey(record)
+                else -> endRekey(record)
+            }
+        }
+        val (b, gB) = SecretChatDh.newExponent(record.g, record.prime, ByteArray(0), random)
+        val key = try {
+            SecretChatDh.sharedKey(action.gA, b, record.prime)
+        } catch (_: SecurityCheckException) {
+            log("chat ${record.id}: re-keying g_a failed the checks")
+            return sendServiceQuietly(record, DecryptedMessageActionAbortKey(action.exchangeId))
+        } finally {
+            b.fill(0)
+        }
+        val fingerprint = SecretChatCrypto.keyFingerprint(key)
+        record.rekey = Rekey(action.exchangeId, Rekey.ACCEPTED, ByteArray(0), key, fingerprint)
+        save(record)
+        sendServiceQuietly(record, DecryptedMessageActionAcceptKey(action.exchangeId, gB, fingerprint))
+    }
+
+    private suspend fun acceptKey(record: SecretChatRecord, action: DecryptedMessageActionAcceptKey) {
+        val current = record.rekey
+        if (current == null || current.stage != Rekey.REQUESTED || current.exchangeId != action.exchangeId) return
+        val key = try {
+            SecretChatDh.sharedKey(action.gB, current.exponent, record.prime)
+        } catch (_: SecurityCheckException) {
+            log("chat ${record.id}: re-keying g_b failed the checks")
+            endRekey(record)
+            return sendServiceQuietly(record, DecryptedMessageActionAbortKey(action.exchangeId))
+        }
+        val fingerprint = SecretChatCrypto.keyFingerprint(key)
+        if (fingerprint != action.keyFingerprint) {
+            key.fill(0)
+            log("chat ${record.id}: re-keying fingerprint mismatch")
+            endRekey(record)
+            return sendServiceQuietly(record, DecryptedMessageActionAbortKey(action.exchangeId))
+        }
+        // the commit is the last message under the old key, everything after it uses the new one
+        sendServiceQuietly(record, DecryptedMessageActionCommitKey(action.exchangeId, fingerprint))
+        switchKey(record, key)
+    }
+
+    private suspend fun commitKey(record: SecretChatRecord, action: DecryptedMessageActionCommitKey) {
+        val current = record.rekey
+        if (current == null || current.stage != Rekey.ACCEPTED || current.exchangeId != action.exchangeId) return
+        if (current.fingerprint != action.keyFingerprint) return abort(record, "re-keying commit names another key")
+        switchKey(record, current.key)
+        if (record.held.isEmpty()) forgetOldKey(record)
+        // the other side drops the old key once something arrives under the new one
+        sendServiceQuietly(record, DecryptedMessageActionNoop)
+    }
+
+    /** the new [key] takes over, the old one stays until no message can need it */
+    private suspend fun switchKey(record: SecretChatRecord, key: ByteArray) {
+        record.oldKey.fill(0)
+        record.oldKey = record.key
+        record.oldFingerprint = record.fingerprint
+        record.key = key
+        record.fingerprint = SecretChatCrypto.keyFingerprint(key)
+        record.keyUses = 0
+        record.keySince = now()
+        record.rekey?.exponent?.fill(0)
+        record.rekey = null
+        save(record)
+        log("chat ${record.id}: re-keyed")
+    }
+
+    private suspend fun endRekey(record: SecretChatRecord) {
+        record.rekey?.let { it.exponent.fill(0); it.key.fill(0) }
+        record.rekey = null
+        save(record)
     }
 
     private fun forgetOldKey(record: SecretChatRecord) {
@@ -826,6 +937,12 @@ public class SecretChats(
 
         /** "clients are required to check that there are at least 15 random bytes", https://core.telegram.org/constructor/decryptedMessageLayer */
         const val MIN_RANDOM_BYTES = 15
+
+        /** "once a key has been used to decrypt and encrypt more than 100 messages" */
+        const val REKEY_MESSAGES = 100
+
+        /** "or has been in use for more than one week" */
+        const val REKEY_SECONDS = 7 * 24 * 3600L
 
         /** a resend request for more messages than this is not answered */
         const val MAX_RESEND = 1000
