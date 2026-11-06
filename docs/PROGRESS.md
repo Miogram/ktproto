@@ -349,3 +349,11 @@ re-keying (journal 0138):
 BUILD SUCCESSFUL in 16s
 SecretRekeyTest tests 3 failed 0, SecretChatsTest 10/0, SecretFilesTest 4/0, SecretChatStorageTest 5/0
 ```
+
+simulated peer (journal 0139):
+
+```
+./gradlew :ktproto-client:test --tests 'cn.ellerotta.ktproto.client.secret.*' :ktproto-testing:test
+BUILD SUCCESSFUL in 21s
+FakeSecretPeerTest tests 4 failed 0, SecretChatsTest 10/0, SecretFilesTest 4/0, SecretRekeyTest 3/0, SecretChatStorageTest 5/0, ktproto-testing 12/0
+```

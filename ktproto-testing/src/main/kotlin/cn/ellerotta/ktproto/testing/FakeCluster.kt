@@ -408,6 +408,7 @@ public class FakeCluster(
     }
 
     override fun close() {
+        secretChats.close()
         servers.forEach { it.close() }
         cdn?.close()
     }

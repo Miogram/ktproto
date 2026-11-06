@@ -240,6 +240,10 @@ exits with status 1 if anything failed
 
 `./gradlew :ktproto-testing:test`
 
+the secret chat side of the fake (`FakeSecretChats`, `FakeSecretPeer`) is exercised by the
+`ktproto-client` secret chat tests: two real clients through it, and one client against the
+simulated peer
+
 - `FakeServerHandshakeTest`: full handshake over loopback TCP for every transport, plain and
   obfuscated; `dh_gen_retry`; `-444` on a wrong DC id
 - `SessionBehaviour.notFoundOnce` answers the next encrypted message with -404 although the key
@@ -451,6 +455,8 @@ exits with status 1 if anything failed
 - `SecretRekeyTest`: re-keying by one side, by both at once (requests held back by the server and
   resent through the gap), and by itself after 110 messages; both sides end on one key, the
   visualization stays, messages go on both ways
+- `FakeSecretPeerTest`: one client against `FakeSecretPeer`: requests both ways, accept and
+  decline, text, files and service actions both ways, re-keying started by either side
 - `SecretChatStorageTest`: the stored state round trips, wiping zeroes keys, file storage per
   chat, encrypted storage without keys in the clear, tampered, renamed and foreign files skipped
 

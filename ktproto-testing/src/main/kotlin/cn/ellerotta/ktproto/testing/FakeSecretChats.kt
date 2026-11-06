@@ -43,6 +43,7 @@ import cn.ellerotta.ktproto.crypto.DhChecks
 import cn.ellerotta.ktproto.crypto.toFixedBytes
 import cn.ellerotta.ktproto.tl.TlWriter
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.random.Random
 
@@ -87,6 +88,19 @@ public class FakeSecretChats internal constructor(
     }
 
     private class StoredFile(val file: EncryptedFile, val bytes: ByteArray)
+
+    private val peers = ConcurrentHashMap<Long, FakeSecretPeer>()
+
+    /**
+     * user [userId] as a simulated secret chat client without a connection, for tests of an app
+     * that runs one client: it requests, accepts, sends and reads like a second account would,
+     * see [FakeSecretPeer]
+     */
+    public fun peer(userId: Long): FakeSecretPeer = peers.getOrPut(userId) { FakeSecretPeer(this, userId) }
+
+    internal fun close() {
+        peers.values.forEach { it.close() }
+    }
 
     private val lock = Any()
     private val chats = HashMap<Int, Chat>()
@@ -158,8 +172,9 @@ public class FakeSecretChats internal constructor(
     /** the other member of [chat] */
     private fun Chat.other(userId: Long) = if (userId == adminId) participantId else adminId
 
-    /** an update for user [userId] at once on its connections, or for its next difference */
+    /** an update for user [userId] at once on its connections, or for its next difference; a simulated peer takes it directly */
     private suspend fun deliver(userId: Long, update: TypeUpdate) {
+        peers[userId]?.let { return it.take(update) }
         val pushed = Updates(listOf(update), emptyList(), emptyList(), now(), 0)
         val keys = keysOf(userId)
         var reached = 0
@@ -172,6 +187,7 @@ public class FakeSecretChats internal constructor(
 
     /** relays [message] to user [userId] with the next qts of its box */
     private suspend fun relay(userId: Long, message: TypeEncryptedMessage) {
+        peers[userId]?.let { return it.take(UpdateNewEncryptedMessage(message, 0)) }
         val qts = synchronized(lock) {
             val box = boxes.getOrPut(userId) { Box() }
             box.qts += 1
@@ -209,50 +225,17 @@ public class FakeSecretChats internal constructor(
             val call = RequestEncryption.decode(request)
             val admin = account(authKeyId) ?: return@on FakeAnswer.Error(401, "AUTH_KEY_UNREGISTERED")
             val participant = (call.userId as? InputUser)?.userId ?: return@on FakeAnswer.Error(400, "USER_ID_INVALID")
-            if (participant == admin) return@on FakeAnswer.Error(400, "USER_ID_INVALID")
-            if (call.gA.size != 256) return@on FakeAnswer.Error(400, "DH_G_A_INVALID")
-            val chat = synchronized(lock) {
-                var id: Int
-                do id = random.nextInt(1, Int.MAX_VALUE) while (chats.containsKey(id))
-                Chat(id, random.nextLong(), admin, participant, now(), call.gA).also { chats[id] = it }
-            }
-            deliver(participant, UpdateEncryption(EncryptedChatRequested(id = chat.id, accessHash = chat.accessHash, date = chat.date, adminId = admin, participantId = participant, gA = chat.gA), now()))
-            FakeAnswer.Result(EncryptedChatWaiting(chat.id, chat.accessHash, chat.date, admin, participant))
+            requestAs(admin, participant, call.gA)
         }
         rpc.on(AcceptEncryption.CONSTRUCTOR_ID) { request ->
             val call = AcceptEncryption.decode(request)
             val user = account(authKeyId) ?: return@on FakeAnswer.Error(401, "AUTH_KEY_UNREGISTERED")
-            val chat = chatOf(call.peer, user) ?: return@on CHAT_ID_INVALID
-            val error = synchronized(lock) {
-                when {
-                    user != chat.participantId -> CHAT_ID_INVALID
-                    chat.state == State.Ready -> FakeAnswer.Error(400, "ENCRYPTION_ALREADY_ACCEPTED")
-                    chat.state == State.Discarded -> FakeAnswer.Error(400, "ENCRYPTION_ALREADY_DECLINED")
-                    call.gB.size != 256 -> FakeAnswer.Error(400, "DH_G_B_INVALID")
-                    else -> {
-                        chat.state = State.Ready
-                        null
-                    }
-                }
-            }
-            if (error != null) return@on error
-            deliver(chat.adminId, UpdateEncryption(EncryptedChat(chat.id, chat.accessHash, chat.date, chat.adminId, chat.participantId, call.gB, call.keyFingerprint), now()))
-            FakeAnswer.Result(EncryptedChat(chat.id, chat.accessHash, chat.date, chat.adminId, chat.participantId, chat.gA, call.keyFingerprint))
+            acceptAs(user, call.peer, call.gB, call.keyFingerprint)
         }
         rpc.on(DiscardEncryption.CONSTRUCTOR_ID) { request ->
             val call = DiscardEncryption.decode(request)
             val user = account(authKeyId) ?: return@on FakeAnswer.Error(401, "AUTH_KEY_UNREGISTERED")
-            val chat = synchronized(lock) { chats[call.chatId]?.takeIf { user == it.adminId || user == it.participantId } }
-                ?: return@on CHAT_ID_INVALID
-            val wasOpen = synchronized(lock) {
-                (chat.state != State.Discarded).also {
-                    chat.state = State.Discarded
-                    chat.historyDeleted = call.deleteHistory
-                }
-            }
-            if (!wasOpen) return@on FakeAnswer.Error(400, "ENCRYPTION_ALREADY_DECLINED")
-            deliver(chat.other(user), UpdateEncryption(EncryptedChatDiscarded(historyDeleted = call.deleteHistory, id = chat.id), now()))
-            raw { writeBool(true) }
+            discardAs(user, call.chatId, call.deleteHistory)
         }
         rpc.on(SendEncrypted.CONSTRUCTOR_ID) { request ->
             val call = SendEncrypted.decode(request)
@@ -285,16 +268,12 @@ public class FakeSecretChats internal constructor(
         rpc.on(SetEncryptedTyping.CONSTRUCTOR_ID) { request ->
             val call = SetEncryptedTyping.decode(request)
             val user = account(authKeyId) ?: return@on FakeAnswer.Error(401, "AUTH_KEY_UNREGISTERED")
-            val chat = chatOf(call.peer, user) ?: return@on CHAT_ID_INVALID
-            if (call.typing) deliver(chat.other(user), UpdateEncryptedChatTyping(chat.id))
-            raw { writeBool(true) }
+            typingAs(user, call.peer, call.typing)
         }
         rpc.on(ReadEncryptedHistory.CONSTRUCTOR_ID) { request ->
             val call = ReadEncryptedHistory.decode(request)
             val user = account(authKeyId) ?: return@on FakeAnswer.Error(401, "AUTH_KEY_UNREGISTERED")
-            val chat = chatOf(call.peer, user) ?: return@on CHAT_ID_INVALID
-            deliver(chat.other(user), UpdateEncryptedMessagesRead(chat.id, call.maxDate, now()))
-            raw { writeBool(true) }
+            readAs(user, call.peer, call.maxDate)
         }
         rpc.on(ReceivedQueue.CONSTRUCTOR_ID) { request ->
             val call = ReceivedQueue.decode(request)
@@ -313,6 +292,68 @@ public class FakeSecretChats internal constructor(
     /** relays an encrypted message of the caller in [peer]'s chat to the other side */
     private suspend fun FakeCall.send(peer: InputEncryptedChat, randomId: Long, data: ByteArray, service: Boolean, file: TypeEncryptedFile? = null): FakeAnswer {
         val user = account(authKeyId) ?: return FakeAnswer.Error(401, "AUTH_KEY_UNREGISTERED")
+        return sendAs(user, peer, randomId, data, service, file)
+    }
+
+    // what the rpc handlers do for a user, shared with the simulated peers
+
+    internal suspend fun requestAs(admin: Long, participant: Long, gA: ByteArray): FakeAnswer {
+        if (participant == admin) return FakeAnswer.Error(400, "USER_ID_INVALID")
+        if (gA.size != 256) return FakeAnswer.Error(400, "DH_G_A_INVALID")
+        val chat = synchronized(lock) {
+            var id: Int
+            do id = random.nextInt(1, Int.MAX_VALUE) while (chats.containsKey(id))
+            Chat(id, random.nextLong(), admin, participant, now(), gA).also { chats[id] = it }
+        }
+        deliver(participant, UpdateEncryption(EncryptedChatRequested(id = chat.id, accessHash = chat.accessHash, date = chat.date, adminId = admin, participantId = participant, gA = chat.gA), now()))
+        return FakeAnswer.Result(EncryptedChatWaiting(chat.id, chat.accessHash, chat.date, admin, participant))
+    }
+
+    internal suspend fun acceptAs(user: Long, peer: InputEncryptedChat, gB: ByteArray, keyFingerprint: Long): FakeAnswer {
+        val chat = chatOf(peer, user) ?: return CHAT_ID_INVALID
+        val error = synchronized(lock) {
+            when {
+                user != chat.participantId -> CHAT_ID_INVALID
+                chat.state == State.Ready -> FakeAnswer.Error(400, "ENCRYPTION_ALREADY_ACCEPTED")
+                chat.state == State.Discarded -> FakeAnswer.Error(400, "ENCRYPTION_ALREADY_DECLINED")
+                gB.size != 256 -> FakeAnswer.Error(400, "DH_G_B_INVALID")
+                else -> {
+                    chat.state = State.Ready
+                    null
+                }
+            }
+        }
+        if (error != null) return error
+        deliver(chat.adminId, UpdateEncryption(EncryptedChat(chat.id, chat.accessHash, chat.date, chat.adminId, chat.participantId, gB, keyFingerprint), now()))
+        return FakeAnswer.Result(EncryptedChat(chat.id, chat.accessHash, chat.date, chat.adminId, chat.participantId, chat.gA, keyFingerprint))
+    }
+
+    internal suspend fun discardAs(user: Long, chatId: Int, deleteHistory: Boolean): FakeAnswer {
+        val chat = synchronized(lock) { chats[chatId]?.takeIf { user == it.adminId || user == it.participantId } } ?: return CHAT_ID_INVALID
+        val wasOpen = synchronized(lock) {
+            (chat.state != State.Discarded).also {
+                chat.state = State.Discarded
+                chat.historyDeleted = deleteHistory
+            }
+        }
+        if (!wasOpen) return FakeAnswer.Error(400, "ENCRYPTION_ALREADY_DECLINED")
+        deliver(chat.other(user), UpdateEncryption(EncryptedChatDiscarded(historyDeleted = deleteHistory, id = chat.id), now()))
+        return raw { writeBool(true) }
+    }
+
+    internal suspend fun typingAs(user: Long, peer: InputEncryptedChat, typing: Boolean): FakeAnswer {
+        val chat = chatOf(peer, user) ?: return CHAT_ID_INVALID
+        if (typing) deliver(chat.other(user), UpdateEncryptedChatTyping(chat.id))
+        return raw { writeBool(true) }
+    }
+
+    internal suspend fun readAs(user: Long, peer: InputEncryptedChat, maxDate: Int): FakeAnswer {
+        val chat = chatOf(peer, user) ?: return CHAT_ID_INVALID
+        deliver(chat.other(user), UpdateEncryptedMessagesRead(chat.id, maxDate, now()))
+        return raw { writeBool(true) }
+    }
+
+    internal suspend fun sendAs(user: Long, peer: InputEncryptedChat, randomId: Long, data: ByteArray, service: Boolean, file: TypeEncryptedFile?): FakeAnswer {
         val chat = chatOf(peer, user) ?: return CHAT_ID_INVALID
         when (chat.state) {
             State.Discarded -> return FakeAnswer.Error(400, "ENCRYPTION_DECLINED")

@@ -153,7 +153,7 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
       resends, ttl, read, typing, storage (memory, file, encrypted, android), updates wiring
 - [x] encrypted files: upload and download with their own keys
 - [x] re-keying after 100 messages or a week, concurrent requests
-- [ ] fake server support with a simulated peer (`FakeSecretPeer`), two-client tests
+- [x] fake server support with a simulated peer (`FakeSecretPeer`), two-client tests
 
 ## M17. publishing
 
