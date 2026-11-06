@@ -92,9 +92,9 @@ cd ../ktproto-poc && ./gradlew :app:testSandboxDebugUnitTest :app:assembleSandbo
 | `ktproto-api` | generated api schema (`schema/api.tl`, layer constant `LAYER`) |
 | `ktproto-secret` | generated end-to-end schema of secret chats (`schema/secret.tl`, layer 144, package `cn.ellerotta.ktproto.secret`) |
 | `ktproto-session` | auth key exchange, the encrypted session actor (msg_id, seq_no, salts, acks, resends) |
-| `ktproto-client` | `TelegramClient`, `ClientConfig`, session storage (plain and encrypted), `updates()`, `UpdatesManager`, `PeerCache`, downloads, `checkPassword`, push (`registerPushDevice`, `PushNotification`), deep links (`parseTelegramLink`, `TelegramLink`) |
-| `ktproto-android` | android library: `androidClientConfig`, keystore key, encrypted `androidSessionStorage` and `androidPeerStorage`, `watchNetwork` |
-| `ktproto-testing` | `FakeCluster` (fake dcs on loopback), `FakeTelegramServer` (`rpc.on`, `push` to the last active connection, `dropConnections`), `FakeUpdates` (update boxes, dialogs, history, min group members), `FakePush` (registered devices, encrypted fcm data), fixtures |
+| `ktproto-client` | `TelegramClient`, `ClientConfig`, session storage (plain and encrypted), `updates()`, `UpdatesManager`, `PeerCache`, downloads, `checkPassword`, push (`registerPushDevice`, `PushNotification`), deep links (`parseTelegramLink`, `TelegramLink`), secret chats (`client.secret`: `SecretChats`, `SecretChatStorage`) |
+| `ktproto-android` | android library: `androidClientConfig`, keystore key, encrypted `androidSessionStorage`, `androidPeerStorage` and `androidSecretChatStorage`, `watchNetwork` |
+| `ktproto-testing` | `FakeCluster` (fake dcs on loopback), `FakeTelegramServer` (`rpc.on`, `push` to the last active connection, `dropConnections`), `FakeUpdates` (update boxes, dialogs, history, min group members), `FakePush` (registered devices, encrypted fcm data), `FakeSecretChats` (secret chats between accounts, qts boxes), fixtures |
 | `integration-tests` | `AuthKeyExchangeIT`, `ClientIT` against the real test dcs |
 | `samples/r8-probe` | app calling one method, proves tree shaking |
 | `build-logic` | convention plugins (`ktproto.version` generates `KtprotoVersion` from `gradle.properties` and git) and the tl parser and generator (`cn/ellerotta/ktproto/build/tl`) |

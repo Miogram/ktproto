@@ -227,6 +227,20 @@ source: https://core.telegram.org/mtproto/service_messages#deferred-connection-c
   key exchange of the next temporary key on its own connection is no api call, and the binding
   on it comes only after the session moved there
 
+## secret chats
+
+source: https://core.telegram.org/api/end-to-end, /api/end-to-end/seq_no, /api/end-to-end/pfs
+
+| piece | implementation |
+|-------|----------------|
+| creation | `messages.getDhConfig(version, 256)`, p and g checked once per prime; a = own random xor the server's; `messages.requestEncryption(user, random_id, g_a)`; the `encryptedChat` update's `g_b` gives the key, its fingerprint must equal the server's or the chat is discarded |
+| acceptance | `encryptedChatRequested` -> `Requested`; `messages.acceptEncryption(g_b, fingerprint)`; the echoed fingerprint is checked |
+| layer | ktproto speaks 144; the peer's layer starts at 46 and rises with every `decryptedMessageLayer.layer` and `decryptedMessageActionNotifyLayer` (also wrapped in a layer 8 `decryptedMessageService`); messages go out with max(73, min(144, peer)) in that layer's constructors; `notifyLayer(144)` right after the key exchange |
+| sequence numbers | raw counters from 0, sent as `2 * raw + x` (x = 1 for the creator's out_seq_no, 0 for its in_seq_no, the other way for the participant), given when the message is created; wrong parity, an in_seq_no going back or past the own out_seq_no abort the chat; out_seq_no below the next is a repeat (dropped), above it is held and the gap asked for once with `decryptedMessageActionResend` (wire numbers), resend requests answered at once from the kept messages |
+| kept messages | every sent `decryptedMessageLayer` until the other side's in_seq_no passes it; sent again encrypted with the key in use, a file as `inputEncryptedFile` of the stored file |
+| acknowledgement | pushed `updateNewEncryptedMessage`s with `messages.receivedQueue(max_qts)` after they are stored; the difference's by the next difference's qts |
+| random bytes | 31 in every `decryptedMessageLayer`, at least 15 required in received ones |
+
 ## client
 
 source: https://core.telegram.org/api/invoking, /api/datacenter, /api/errors, /api/files

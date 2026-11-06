@@ -433,6 +433,21 @@ exits with status 1 if anything failed
   moved to the front and bad addresses refused; `forgetLogin` emits `AuthorizationChanged(null)`
   and leaves no user and no secret in the storage
 
+### ktproto-client secret chats
+
+`./gradlew :ktproto-client:test --tests 'cn.ellerotta.ktproto.client.secret.*'`
+
+- `SecretChatsTest`: two logged in clients on one `FakeCluster`, each with an `UpdatesManager`
+  and `SecretChats`: request and accept agree on fingerprint, visualization and layer 144;
+  messages both ways in order with entities, silent and replies, acknowledged with
+  `messages.receivedQueue`; decline; discard with history (`ENCRYPTION_DECLINED` afterwards);
+  a message lost by the server is asked for with `decryptedMessageActionResend` and the three
+  arrive in order; repeated and tampered messages dropped; ttl, read, screenshot, delete, clear
+  history, typing and read history; a restart over `FileSecretChatStorage`; messages and a request
+  missed while offline come with `updates.getDifference`
+- `SecretChatStorageTest`: the stored state round trips, wiping zeroes keys, file storage per
+  chat, encrypted storage without keys in the clear, tampered, renamed and foreign files skipped
+
 ## integration tests (telegram test servers)
 
 `./gradlew :integration-tests:integrationTest`

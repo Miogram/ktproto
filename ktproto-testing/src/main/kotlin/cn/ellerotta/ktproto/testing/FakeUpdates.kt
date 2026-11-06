@@ -28,6 +28,7 @@ import cn.ellerotta.ktproto.api.types.PeerChannel
 import cn.ellerotta.ktproto.api.types.PeerChat
 import cn.ellerotta.ktproto.api.types.PeerNotifySettings
 import cn.ellerotta.ktproto.api.types.PeerUser
+import cn.ellerotta.ktproto.api.types.TypeEncryptedMessage
 import cn.ellerotta.ktproto.api.types.TypeInputPeer
 import cn.ellerotta.ktproto.api.types.TypePeer
 import cn.ellerotta.ktproto.api.types.TypeUpdate
@@ -96,9 +97,12 @@ public class FakeUpdates internal constructor(
     public var pts: Int = 1
         private set
 
-    /** qts of the common box */
+    /** qts of the common box, for keys without a qts box of their own */
     public var qts: Int = 0
         private set
+
+    /** the qts box of each key: the secret chats' encrypted messages, set by [FakeCluster] */
+    internal var qtsBox: QtsBox? = null
 
     /** seq of the `updates` containers pushed so far */
     public var seq: Int = 0
@@ -292,12 +296,12 @@ public class FakeUpdates internal constructor(
         }
         on(GetState.CONSTRUCTOR_ID) {
             stateRequests.incrementAndGet()
-            FakeAnswer.Result(synchronized(lock) { state() })
+            FakeAnswer.Result(synchronized(lock) { state(authKeyId) })
         }
         on(GetDifference.CONSTRUCTOR_ID) { request ->
             val call = GetDifference.decode(request)
             if (differenceDelayMillis > 0) delay(differenceDelayMillis)
-            FakeAnswer.Result(difference(call))
+            FakeAnswer.Result(difference(call, authKeyId))
         }
         on(GetChannelDifference.CONSTRUCTOR_ID) { request ->
             channelDifference(GetChannelDifference.decode(request))
@@ -430,13 +434,17 @@ public class FakeUpdates internal constructor(
         else -> PeerUser(0)
     }
 
-    private fun state() = State(pts = pts, qts = qts, date = now(), seq = seq, unreadCount = 0)
+    private fun qtsOf(authKeyId: Long) = qtsBox?.qts(authKeyId) ?: qts
 
-    private fun difference(request: GetDifference) = synchronized(lock) {
+    private fun state(authKeyId: Long) = State(pts = pts, qts = qtsOf(authKeyId), date = now(), seq = seq, unreadCount = 0)
+
+    private fun difference(request: GetDifference, authKeyId: Long) = synchronized(lock) {
         differenceRequests += request.pts
         val missing = events.filter { it.pts > request.pts }
+        // the qts passed acknowledges the encrypted messages up to it, https://core.telegram.org/api/end-to-end#working-with-an-update-box
+        val (encrypted, secretUpdates) = qtsBox?.since(authKeyId, request.qts) ?: (emptyList<TypeEncryptedMessage>() to emptyList())
         when {
-            missing.isEmpty() && tooLongChannels.isEmpty() -> DifferenceEmpty(date = now(), seq = seq)
+            missing.isEmpty() && tooLongChannels.isEmpty() && encrypted.isEmpty() && secretUpdates.isEmpty() -> DifferenceEmpty(date = now(), seq = seq)
             pts - request.pts > tooLongAfter -> DifferenceTooLong(pts)
             else -> {
                 val slice = missing.take(sliceSize)
@@ -447,10 +455,10 @@ public class FakeUpdates internal constructor(
                     val tooLong = tooLongChannels.toList()
                     tooLongChannels.clear()
                     val chats = tooLong.mapNotNull { channels[it.channelId] }.map(::channelOf)
-                    Difference(messages, emptyList(), others + tooLong, chats, users, state())
+                    Difference(messages, encrypted, others + tooLong + secretUpdates, chats, users, state(authKeyId))
                 } else {
-                    val intermediate = State(pts = slice.last().pts, qts = qts, date = now(), seq = seq, unreadCount = 0)
-                    DifferenceSlice(messages, emptyList(), others, emptyList(), users, intermediate)
+                    val intermediate = State(pts = slice.last().pts, qts = qtsOf(authKeyId), date = now(), seq = seq, unreadCount = 0)
+                    DifferenceSlice(messages, encrypted, others + secretUpdates, emptyList(), users, intermediate)
                 }
             }
         }
@@ -494,4 +502,16 @@ public class FakeUpdates internal constructor(
         }
         FakeAnswer.Result(answer)
     }
+}
+
+/** the qts box of each key, where encrypted messages wait until they are acknowledged */
+internal interface QtsBox {
+    /** the qts of the account of [authKeyId] */
+    fun qts(authKeyId: Long): Int
+
+    /**
+     * the encrypted messages after [qts] and the secret chat updates no push reached, for
+     * `updates.getDifference`; the messages up to [qts] count as acknowledged
+     */
+    fun since(authKeyId: Long, qts: Int): Pair<List<TypeEncryptedMessage>, List<TypeUpdate>>
 }

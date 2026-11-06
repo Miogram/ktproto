@@ -265,15 +265,27 @@ public class FakeTelegramServer(
      * connection is closed the update is lost, a client catches up with `updates.getDifference`
      */
     public suspend fun push(update: TlObject) {
-        updatesConnections.values.toSet().filter { it in connections }.forEach {
-            // a connection closing right now loses the update, as on telegram
-            try {
-                it.push(update)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                events += "push lost: ${e.message}"
-            }
+        updatesConnections.values.toSet().filter { it in connections }.forEach { deliver(it, update) }
+    }
+
+    /**
+     * pushes [update] like [push] but only for the permanent keys [authKeyIds], as telegram does
+     * with what concerns one account or one device; returns the number of connections it went to
+     */
+    public suspend fun pushTo(authKeyIds: Set<Long>, update: TlObject): Int {
+        val targets = updatesConnections.filterKeys { it in authKeyIds }.values.toSet().filter { it in connections }
+        targets.forEach { deliver(it, update) }
+        return targets.size
+    }
+
+    private suspend fun deliver(connection: ServerConnection, update: TlObject) {
+        // a connection closing right now loses the update, as on telegram
+        try {
+            connection.push(update)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            events += "push lost: ${e.message}"
         }
     }
 

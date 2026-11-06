@@ -50,7 +50,7 @@ for android (minSdk 31), built to be tree-shakeable
 | `ktproto-api` | generated telegram api schema |
 | `ktproto-secret` | generated end-to-end schema of secret chat contents |
 | `ktproto-session` | auth key exchange, encrypted session |
-| `ktproto-client` | `TelegramClient`, storage, updates, peer cache, downloads |
+| `ktproto-client` | `TelegramClient`, storage, updates, peer cache, downloads, secret chats |
 | `ktproto-android` | android library with device config, session and peer storage and a network watcher |
 | `ktproto-testing` | fake server and test fixtures |
 
@@ -124,6 +124,16 @@ airplane mode) instead of waiting out the reconnect backoff or a ping timeout:
 ```kotlin
 val watcher = client.watchNetwork(context)   // ACCESS_NETWORK_STATE comes with the library manifest
 watcher.close()                               // stop watching, e.g. on logout or with the client
+```
+
+secret chats (https://core.telegram.org/api/end-to-end) follow the same manager:
+
+```kotlin
+val secret = SecretChats(client, androidSecretChatStorage(context))
+scope.launch { secret.events.collect { event -> println(event) } }   // NewMessage, ChatChanged, ...
+secret.start(updates)                                                 // before updates.start()
+val chat = secret.request(inputUser)                                  // Waiting until accepted
+secret.sendText(chat.id, "hello")                                     // once it is Ready
 ```
 
 errors are typed: `RpcException` (with `FloodWaitException`, `MigrateException`),

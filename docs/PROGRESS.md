@@ -321,3 +321,15 @@ crypto (journal 0135):
 BUILD SUCCESSFUL in 1m 29s
 ktproto-crypto tests 39 failed 0 (SecretChatCryptoTest 12)
 ```
+
+state machine, storage, updates, fake server (journal 0136):
+
+```
+./gradlew :ktproto-client:test --tests 'cn.ellerotta.ktproto.client.secret.*' :ktproto-android:compileDebugKotlin
+BUILD SUCCESSFUL in 34s
+SecretChatsTest tests 10 failed 0, SecretChatStorageTest 5/0
+
+./gradlew :ktproto-testing:test :ktproto-client:test
+BUILD SUCCESSFUL in 2m 2s
+ktproto-testing tests 12 failed 0, ktproto-client 164/0
+```

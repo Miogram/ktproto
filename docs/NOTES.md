@@ -177,6 +177,22 @@ see [decisions/](decisions/) for ADRs
   the functions (ADR 0002). `SLOWMODE_WAIT_X` goes to the caller like telegram android does
   (`discardResponse = false`); tdlib delays it, but a slowmode belongs to one chat and the app shows it
 
+## secret chats
+
+- mtproto 2.0 only: clients older than layer 73 (2017) send mtproto 1.0, which ktproto does not
+  decrypt, so their messages are dropped; the end-to-end page itself calls 1.0 deprecated
+- the layer sent is max(73, min(144, peer)), as tdlib does, not ktproto's own 144: a peer that has
+  not announced its layer yet still decodes the message
+- `SecretChats` serialises every call and update under one lock instead of `invokeAfterMsgs`
+  chains: a send waits for the previous one's answer, which keeps the server's order and is fast
+  enough for a chat
+- a send that fails (network) keeps its sequence number and goes out before the next message, so
+  the other side never sees a hole for it; the call still throws, so the app can mark it pending
+- the difference's `new_encrypted_messages` carry no qts; they are acknowledged by the qts the next
+  difference passes, as the end-to-end page allows, not with `messages.receivedQueue`
+- a log out (`AuthorizationChanged(null)`) clears every chat: their keys belonged to the
+  authorization
+
 ## publishing
 
 - `maven-publish` lives in the convention plugins: `ktproto.kotlin-library` publishes the java
@@ -301,6 +317,11 @@ done for every module before the first release
 - encrypted messages: auth_key_id, msg_key (constant time), length and 12 to 1024 bytes of
   padding, msg_id parity, session_id, replays dropped by a window of recent msg_ids. a failed
   check discards the message and reconnects
+- secret chats (journal 0136): a message whose key, `msg_key`, padding, random bytes or tl does not
+  check out is dropped and logged, never shown; a sequence number of the wrong parity, an
+  `in_seq_no` that goes back or past what this side sent, an unanswerable resend request and a key
+  fingerprint that differs from the server's abort the chat as the seq_no and end-to-end pages
+  require; keys of discarded chats are zeroed; chat state on disk is encrypted on android
 - secret chat messages (journal 0135): the key fingerprint, `msg_key` (constant time, over the
   padding too), the length and 12 to 1024 bytes of padding are checked before anything is decoded;
   the dh `p` and `g` of `messages.getDhConfig` and every `g_a` and `g_b` (also of re-keying) get the

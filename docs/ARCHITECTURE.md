@@ -161,6 +161,25 @@ disconnect() before connect() is done --> connect() fails with SessionClosedExce
 close() while offline --> waiting calls fail with SessionClosedException
 ```
 
+## secret chats
+
+```
+UpdatesManager.events (Batch: pushed and difference updates) --+
+SecretChats.handle(update) ------------------------------------+--> SecretChats (one lock) --> SecretChatStorage (a record per chat)
+app: request / accept / send* / setTtl / ... ------------------+        |   messages.*Encryption*, sendEncrypted*, receivedQueue
+                                                                        +--> events (SecretChatEvent), chats (StateFlow<List<SecretChat>>)
+```
+
+`SecretChats` lives in `cn.ellerotta.ktproto.client.secret`, outside `TelegramClient`, and is the
+only user of the `ktproto-secret` schema, so an app without secret chats keeps none of it. one
+mutex guards every chat: updates and the app's calls take turns, which also keeps the sends of a
+chat in order on the server (the seq_no page asks for `invokeAfterMsgs` chains; one call at a time
+gives the same order). every change is written to the storage before the server hears of it
+(`receivedQueue` comes after the store), and events are queued under the lock and emitted after it
+in order, so a collector that calls back into `SecretChats` cannot deadlock. the pure crypto lives in
+`ktproto-crypto` (`SecretChatCrypto`, `SecretChatDh`, `SecretFileCrypto`) and is shared with the
+fake server
+
 ## peers
 
 ```

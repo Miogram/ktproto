@@ -71,6 +71,13 @@ public class FakeCluster(
     /** the update boxes of the account, see [FakeUpdates] */
     public val updates: FakeUpdates = FakeUpdates(servers, revoked = { revokedKeys[it] }, account = { authorizedKeys[it] })
 
+    /** the server side of secret chats between the accounts, see [FakeSecretChats] */
+    public val secretChats: FakeSecretChats = FakeSecretChats(
+        servers,
+        account = { authorizedKeys[it] },
+        keysOf = { user -> authorizedKeys.filterValues { it == user }.keys },
+    ).also { updates.qtsBox = it }
+
     /** registered push devices and encrypted pushes for them, see [FakePush] */
     public val push: FakePush = FakePush()
 
@@ -177,6 +184,7 @@ public class FakeCluster(
             install(server)
             push.install(server.rpc, { authorizedKeys[it] }) { unauthorized() }
             updates.install(server)
+            secretChats.install(server)
         }
     }
 

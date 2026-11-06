@@ -14,6 +14,9 @@ import cn.ellerotta.ktproto.client.FileUpdateStateStorage
 import cn.ellerotta.ktproto.client.PeerStorage
 import cn.ellerotta.ktproto.client.SessionStorage
 import cn.ellerotta.ktproto.client.UpdateStateStorage
+import cn.ellerotta.ktproto.client.secret.EncryptedSecretChatStorage
+import cn.ellerotta.ktproto.client.secret.FileSecretChatStorage
+import cn.ellerotta.ktproto.client.secret.SecretChatStorage
 import java.io.File
 import java.security.KeyStore
 import java.util.Locale
@@ -58,6 +61,20 @@ public fun androidPeerStorage(context: Context, name: String = "default", encryp
     if (!encrypted) return FilePeerStorage(file)
     val key by lazy { androidKeystoreKey("ktproto-peers-$name") }
     return EncryptedPeerStorage(file) { key }
+}
+
+/**
+ * secret chat directory `ktproto/<name>.secret/` next to the session, one file per chat, for
+ * [cn.ellerotta.ktproto.client.secret.SecretChats]. it holds the chats' keys and pending messages,
+ * so [encrypted] files use aes-256-gcm under their own keystore key, in the format of
+ * [androidSessionStorage]; like the session it is never part of backups
+ */
+public fun androidSecretChatStorage(context: Context, name: String = "default", encrypted: Boolean = true): SecretChatStorage {
+    val session = sessionFile(context.noBackupFilesDir, name)
+    val directory = File(session.parentFile, "$name.secret")
+    if (!encrypted) return FileSecretChatStorage(directory)
+    val key by lazy { androidKeystoreKey("ktproto-secret-$name") }
+    return EncryptedSecretChatStorage(directory) { key }
 }
 
 /**
