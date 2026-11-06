@@ -34,6 +34,9 @@ public class MtProtoTransport private constructor(
     /** receives the next frame */
     public suspend fun receive(): TransportPacket = codec.read(connection)
 
+    /** bytes read from the network so far, also those of a frame still arriving; 0 when not known */
+    public val bytesRead: Long get() = connection.bytesRead
+
     /** closes the underlying connection */
     public fun close() {
         connection.close()
@@ -106,6 +109,8 @@ private class PrefixedConnection(private var prefix: ByteArray, private val inne
         prefix = prefix.copyOfRange(fromPrefix, prefix.size)
         return if (fromPrefix == count) head else head + inner.readExactly(count - fromPrefix)
     }
+
+    override val bytesRead: Long get() = inner.bytesRead
 
     override fun close() = inner.close()
 }

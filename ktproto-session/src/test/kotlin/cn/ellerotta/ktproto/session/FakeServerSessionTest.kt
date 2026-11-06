@@ -30,6 +30,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -39,6 +40,7 @@ import kotlinx.coroutines.withTimeout
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /** the encrypted session against the in-process server over real tcp */
 class FakeServerSessionTest {
@@ -331,6 +333,9 @@ class FakeServerSessionTest {
         val session = openSession(server, config, clock = clock)
         assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
         delay(300)
+        // the first call on a connection takes a ping along
+        fun pings() = server.events.count { it == "ping_delay_disconnect" }
+        val first = pings()
         // the ack of the answer is due in a second of the session clock and the ping in 20 s: nothing wakes the session before
         val reads = clock.reads.get()
         delay(1_000)
@@ -340,26 +345,147 @@ class FakeServerSessionTest {
         withTimeout(2_000) { while (server.receivedAcks.isEmpty()) delay(20) }
         clock.advance(config.pingIntervalMillis - config.ackDelayMillis - 1)
         delay(300)
-        assertTrue(server.events.none { it == "ping_delay_disconnect" }, "a ping before its time")
+        assertEquals(first, pings(), "a ping before its time")
         clock.advance(1)
-        withTimeout(2_000) { while (server.events.none { it == "ping_delay_disconnect" }) delay(20) }
+        withTimeout(2_000) { while (pings() == first) delay(20) }
         session.close()
     }
 
-    /** a connection whose incoming data stops when [silent] is set, like a vpn that lost the route */
+    /**
+     * a connection whose incoming data stops when [silent] is set, like a vpn that lost the route;
+     * [arriving] counts bytes of a frame that is still coming in meanwhile
+     */
     private class SilenceableConnection(private val inner: Connection) : Connection {
         val silent = AtomicBoolean(false)
+        val arriving = AtomicLong()
+        private val delivered = AtomicLong()
 
         override suspend fun write(bytes: ByteArray) = inner.write(bytes)
 
         override suspend fun readExactly(count: Int): ByteArray {
             while (true) {
                 val bytes = inner.readExactly(count)
-                if (!silent.get()) return bytes
+                if (!silent.get()) return bytes.also { delivered.addAndGet(count.toLong()) }
             }
         }
 
+        override val bytesRead: Long get() = delivered.get() + arriving.get()
+
         override fun close() = inner.close()
+    }
+
+    private suspend fun silenceableSession(server: FakeTelegramServer, config: SessionConfig, clock: Clock): Pair<MtProtoSession, CopyOnWriteArrayList<SilenceableConnection>> {
+        val connections = CopyOnWriteArrayList<SilenceableConnection>()
+        val factory = ConnectionFactory { host, port -> SilenceableConnection(TcpConnection.factory().connect(host, port)).also { connections += it } }
+        val connect = suspend { MtProtoTransport.connect("127.0.0.1", server.port, TransportOptions(), factory, random) }
+        return openSession(server, config, clock = clock) { connect } to connections
+    }
+
+    @Test
+    fun aCallOnAConnectionThatDiedIsSentAgainAfterTheAnswerTimeout() = test { server ->
+        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100)
+        assertEquals(7_000, config.answerTimeoutMillis)
+        val clock = TestClock()
+        val (session, connections) = silenceableSession(server, config, clock)
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        delay(200)
+        connections.single().silent.set(true)
+        // a while later the user does something: the call takes a ping along
+        clock.advance(5_000)
+        val pings = server.events.count { it == "ping_delay_disconnect" }
+        val call = async { session.invoke(GetNearestDc) }
+        withTimeout(5_000) { while (server.events.count { it == "ping_delay_disconnect" } == pings) delay(20) }
+        clock.advance(config.answerTimeoutMillis - 1)
+        delay(500)
+        assertEquals(1, connections.size, "still within the answer timeout")
+        clock.advance(1)
+        // replaced long before the ping interval and its grace (30 s)
+        assertEquals(server.dcId, withTimeout(5_000) { call.await() }.thisDc)
+        assertEquals(2, connections.size)
+        session.close()
+    }
+
+    @Test
+    fun aFrameStillArrivingIsNoDeadConnection() = test { server ->
+        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100)
+        val clock = TestClock()
+        val (session, connections) = silenceableSession(server, config, clock)
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        delay(200)
+        val connection = connections.single()
+        connection.silent.set(true)
+        clock.advance(5_000)
+        val pings = server.events.count { it == "ping_delay_disconnect" }
+        val call = async { session.invoke(GetNearestDc) }
+        withTimeout(5_000) { while (server.events.count { it == "ping_delay_disconnect" } == pings) delay(20) }
+        // a big answer before the pong is still coming in
+        connection.arriving.addAndGet(64 * 1024)
+        clock.advance(config.answerTimeoutMillis)
+        delay(500)
+        assertEquals(1, connections.size, "bytes arrived since the ping")
+        // then nothing more
+        clock.advance(config.answerTimeoutMillis)
+        assertEquals(server.dcId, withTimeout(5_000) { call.await() }.thisDc)
+        assertEquals(2, connections.size)
+        session.close()
+    }
+
+    @Test
+    fun checkConnectionReplacesAConnectionThatDiedWhileIdle() = test { server ->
+        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100)
+        val clock = TestClock()
+        val (session, connections) = silenceableSession(server, config, clock)
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        delay(200)
+        connections.single().silent.set(true)
+        // back in the foreground: the dead connection goes after the answer timeout, not the ping interval and its grace
+        session.checkConnection()
+        delay(300)
+        clock.advance(config.answerTimeoutMillis)
+        withTimeout(5_000) { while (connections.size < 2) delay(20) }
+        assertEquals(server.dcId, withTimeout(5_000) { session.invoke(GetNearestDc) }.thisDc)
+        session.close()
+    }
+
+    @Test
+    fun aConnectionThatWorkedIsReplacedWithoutTheBackoff() = test { server ->
+        // a backoff that a test would never wait out
+        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 60_000, maxReconnectDelayMillis = 60_000)
+        val connects = AtomicInteger()
+        val session = openSession(server, config) { connect -> { connects.incrementAndGet(); connect() } }
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        delay(1_100)
+        server.dropConnections()
+        assertEquals(server.dcId, withTimeout(5_000) { session.invoke(GetNearestDc) }.thisDc)
+        assertEquals(2, connects.get())
+        session.close()
+    }
+
+    @Test
+    fun reconnectNowGivesUpAConnectUnderWay() = test { server ->
+        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100)
+        val connects = AtomicInteger()
+        val hanging = CompletableDeferred<Unit>()
+        val session = openSession(server, config) { connect ->
+            {
+                // the second connect goes out on a network that went away: nothing ever answers it
+                if (connects.incrementAndGet() == 2) {
+                    hanging.complete(Unit)
+                    awaitCancellation()
+                }
+                connect()
+            }
+        }
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        server.dropConnections()
+        withTimeout(5_000) { hanging.await() }
+        val call = async { session.invoke(GetNearestDc) }
+        delay(300)
+        assertTrue(call.isActive)
+        session.reconnectNow()
+        assertEquals(server.dcId, withTimeout(5_000) { call.await() }.thisDc)
+        assertEquals(3, connects.get())
+        session.close()
     }
 
     @Test

@@ -38,6 +38,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
@@ -51,6 +52,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -73,6 +76,25 @@ public data class SessionConfig(
     val logRequestBodies: Boolean = false,
     /** `expires_in` of temporary keys with perfect forward secrecy, see https://core.telegram.org/api/pfs */
     val temporaryKeySeconds: Int = 86_400,
+    /**
+     * a call takes a ping along unless one is out already; when nothing at all arrives for this
+     * long after it, the connection is taken for dead and replaced
+     */
+    val answerTimeoutMillis: Long = 7_000,
+)
+
+/**
+ * a bound temporary key with its salts, taken from a closed session ([MtProtoSession.boundKey]) so
+ * the next session of the same permanent key goes on with it instead of a new key exchange
+ */
+@InternalKtprotoApi
+public class BoundTemporaryKey internal constructor(
+    internal val key: AuthKey,
+    internal val expiresAtMillis: Long,
+    internal val renewAtMillis: Long,
+    internal val bindExpiresAt: Int,
+    internal val salt: Long,
+    internal val futureSalts: List<FutureSalt>,
 )
 
 /** receives one line per protocol event; used for the live log of the sample app */
@@ -120,7 +142,8 @@ public data class ServerSalts(val current: Long, val future: List<FutureSalt> = 
  *
  * [authKey] is the permanent key. without [temporaryKeys] messages are encrypted with it; with
  * them every connection gets a temporary key bound to it (perfect forward secrecy).
- * [connectionInit] wraps the first api call after each new or newly bound key
+ * [connectionInit] wraps the first api call after each new or newly bound key. [resumeKey], a
+ * bound temporary key of an earlier session of [authKey] ([boundKey]), saves the key exchange
  */
 @InternalKtprotoApi
 public class MtProtoSession(
@@ -135,6 +158,7 @@ public class MtProtoSession(
     initialFutureSalts: List<FutureSalt> = emptyList(),
     private val temporaryKeys: TemporaryKeys? = null,
     private val connectionInit: ConnectionInit? = null,
+    resumeKey: BoundTemporaryKey? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val events = Channel<Event>(Channel.UNLIMITED)
@@ -178,6 +202,11 @@ public class MtProtoSession(
     private var lastPingAt = 0L
     private var lastReceivedAt = 0L
     private var closed = false
+
+    // a call went out with a ping beside it at probeSentAt (0: none) on a connection that had read probeBytes then
+    private var probeSentAt = 0L
+    private var probeBytes = 0L
+
     private var saltsRequest: Pending? = null
     private var saltsRequestedAt = 0L
 
@@ -219,6 +248,23 @@ public class MtProtoSession(
     private var nextKey: NextKey? = null
     private var nextKeyReadyAt = 0L
 
+    init {
+        if (resumeKey != null && temporaryKeys != null) {
+            key = resumeKey.key
+            temporaryKeyNeeded = false
+            bound = true
+            temporaryExpiresAtMillis = resumeKey.expiresAtMillis
+            renewAtMillis = resumeKey.renewAtMillis
+            bindExpiresAt = resumeKey.bindExpiresAt
+            serverSalt = resumeKey.salt
+            futureSalts = resumeKey.futureSalts
+        }
+    }
+
+    // what boundKey hands on, refreshed by the actor after every batch of events
+    @Volatile
+    private var handedKey: BoundTemporaryKey? = null
+
     /** the salt currently used for outgoing messages */
     public val currentSalt: Long get() = serverSalt
 
@@ -259,6 +305,7 @@ public class MtProtoSession(
         class NextKeyReady(val next: NextKey, val generation: Int) : Event
         class NextKeyFailed(val generation: Int) : Event
         data object Tick : Event
+        data object Check : Event
         data object Close : Event
     }
 
@@ -324,6 +371,16 @@ public class MtProtoSession(
         }
     }
 
+    /**
+     * checks the connection now, e.g. when the app comes back to the foreground: a ping goes out,
+     * and when nothing arrives within [SessionConfig.answerTimeoutMillis] the connection is replaced
+     */
+    public fun checkConnection() {
+        events.trySend(Event.Check)
+    }
+
+    /** the bound temporary key in use with its salts, for the next session of the same permanent key; null without one */
+    public fun boundKey(): BoundTemporaryKey? = handedKey
 
     private suspend fun runConnectionLoop() {
         var backoff = config.reconnectDelayMillis
@@ -342,7 +399,7 @@ public class MtProtoSession(
                 loopState(SessionState.Connecting)
                 id = connectionIds.incrementAndGet()
                 t = try {
-                    connect()
+                    dial() ?: continue
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -377,10 +434,13 @@ public class MtProtoSession(
                 // a connection that opened while the session closed: nobody is going to use it
                 if (!report(Event.Connected(t, id, temporary))) return t.close()
             }
+            val openedAt = System.nanoTime()
+            var worked = false
             try {
                 while (true) {
                     when (val packet = t.receive()) {
                         is TransportPacket.Payload -> {
+                            worked = true
                             backoff = config.reconnectDelayMillis
                             if (!report(Event.Incoming(packet.bytes, id, t.protocol == TransportProtocol.PaddedIntermediate))) return t.close()
                         }
@@ -407,8 +467,32 @@ public class MtProtoSession(
             loopTransport = null
             // the actor closes the old connection only after handing over the next one
             handed = handoff.tryReceive().getOrNull()
-            if (handed == null) backoff = pause(backoff)
+            if (handed == null) {
+                if (worked && (System.nanoTime() - openedAt) / 1_000_000 >= STABLE_CONNECTION_MILLIS) {
+                    // a connection that worked for a while went down: the first try is at once, the backoff is for the ones after it
+                    wake.tryReceive()
+                } else {
+                    backoff = pause(backoff)
+                }
+            }
         }
+    }
+
+    /** [connect], given up when [reconnectNow] wakes the loop meanwhile (null): the dial may use the network that went away */
+    private suspend fun dial(): MtProtoTransport? = supervisorScope {
+        // a connect that ignored the cancellation (a closed session, a wake) comes back unused
+        val dialing = async { connect().also { if (!isActive) it.close() } }
+        val woken = select {
+            dialing.onJoin { false }
+            wake.onReceive { true }
+        }
+        if (!woken) return@supervisorScope dialing.await()
+        log("reconnecting now, giving up the connect under way")
+        dialing.cancel()
+        dialing.join()
+        // one that finished just before is not used either
+        if (!dialing.isCancelled) dialing.await().close()
+        null
     }
 
     /**
@@ -472,6 +556,7 @@ public class MtProtoSession(
                 nextKey?.let { switchTo(it) }
                 flush(forceAcks = false)
             }
+            refreshHandedKey()
             var at = nextDeadline()
             if (ticked && at != Long.MAX_VALUE) {
                 val now = clock.nowMillis()
@@ -504,6 +589,7 @@ public class MtProtoSession(
         }
         // with pfs nothing but the binding goes out before it is bound, acks neither
         if (bound && pendingAcks.isNotEmpty()) at = minOf(at, firstAckPendingAt + config.ackDelayMillis)
+        if (probeSentAt != 0L) at = minOf(at, probeSentAt + config.answerTimeoutMillis)
         return at
     }
 
@@ -547,6 +633,7 @@ public class MtProtoSession(
             is Event.Disconnected -> if (event.connection == connectionId) {
                 log("disconnected: ${event.cause.message}")
                 transport = null
+                probeSentAt = 0L
                 stateFlow.value = SessionState.Disconnected
                 // unanswered calls go again on the old key over a new connection, with their ids
                 dropNextKey()
@@ -559,6 +646,7 @@ public class MtProtoSession(
                 renewAtMillis = clock.nowMillis() + renewRetryMillis
             }
             Event.Tick -> onTick()
+            Event.Check -> transport?.let { if (bound && probeSentAt == 0L) probe(it, clock.nowMillis()) }
             Event.Close -> shutdown(SessionClosedException())
         }
     }
@@ -572,6 +660,7 @@ public class MtProtoSession(
         connectionId = event.connection
         lastReceivedAt = clock.nowMillis()
         lastPingAt = clock.nowMillis()
+        probeSentAt = 0L
         stateFlow.value = SessionState.Connected
         expectReady()
         val temporary = event.temporaryKey
@@ -583,7 +672,9 @@ public class MtProtoSession(
             sent.clear()
             unanswered.forEach { requeue(it, sameId = isFresh(it.messageId)) }
             // the answer proves the key and makes the connection ready without waiting for a call
-            if (readyReportOwed) enqueuePing()
+            if (readyReportOwed) {
+                if (bound) probe(event.transport, clock.nowMillis()) else enqueuePing()
+            }
         }
         log("connected (session ${sessionId.toULong().toString(16)})")
         fetchSaltsIfLow(force = false)
@@ -606,10 +697,31 @@ public class MtProtoSession(
         eventFlow.tryEmit(SessionEvent.Connected(connectionId))
     }
 
-    private fun enqueuePing() {
+    /** a ping now, beside whatever goes out with it; nothing at all arriving within [SessionConfig.answerTimeoutMillis] drops the connection ([onTick]) */
+    private fun probe(t: MtProtoTransport, now: Long) {
+        // first in its container: a server that runs the messages in order answers it before a slow call
+        enqueuePing(first = true)
+        probeSentAt = now
+        probeBytes = t.bytesRead
+    }
+
+    /** keeps [handedKey] in step with the bound temporary key in use and its salts */
+    private fun refreshHandedKey() {
+        if (temporaryKeys == null) return
+        if (!bound || temporaryKeyNeeded || key === authKey) {
+            handedKey = null
+            return
+        }
+        val current = handedKey
+        if (current != null && current.key === key && current.salt == serverSalt && current.futureSalts === futureSalts && current.renewAtMillis == renewAtMillis) return
+        handedKey = BoundTemporaryKey(key, temporaryExpiresAtMillis, renewAtMillis, bindExpiresAt, serverSalt, futureSalts)
+    }
+
+    private fun enqueuePing(first: Boolean = false) {
         lastPingAt = clock.nowMillis()
         val ping = PingDelayDisconnect(pingId = random.nextLong(), disconnectDelay = config.pingDisconnectDelaySeconds)
-        outbox += Pending(ping.toByteArray(), "ping_delay_disconnect", { Pong.decode(it) }, CompletableDeferred())
+        val pending = Pending(ping.toByteArray(), "ping_delay_disconnect", { Pong.decode(it) }, CompletableDeferred())
+        if (first) outbox.addFirst(pending) else outbox += pending
     }
 
     /**
@@ -763,6 +875,7 @@ public class MtProtoSession(
         connectionId = next.connection
         lastReceivedAt = clock.nowMillis()
         lastPingAt = clock.nowMillis()
+        probeSentAt = 0L
         temporaryKeyNeeded = false
         installTemporaryKey(next.key)
         old?.close()
@@ -777,6 +890,7 @@ public class MtProtoSession(
 
     private fun fatal(cause: MtProtoException) {
         log("fatal: ${cause.message}")
+        handedKey = null
         eventFlow.tryEmit(SessionEvent.AuthKeyInvalid)
         shutdown(cause)
     }
@@ -828,6 +942,19 @@ public class MtProtoSession(
         }
         fetchSaltsIfLow(force = false)
         if (now - lastPingAt >= config.pingIntervalMillis) enqueuePing()
+        if (probeSentAt != 0L && now - probeSentAt >= config.answerTimeoutMillis) {
+            val read = t.bytesRead
+            if (read != probeBytes) {
+                // a long frame is still arriving: the connection works, the answer comes behind it
+                probeSentAt = now
+                probeBytes = read
+            } else {
+                log("nothing received ${now - probeSentAt} ms after a call, reconnecting")
+                probeSentAt = 0L
+                t.close()
+                return
+            }
+        }
         if (now - lastReceivedAt > config.pingIntervalMillis + DEAD_CONNECTION_GRACE_MILLIS) {
             log("no data for ${now - lastReceivedAt} ms, reconnecting")
             lastReceivedAt = now
@@ -863,6 +990,10 @@ public class MtProtoSession(
         if (!bound) return flushBind(t, now)
         // while the next temporary key waits for the answers of this one, new messages wait too
         val hold = nextKey != null
+        // a call takes a ping along, which a working connection answers at once
+        if (probeSentAt == 0L && (resendSameId.isNotEmpty() || (!hold && outbox.any { it.function != null }))) {
+            probe(t, now)
+        }
         while ((!hold && outbox.isNotEmpty()) || resendSameId.isNotEmpty() || pendingAcks.isNotEmpty()) {
             val hasPayload = (!hold && outbox.isNotEmpty()) || resendSameId.isNotEmpty()
             val acksDue = forceAcks || pendingAcks.size >= ACK_THRESHOLD ||
@@ -1018,6 +1149,7 @@ public class MtProtoSession(
             return
         }
         notFoundAgainIsFatal = false
+        probeSentAt = 0L
         if (message.sessionId != sessionId) {
             log("ignoring message for another session")
             return
@@ -1370,6 +1502,8 @@ public class MtProtoSession(
         // under the 35 s disconnect delay: with 20 s pings a dead connection is dropped after 30 s,
         // before the server closes it, while a pong delayed by a slow network still counts
         const val DEAD_CONNECTION_GRACE_MILLIS = 10_000L
+        // a connection that lasted this long and got answers is reconnected at once when it drops; one that drops sooner backs off
+        const val STABLE_CONNECTION_MILLIS = 1_000L
         const val FRESH_SECONDS = 250L
         const val SALT_MARGIN_SECONDS = 60L
         // https://core.telegram.org/mtproto/description#message-identifier-msg-id

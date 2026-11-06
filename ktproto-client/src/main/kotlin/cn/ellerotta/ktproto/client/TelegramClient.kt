@@ -18,6 +18,7 @@ import cn.ellerotta.ktproto.session.AuthKeyExchange
 import cn.ellerotta.ktproto.session.AuthKeyExchangeException
 import cn.ellerotta.ktproto.session.AuthKeyResult
 import cn.ellerotta.ktproto.session.AuthKeyUnknownException
+import cn.ellerotta.ktproto.session.BoundTemporaryKey
 import cn.ellerotta.ktproto.session.ConnectionInit
 import cn.ellerotta.ktproto.session.DcAddress
 import cn.ellerotta.ktproto.session.FloodWaitException
@@ -130,6 +131,16 @@ public class TelegramClient(public val config: ClientConfig) {
     @Volatile
     private var fetchConfig: (suspend () -> Unit)? = null
 
+    // the config of the last connect(), which a connect() after disconnect() returns while it has not expired
+    @Volatile
+    private var lastConfig: Config? = null
+
+    // bound temporary keys of closed sessions by dc and kind, with the id of their permanent key, for the next session there
+    private val boundKeys = ConcurrentHashMap<Pair<Int, Kind>, Pair<Long, BoundTemporaryKey>>()
+
+    // a connect() after disconnect() catches up itself, so the next home session's own new session is no gap
+    private val homeGapCovered = AtomicBoolean()
+
     private var loaded = false
     private var homeJob: Job? = null
 
@@ -195,6 +206,9 @@ public class TelegramClient(public val config: ClientConfig) {
         // the collector of the session's events, stopped when the client drops the session
         var watcher: Job? = null
 
+        // the first new session the server reports is covered by the catch-up of connect()
+        val gapCovered = AtomicBoolean()
+
         suspend fun <R> call(function: TlFunction<R>): R = session.invoke(function)
 
         fun release() {
@@ -204,6 +218,8 @@ public class TelegramClient(public val config: ClientConfig) {
 
         fun close() {
             watcher?.cancel()
+            // the next session of the dc goes on with the key, without a key exchange
+            session.boundKey()?.let { boundKeys[dcId to kind] = authKeyId to it }
             session.close()
         }
     }
@@ -229,13 +245,19 @@ public class TelegramClient(public val config: ClientConfig) {
 
     /**
      * loads the stored session, makes sure the home dc has an auth key and fetches `help.getConfig`
-     * to learn the current dc addresses. after [disconnect] it opens the connections again; a
-     * [disconnect] before it is done makes it fail with [SessionClosedException]
+     * to learn the current dc addresses. after [disconnect] it opens the connections again: while
+     * the last config has not expired, it returns that one once the home connection is up, with the
+     * catch-up already on its way (and without a new key exchange while the temporary key of the
+     * closed connection is valid); a [disconnect] before it is done makes it fail with
+     * [SessionClosedException]
      */
     public suspend fun connect(): Config {
+        val cached = lastConfig?.takeIf { offline.value && System.currentTimeMillis() / 1000 < configExpiresAt }
+        if (cached != null && stored.userId != null) homeGapCovered.set(true)
         offline.value = false
         stateFlow.value = ClientState.Connecting
         ensureLoaded()
+        if (cached != null && resumed()) return cached
         val result = invokeOn(null, GetConfig, Kind.Main, waitWhileOffline = false)
         updateDcs(result)
         fetchConfig = { updateDcs(invoke(GetConfig)) }
@@ -244,6 +266,27 @@ public class TelegramClient(public val config: ClientConfig) {
         // the session state watcher may not have caught up yet, the call itself proves the dc is ready
         stateFlow.compareAndSet(ClientState.Connecting, ClientState.Ready)
         return result
+    }
+
+    /**
+     * opens the home connection again after [disconnect] and starts the catch-up on it at once
+     * (https://core.telegram.org/api/updates); true once it is up, false when its session closed
+     * for another reason than a [disconnect], which the call of `help.getConfig` then sorts out
+     */
+    private suspend fun resumed(): Boolean {
+        val home = sessionFor(homeDcId, Kind.Main)
+        home.release()
+        // the catch-up's call goes out with the first message on the new connection
+        resubscribe()
+        configTimer?.cancel()
+        configTimer = scope.launch { refreshConfigOnTime() }
+        val state = home.session.state.first { it == SessionState.Connected || it == SessionState.Closed }
+        if (state == SessionState.Closed) {
+            if (offline.value) throw SessionClosedException("disconnected")
+            return false
+        }
+        stateFlow.compareAndSet(ClientState.Connecting, ClientState.Ready)
+        return true
     }
 
     /** calls [function] on the home dc */
@@ -455,6 +498,7 @@ public class TelegramClient(public val config: ClientConfig) {
 
     private suspend fun updateDcs(config: Config) {
         configExpiresAt = config.expires.toLong() and 0xFFFFFFFFL
+        lastConfig = config
         val addresses = dcAddresses(config.dcOptions, this.config.testMode)
         if (addresses.isEmpty()) return
         log("dc options: ${addresses.filter { !it.media && !it.ipv6 }.joinToString { "dc${it.id} ${it.host}:${it.port}" }}")
@@ -563,11 +607,15 @@ public class TelegramClient(public val config: ClientConfig) {
             } else {
                 null
             }
+            // a bound temporary key of the dc's last session of this kind goes on, if it belongs to this permanent key
+            val resumeKey = boundKeys.remove(dcId to kind)?.takeIf { it.first == key.id }?.second
             val session = MtProtoSession(
                 key, salts.current, messageIds, random, connect, config.session, config.logger,
                 initialFutureSalts = salts.future, temporaryKeys = temporaryKeys, connectionInit = connectionInit,
+                resumeKey = resumeKey?.takeIf { temporaryKeys != null },
             )
             val dcSession = DcSession(dcId, kind, session, key.id)
+            if (dcId == homeDcId && kind == Kind.Main && homeGapCovered.getAndSet(false)) dcSession.gapCovered.set(true)
             val current = lock.withLock {
                 // a logout or a key reset may have dropped the key meanwhile; a session on it could act for the old login
                 (!offline.value && stored.authKeys[dcId]?.let { AuthKey(it).id } == key.id).also {
@@ -577,7 +625,11 @@ public class TelegramClient(public val config: ClientConfig) {
                     if (kind != Kind.Main && reaper == null && config.fileSessionIdleMillis > 0) reaper = scope.launch { closeIdleFileSessions() }
                 }
             }
-            if (!current) throw SessionClosedException(if (offline.value) "disconnected" else "the auth key of dc $dcId was dropped")
+            if (!current) {
+                // the session never starts: its key waits for the next one
+                if (resumeKey != null) boundKeys[dcId to kind] = key.id to resumeKey
+                throw SessionClosedException(if (offline.value) "disconnected" else "the auth key of dc $dcId was dropped")
+            }
             session.start()
             watch(dcSession)
             dcSession
@@ -625,7 +677,7 @@ public class TelegramClient(public val config: ClientConfig) {
         dcSession.watcher = scope.launch {
             dcSession.session.sessionEvents.collect { event ->
                 when (event) {
-                    is SessionEvent.NewSession -> if (dcSession.dcId == homeDcId) eventFlow.tryEmit(ClientEvent.UpdatesGap)
+                    is SessionEvent.NewSession -> if (dcSession.dcId == homeDcId && !dcSession.gapCovered.getAndSet(false)) eventFlow.tryEmit(ClientEvent.UpdatesGap)
                     is SessionEvent.Connected -> if (dcSession.kind == Kind.Main && dcSession.dcId == homeDcId) resubscribe()
                     // not in this coroutine: dropping the key closes the session and stops its watcher
                     SessionEvent.AuthKeyInvalid -> scope.launch { resetKey(dcSession.dcId, dcSession.authKeyId) }
@@ -755,10 +807,20 @@ public class TelegramClient(public val config: ClientConfig) {
     }
 
     /**
-     * closes every connection but keeps the client: the stored session, keys, salts and dc
-     * addresses stay, and calls made meanwhile (including the ones the closing interrupted) wait
-     * until [connect] opens the home connection again. the new session there is a gap, so a
-     * started [UpdatesManager] catches up with `updates.getDifference` (https://core.telegram.org/api/updates)
+     * checks every open connection now with a ping, e.g. when the app comes back to the foreground:
+     * one that died meanwhile without being closed is replaced after
+     * [SessionConfig.answerTimeoutMillis][cn.ellerotta.ktproto.session.SessionConfig.answerTimeoutMillis]
+     * instead of the ping interval and its grace
+     */
+    public fun checkConnection() {
+        scope.launch { lock.withLock { sessions.values.toList() }.forEach { it.session.checkConnection() } }
+    }
+
+    /**
+     * closes every connection but keeps the client: the stored session, keys, salts, the bound
+     * temporary keys and dc addresses stay, and calls made meanwhile (including the ones the closing
+     * interrupted) wait until [connect] opens the home connection again. the new session there is a
+     * gap, so a started [UpdatesManager] catches up with `updates.getDifference` (https://core.telegram.org/api/updates)
      */
     public suspend fun disconnect() {
         if (stateFlow.value == ClientState.Closed) return
@@ -784,6 +846,7 @@ public class TelegramClient(public val config: ClientConfig) {
         all.forEach { it.close() }
         extensions.values.forEach { it.close() }
         extensions.clear()
+        boundKeys.clear()
         scope.cancel()
     }
 

@@ -18,6 +18,8 @@ public class ObfuscatedConnection private constructor(
 
     override suspend fun readExactly(count: Int): ByteArray = decryptor.process(inner.readExactly(count))
 
+    override val bytesRead: Long get() = inner.bytesRead
+
     override fun close() {
         inner.close()
     }

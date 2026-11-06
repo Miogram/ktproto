@@ -5,6 +5,12 @@ import cn.ellerotta.ktproto.session.DcAddress
 import cn.ellerotta.ktproto.session.MtProtoException
 import cn.ellerotta.ktproto.transport.MtProtoTransport
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * the usable addresses of [options]: [cdn] ones or the others, every address once. `tcpo_only`
@@ -26,33 +32,76 @@ internal fun candidates(known: List<DcAddress>, dcId: Int, media: Boolean): List
 
 /**
  * connects to the first reachable of [addresses], read again for every dial so a new config
- * reaches open sessions, starting with the one that worked last
+ * reaches open sessions, starting with the one that worked last. the attempts overlap like happy
+ * eyeballs (https://www.rfc-editor.org/rfc/rfc8305#section-5): the next address starts when the
+ * one before failed or did not connect within [attemptDelayMillis], the first connection wins and
+ * the others are closed
  */
 internal class Dialer(
     private val addresses: () -> List<DcAddress>,
     private val open: suspend (DcAddress) -> MtProtoTransport,
     private val log: (String) -> Unit,
+    private val attemptDelayMillis: Long = ATTEMPT_DELAY_MILLIS,
 ) {
     @Volatile private var last: DcAddress? = null
 
     /** the address of the last successful connection, before that the first candidate */
     val address: DcAddress get() = last ?: addresses().firstOrNull() ?: throw MtProtoException("no address")
 
+    private class Attempt(val address: DcAddress, val transport: MtProtoTransport?, val failure: Exception?)
+
     suspend fun dial(): MtProtoTransport {
         val known = addresses()
+        if (known.isEmpty()) throw MtProtoException("no address")
         val start = known.indexOf(last).coerceAtLeast(0)
-        var failure: Exception? = null
-        for (i in known.indices) {
-            val address = known[(start + i) % known.size]
-            try {
-                return open(address).also { last = address }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                log("dc ${address.id} ${address.host}:${address.port} unreachable: ${e.message}")
-                failure = e
+        return coroutineScope { race(List(known.size) { known[(start + it) % known.size] }) }
+    }
+
+    private suspend fun CoroutineScope.race(order: List<DcAddress>): MtProtoTransport {
+        val results = Channel<Attempt>(Channel.UNLIMITED)
+        var started = 0
+        var running = 0
+        fun next() {
+            val address = order[started++]
+            running++
+            launch {
+                val attempt = try {
+                    Attempt(address, open(address), null)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Attempt(address, null, e)
+                }
+                // a connection that lost the race
+                if (!results.trySend(attempt).isSuccess) attempt.transport?.close()
             }
         }
-        throw failure ?: MtProtoException("no address")
+        next()
+        while (true) {
+            val attempt = if (started < order.size) withTimeoutOrNull(attemptDelayMillis) { results.receive() } else results.receive()
+            if (attempt == null) {
+                next()
+                continue
+            }
+            running--
+            val transport = attempt.transport
+            if (transport != null) {
+                last = attempt.address
+                results.close()
+                while (true) {
+                    val late = results.tryReceive().getOrNull() ?: break
+                    late.transport?.close()
+                }
+                coroutineContext.cancelChildren()
+                return transport
+            }
+            log("dc ${attempt.address.id} ${attempt.address.host}:${attempt.address.port} unreachable: ${attempt.failure?.message}")
+            if (started < order.size) next() else if (running == 0) throw attempt.failure ?: MtProtoException("no address")
+        }
+    }
+
+    private companion object {
+        // the connection attempt delay of rfc 8305
+        const val ATTEMPT_DELAY_MILLIS = 250L
     }
 }

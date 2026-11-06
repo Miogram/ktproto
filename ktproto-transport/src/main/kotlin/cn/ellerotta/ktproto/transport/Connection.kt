@@ -1,9 +1,13 @@
 package cn.ellerotta.ktproto.transport
 
 import cn.ellerotta.ktproto.InternalKtprotoApi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.io.EOFException
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -18,6 +22,9 @@ public interface Connection {
 
     /** reads exactly [count] bytes or throws [TransportClosedException] */
     public suspend fun readExactly(count: Int): ByteArray
+
+    /** bytes read from the network so far, also those of a frame not complete yet; 0 when not known */
+    public val bytesRead: Long get() = 0L
 
     /** closes the stream; pending reads fail with [TransportClosedException] */
     public fun close()
@@ -39,7 +46,8 @@ public class TransportClosedException(message: String, cause: Throwable? = null)
  */
 @InternalKtprotoApi
 public class TcpConnection private constructor(private val socket: Socket) : Connection {
-    private val input: InputStream = socket.getInputStream().buffered(READ_CHUNK)
+    private val counting = CountingInputStream(socket.getInputStream())
+    private val input: InputStream = counting.buffered(READ_CHUNK)
     private val output: OutputStream = socket.getOutputStream()
 
     override suspend fun write(bytes: ByteArray) {
@@ -63,6 +71,8 @@ public class TcpConnection private constructor(private val socket: Socket) : Con
         }
     }
 
+    override val bytesRead: Long get() = counting.count
+
     override fun close() {
         try {
             socket.close()
@@ -71,25 +81,50 @@ public class TcpConnection private constructor(private val socket: Socket) : Con
     }
 
     public companion object {
-        /** [ConnectionFactory] that opens TCP connections with the given timeout */
-        public fun factory(connectTimeoutMillis: Int = 10_000): ConnectionFactory = ConnectionFactory { host, port ->
-            withContext(Dispatchers.IO) {
-                val socket = Socket()
-                try {
-                    socket.tcpNoDelay = true
-                    socket.keepAlive = true
-                    socket.connect(InetSocketAddress(host, port), connectTimeoutMillis)
-                } catch (e: IOException) {
-                    socket.close()
-                    throw TransportClosedException("cannot connect to $host:$port: ${e.message}", e)
+        /**
+         * [ConnectionFactory] that opens TCP connections with the given timeout; cancelling the
+         * caller gives up a connect under way at once (the socket is closed)
+         */
+        public fun factory(connectTimeoutMillis: Int = CONNECT_TIMEOUT_MILLIS): ConnectionFactory = ConnectionFactory { host, port ->
+            val socket = Socket()
+            try {
+                coroutineScope {
+                    // a blocking connect ignores cancellation, closing its socket ends it
+                    val connecting = async(Dispatchers.IO) {
+                        socket.tcpNoDelay = true
+                        socket.keepAlive = true
+                        socket.connect(InetSocketAddress(host, port), connectTimeoutMillis)
+                    }
+                    try {
+                        connecting.await()
+                    } catch (e: CancellationException) {
+                        socket.close()
+                        throw e
+                    }
                 }
-                TcpConnection(socket)
+            } catch (e: IOException) {
+                socket.close()
+                throw TransportClosedException("cannot connect to $host:$port: ${e.message}", e)
             }
+            TcpConnection(socket)
         }
 
         /** wraps an already connected [socket] (used by the in-process test server) */
         public fun wrap(socket: Socket): Connection = TcpConnection(socket)
     }
+}
+
+/** how long a tcp connect may take: three syns (at 0, 1 and 3 s), then the caller tries again or another address */
+private const val CONNECT_TIMEOUT_MILLIS = 5_000
+
+/** counts the bytes read through it; one reading thread writes, others read */
+private class CountingInputStream(input: InputStream) : FilterInputStream(input) {
+    @Volatile var count = 0L
+        private set
+
+    override fun read(): Int = super.read().also { if (it >= 0) count++ }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { if (it > 0) count += it }
 }
 
 private const val READ_CHUNK = 64 * 1024

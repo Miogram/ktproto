@@ -111,6 +111,8 @@ class TelegramClientTest {
     @Test
     fun disconnectDuringConnectFailsItAndAWaitingCallGoesOutAfterTheNextConnect() = test { cluster ->
         val client = TelegramClient(config(cluster))
+        // an expired config: the connect after a disconnect fetches it again, which the test holds up
+        cluster.dc(2).configSeconds = 1
         client.connect()
         val gate = CompletableDeferred<Unit>()
         cluster.dc(2).rpc.on(GetConfig.CONSTRUCTOR_ID) {
@@ -118,6 +120,7 @@ class TelegramClientTest {
             FakeAnswer.Error(400, "LATE")
         }
         client.disconnect()
+        delay(1_100)
         val waiting = async { client.invoke(GetNearestDc) }
         val connecting = async { runCatching { client.connect() } }
         withTimeout(10_000) { while (cluster.dc(2).executions[GetConfig.CONSTRUCTOR_ID] != 2) delay(20) }

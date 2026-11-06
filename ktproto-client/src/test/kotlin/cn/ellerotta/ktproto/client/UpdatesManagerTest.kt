@@ -187,13 +187,39 @@ class UpdatesManagerTest {
         assertEquals(emptyList(), h.updates.differenceRequests)
 
         h.client.connect()
-        assertTrue(h.cluster.connectionsAccepted() > accepted, "connect opens a connection")
+        withTimeout(10_000) { while (h.cluster.connectionsAccepted() <= accepted) delay(20) }
         assertEquals(listOf("missed"), h.texts(1))
         assertEquals(h.updates.pts, withTimeout(10_000) { call.await() }.pts)
         h.updates.message(7, "after")
         assertEquals(listOf("after"), h.texts(1))
         assertTrue(h.updates.differenceRequests.isNotEmpty())
         assertEquals(1, h.cluster.dc(2).updatesConnections())
+    }
+
+    @Test
+    fun aConnectAfterDisconnectGoesOnWithTheKeyAndCatchesUpOnTheFirstMessage() = test { h ->
+        h.updates.message(7, "before", container = true)
+        assertEquals(listOf("before"), h.texts(1))
+        val home = h.cluster.dc(2)
+        fun count(event: String) = home.events.count { it.startsWith(event) }
+        val keys = count("temporary key ")
+        val bindings = count("bound temporary key")
+        val configs = home.executions[cn.ellerotta.ktproto.api.functions.help.GetConfig.CONSTRUCTOR_ID]
+        h.client.disconnect()
+        h.updates.message(7, "missed", push = false)
+        h.client.connect()
+        assertEquals(ClientState.Ready, h.client.state.value)
+        assertEquals(listOf("missed"), h.texts(1))
+        h.quiet(800)
+        // the bound temporary key of the closed connection goes on: no key exchange, no binding
+        assertEquals(keys, count("temporary key "))
+        assertEquals(bindings, count("bound temporary key"))
+        // the config has not expired, and the new session needs no second catch-up
+        assertEquals(configs, home.executions[cn.ellerotta.ktproto.api.functions.help.GetConfig.CONSTRUCTOR_ID])
+        assertEquals(1, h.updates.differenceRequests.size)
+        h.updates.message(7, "after")
+        assertEquals(listOf("after"), h.texts(1))
+        assertEquals(1, home.updatesConnections())
     }
 
     @Test

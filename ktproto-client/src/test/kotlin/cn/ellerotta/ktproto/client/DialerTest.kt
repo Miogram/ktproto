@@ -1,0 +1,99 @@
+package cn.ellerotta.ktproto.client
+
+import cn.ellerotta.ktproto.session.DcAddress
+import cn.ellerotta.ktproto.transport.Connection
+import cn.ellerotta.ktproto.transport.MtProtoTransport
+import cn.ellerotta.ktproto.transport.TransportClosedException
+import cn.ellerotta.ktproto.transport.TransportCodec
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runTest
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+/** the dialer races the addresses of a dc (happy eyeballs) on the virtual clock */
+@OptIn(ExperimentalCoroutinesApi::class)
+class DialerTest {
+    private val ipv4 = DcAddress(2, "149.154.167.51", 443)
+    private val ipv6 = DcAddress(2, "2001:67c:4e8:f002::a", 443, ipv6 = true)
+
+    private class Line(val address: DcAddress) : Connection {
+        @Volatile var closed = false
+
+        override suspend fun write(bytes: ByteArray) = Unit
+
+        override suspend fun readExactly(count: Int): ByteArray = awaitCancellation()
+
+        override fun close() {
+            closed = true
+        }
+    }
+
+    private val lines = CopyOnWriteArrayList<Line>()
+
+    private fun transport(address: DcAddress) = MtProtoTransport.wrap(Line(address).also { lines += it }, TransportCodec.Intermediate())
+
+    @Test
+    fun anAddressThatHangsDoesNotHoldUpTheNext() = runTest {
+        val dialer = Dialer({ listOf(ipv4, ipv6) }, { address ->
+            // the ipv4 route black-holes its syns until the connect timeout, ipv6 works
+            if (address == ipv4) {
+                delay(5_000)
+                throw TransportClosedException("connect timed out")
+            }
+            delay(50)
+            transport(address)
+        }, {})
+        dialer.dial()
+        // before the race: 5 s of the connect timeout, then ipv6
+        assertEquals(250 + 50, currentTime)
+        assertSame(ipv6, dialer.address)
+        assertEquals(listOf(ipv6), lines.map { it.address })
+    }
+
+    @Test
+    fun aFailureStartsTheNextAddressAtOnceAndTheLastThatWorkedGoesFirst() = runTest {
+        val tried = CopyOnWriteArrayList<DcAddress>()
+        val dialer = Dialer({ listOf(ipv4, ipv6) }, { address ->
+            tried += address
+            delay(10)
+            if (address == ipv4) throw TransportClosedException("network unreachable")
+            transport(address)
+        }, {})
+        dialer.dial()
+        assertEquals(10 + 10, currentTime)
+        assertEquals(listOf(ipv4, ipv6), tried)
+        tried.clear()
+        dialer.dial()
+        assertEquals(listOf(ipv6), tried, "the address that worked last is tried first")
+    }
+
+    @Test
+    fun theSlowerConnectionOfARaceIsClosed() = runTest {
+        val dialer = Dialer({ listOf(ipv4, ipv6) }, { address ->
+            // ipv4 answers after 300 ms, ipv6 (started at 250 ms) 60 ms later: both connect
+            delay(if (address == ipv4) 300 else 110)
+            transport(address)
+        }, {})
+        val winner = dialer.dial()
+        assertEquals(300, currentTime)
+        assertSame(ipv4, dialer.address)
+        delay(1_000)
+        // the loser was given up: it either never connected or was closed
+        assertTrue(lines.filter { it.address == ipv6 }.all { it.closed })
+        assertTrue(lines.single { it.address == ipv4 }.closed.not())
+        winner.close()
+    }
+
+    @Test
+    fun everyAddressFailingFailsTheDial() = runTest {
+        val dialer = Dialer({ listOf(ipv4, ipv6) }, { address -> throw TransportClosedException("no route to ${address.host}") }, {})
+        assertFailsWith<TransportClosedException> { dialer.dial() }
+    }
+}

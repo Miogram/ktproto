@@ -250,8 +250,8 @@ class TemporaryKeysTest {
     private companion object {
         const val RENEW_AHEAD_MILLIS = (23 * 3600 + 30 * 60) * 1000L
 
-        // the jumps of the test clock must not look like a connection without data for hours
-        val JUMPING_CLOCK = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100, pingIntervalMillis = 7 * 86_400_000L)
+        // the jumps of the test clock must not look like a connection without data for hours, nor like a call without an answer
+        val JUMPING_CLOCK = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100, pingIntervalMillis = 7 * 86_400_000L, answerTimeoutMillis = 7 * 86_400_000L)
     }
 
     private fun CoroutineScope.launchCollector(session: MtProtoSession, into: MutableList<SessionEvent>) =

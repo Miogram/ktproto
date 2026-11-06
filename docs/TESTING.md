@@ -201,7 +201,14 @@ exits with status 1 if anything failed
   31 s, an idle session that reads its clock not once in a second of real time (the old tick
   did 4 times) and still sends its acks when the ack delay is over and its ping exactly at the
   ping interval (`TestClock`, which wakes the session's wait when moved), and a result logged
-  as `<- result NearestDc` by default and with its fields only with `logRequestBodies`
+  as `<- result NearestDc` by default and with its fields only with `logRequestBodies`. the
+  first call on a connection takes a ping along, so the idle test counts pings from there.
+  reconnects (journal 0141): a call on a connection that went silent takes a ping along and goes
+  out again on a new connection once the 7 s answer timeout of the test clock is over (not 1 ms
+  before), a frame still arriving (`SilenceableConnection.arriving`, `Connection.bytesRead`)
+  keeps the connection one more timeout, `checkConnection` replaces a connection that died while
+  idle after the answer timeout, a connection that worked for over a second is replaced without
+  a 60 s backoff, and `reconnectNow` gives up a connect that never returns
 - `RequestNameTest`: request names without fields, wrappers unwrapped, a `query` field of a
   normal function not followed; results as their constructor, a vector's size, a bool or a class
   name, never a field
@@ -288,6 +295,17 @@ simulated peer
 ### ktproto-client
 
 `./gradlew :ktproto-client:test`
+
+- `DialerTest` on the virtual clock (journal 0141): a black-holed ipv4 address (5 s connect
+  timeout) does not hold up ipv6, which connects 250 + 50 ms after the start; a failed address
+  starts the next at once and the one that worked goes first next time; of two connections the
+  slower is never used (closed); every address failing fails the dial
+- `ReconnectTimingTest` over `LatencyProxy` (a tcp proxy adding 50 ms each way, its connects
+  local, `blackhole` lets nothing through without closing) with the default `SessionConfig`,
+  printing `reconnect timing:` lines into the test's system out: a resume after `disconnect`
+  catches up a missed message in under 4 round trips, a dropped connection in under 800 ms, a
+  network change (`reconnectNow` over black-holed connections) in under 800 ms, and a call on a
+  black-holed connection is answered within the 7 s answer timeout plus 2 s
 
 - `FloodGateTest` with a fake clock: a flood wait closes its method only, the rest counts down
   to open, the longer wait wins, `FLOOD_WAIT_0` closes for a second, `SLOWMODE_WAIT_X` and
@@ -409,7 +427,9 @@ simulated peer
   then a new key, a new session and one report); `catchingUp` true during a slow
   `updates.getDifference` after a reconnect (`FakeUpdates.differenceDelayMillis`) and false once
   it ends, and never true for channel differences, an open channel's polls and the periodic state
-  check, with every answer 300 ms late (`SessionBehaviour.answerDelayMillis`)
+  check, with every answer 300 ms late (`SessionBehaviour.answerDelayMillis`); a `connect` after
+  `disconnect` with an unexpired config keeps the bound temporary key (no new key, no binding),
+  fetches no `help.getConfig` and catches up with exactly one `updates.getDifference`
 - `PeerCacheTest` against `FakeCluster.updates`, whose `messages.getDialogs` and
   `messages.getHistory` check access hashes and `inputPeerUserFromMessage` like the server: peers
   from dialogs (by id, username, phone, self), a min user pushed from a supergroup keeping the

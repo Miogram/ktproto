@@ -116,8 +116,20 @@ see [decisions/](decisions/) for ADRs
   ping as the example. the 10 s grace covers a slow pong and stays under the delay, so the
   client notices a dead connection before the server closes it. download and upload sessions
   ping alike and still close after `fileSessionIdleMillis` without a call
-- ipv6 addresses are kept but only tried after every ipv4 address of the dc failed to connect;
-  there is no switch to prefer them. an address that worked is tried first on reconnects
+- the 30 s only cover an idle connection: a call takes a ping along (unless one is out already)
+  and the connection is replaced when nothing at all (no pong, no byte of a longer frame) arrives
+  within 7 s (`SessionConfig.answerTimeoutMillis`, journal 0141), like tdlib's and telegram
+  desktop's timeouts while online (a few seconds, rtt-based there). a slow answer is no dead
+  connection, the pong comes first; a frame still arriving counts through `Connection.bytesRead`.
+  the ping costs about 50 bytes per call, and only when none is waiting for its pong
+- the addresses of a dc are raced (happy eyeballs, rfc 8305: the next after 250 ms or a
+  failure), ipv4 first, so an ipv6 address helps as soon as ipv4 hangs; an address that worked is
+  tried first on reconnects. a tcp connect gives up after 5 s
+- a closed session hands its bound temporary key to the next session of the same permanent key
+  (`MtProtoSession.boundKey`, `TelegramClient.disconnect`): telegram's own clients keep their
+  temporary keys across connections (tgnet even stores them), the key lives in the server's ram
+  until it expires, and a -404 still makes a new one. a `connect` after `disconnect` with an
+  unexpired config skips `help.getConfig`, the config timer fetches it when it expires
 - downloads send `cdn_supported` by default (`downloadFile(cdn = false)` turns it off). any cdn
   failure (unreachable, handshake, `FILE_TOKEN_INVALID`, `REQUEST_TOKEN_INVALID`, a bad hash)
   moves the rest of that download to the master dc without `cdn_supported`, so a broken or

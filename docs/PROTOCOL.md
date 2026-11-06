@@ -196,17 +196,35 @@ source: https://core.telegram.org/mtproto/service_messages#deferred-connection-c
 
 - without pfs a transport error -404 starts a new session on the next connection; a second one
   before any message decrypted ends the session with `AuthKeyInvalid`
-- a lost connection is opened again after 1 s, doubling up to 30 s until data arrives again;
-  requests without an answer are sent again on the new connection (same msg_id while it is
-  younger than 250 s, so the server answers from its cache instead of running them twice)
+- a connection that got answers and lasted at least a second is opened again at once when it
+  drops; a failed connect, or a connection that dropped sooner, waits 1 s, doubling up to 30 s
+  until data arrives again. requests without an answer are sent again on the new connection
+  (same msg_id while it is younger than 250 s, so the server answers from its cache instead of
+  running them twice)
 - no data for the ping interval plus 10 s (30 s by default, under the 35 s disconnect delay)
   closes the connection and opens a new one
+- a call takes a `ping_delay_disconnect` along (first in its container) unless one is out
+  already; when nothing at all arrives within `answerTimeoutMillis` (7 s)
+  after it, and no byte of a longer frame either, the connection is taken for dead and replaced,
+  so a call on a connection that died without a reset waits 7 s, not 30
+  (https://core.telegram.org/mtproto/service_messages#deferred-connection-closure--ping).
+  `checkConnection` sends such a ping without a call, e.g. when an app comes back to the foreground
 - `MtProtoSession.reconnectNow` (`TelegramClient.reconnectNow`) ends a reconnect wait at once and
-  resets the backoff, or drops the current connection; a connection opened while it was called
-  is dropped as well, it may run over the network that went away
-- `TelegramClient.disconnect` closes every session but keeps the client; calls wait until
-  `connect`, whose new home session is a gap the updates manager fills with
-  `updates.getDifference` (https://core.telegram.org/api/updates#recovering-gaps)
+  resets the backoff, or drops the current connection, or gives up a connect under way (its
+  socket is closed); a connection opened while it was called is dropped as well, it may run over
+  the network that went away
+- a tcp connect gives up after 5 s (syns at 0, 1 and 3 s); the addresses of a dc are raced like
+  happy eyeballs (https://www.rfc-editor.org/rfc/rfc8305#section-5): the next one starts when the
+  one before failed or did not connect within 250 ms, the first connection wins
+- `TelegramClient.disconnect` closes every session but keeps the client and the bound temporary
+  keys of the sessions; calls wait until `connect`, whose new home session is a gap the updates
+  manager fills with `updates.getDifference` (https://core.telegram.org/api/updates#recovering-gaps).
+  while the last `help.getConfig` has not expired, that `connect` does not fetch it again: it
+  opens the home session, emits `ClientEvent.UpdatesGap` at once so the difference goes out with
+  the first message (the server's `new_session_created` of that session is then no second gap)
+  and returns the cached config once the connection is up. a new session of the same permanent
+  key goes on with the bound temporary key of the closed one while it is valid (no key exchange,
+  no `auth.bindTempAuthKey`; a -404 still makes a new one)
 - updates go only to "the last active connection" of the user, the one that last carried an api
   call (https://core.telegram.org/api/updates#subscribing-to-updates); pings, acks and re-sends
   do not move them. a session therefore reports every connection after its first with

@@ -181,9 +181,7 @@ internal class CdnConnections(private val client: TelegramClient) : AutoCloseabl
         }
         val config = client.config
         val addresses = cdnAddresses(dcId)
-        val dialer = Dialer({ addresses }, { MtProtoTransport.connect(it.host, it.port, config.transport, TcpConnection.factory(), random) }) {
-            config.logger?.log(it)
-        }
+        val dialer = Dialer({ addresses }, { MtProtoTransport.connect(it.host, it.port, config.transport, TcpConnection.factory(), random) }, log = { config.logger?.log(it) })
         val key = authKeys[dcId] ?: newAuthKey(dcId, dialer).also { authKeys[dcId] = it }
         val session = MtProtoSession(key.authKey, key.serverSalt, key.messageIds, random, dialer::dial, config.session, config.logger, connectionInit = connectionInit)
         session.start()
