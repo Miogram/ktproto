@@ -333,3 +333,11 @@ SecretChatsTest tests 10 failed 0, SecretChatStorageTest 5/0
 BUILD SUCCESSFUL in 2m 2s
 ktproto-testing tests 12 failed 0, ktproto-client 164/0
 ```
+
+files (journal 0137):
+
+```
+./gradlew :ktproto-client:test --tests 'cn.ellerotta.ktproto.client.secret.*' :ktproto-testing:test
+BUILD SUCCESSFUL in 39s
+SecretFilesTest tests 4 failed 0, SecretChatsTest 10/0, SecretChatStorageTest 5/0
+```

@@ -7,16 +7,23 @@ import cn.ellerotta.ktproto.api.functions.messages.ReadEncryptedHistory
 import cn.ellerotta.ktproto.api.functions.messages.ReceivedQueue
 import cn.ellerotta.ktproto.api.functions.messages.RequestEncryption
 import cn.ellerotta.ktproto.api.functions.messages.SendEncrypted
+import cn.ellerotta.ktproto.api.functions.messages.SendEncryptedFile
 import cn.ellerotta.ktproto.api.functions.messages.SendEncryptedService
 import cn.ellerotta.ktproto.api.functions.messages.SetEncryptedTyping
 import cn.ellerotta.ktproto.api.types.EncryptedChat
 import cn.ellerotta.ktproto.api.types.EncryptedChatDiscarded
 import cn.ellerotta.ktproto.api.types.EncryptedChatRequested
 import cn.ellerotta.ktproto.api.types.EncryptedChatWaiting
+import cn.ellerotta.ktproto.api.types.EncryptedFile
 import cn.ellerotta.ktproto.api.types.EncryptedFileEmpty
 import cn.ellerotta.ktproto.api.types.EncryptedMessage
 import cn.ellerotta.ktproto.api.types.EncryptedMessageService
 import cn.ellerotta.ktproto.api.types.InputEncryptedChat
+import cn.ellerotta.ktproto.api.types.InputEncryptedFile
+import cn.ellerotta.ktproto.api.types.InputEncryptedFileBigUploaded
+import cn.ellerotta.ktproto.api.types.InputEncryptedFileEmpty
+import cn.ellerotta.ktproto.api.types.InputEncryptedFileLocation
+import cn.ellerotta.ktproto.api.types.InputEncryptedFileUploaded
 import cn.ellerotta.ktproto.api.types.InputUser
 import cn.ellerotta.ktproto.api.types.TypeEncryptedFile
 import cn.ellerotta.ktproto.api.types.TypeEncryptedMessage
@@ -28,17 +35,23 @@ import cn.ellerotta.ktproto.api.types.UpdateNewEncryptedMessage
 import cn.ellerotta.ktproto.api.types.Updates
 import cn.ellerotta.ktproto.api.types.messages.DhConfig
 import cn.ellerotta.ktproto.api.types.messages.DhConfigNotModified
+import cn.ellerotta.ktproto.api.types.messages.SentEncryptedFile
 import cn.ellerotta.ktproto.api.types.messages.SentEncryptedMessage
+import cn.ellerotta.ktproto.api.types.storage.FilePartial
+import cn.ellerotta.ktproto.api.types.upload.File
 import cn.ellerotta.ktproto.crypto.DhChecks
 import cn.ellerotta.ktproto.crypto.toFixedBytes
 import cn.ellerotta.ktproto.tl.TlWriter
+import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.random.Random
 
 /**
  * the server side of secret chats, https://core.telegram.org/api/end-to-end, for the accounts of a
  * [FakeCluster]: `messages.getDhConfig` (the known safe prime with g = 3), requesting, accepting
- * and discarding chats, `messages.sendEncrypted*` relayed to the other side as
+ * and discarding chats, `messages.sendEncrypted`, `sendEncryptedService` and `sendEncryptedFile`
+ * (uploaded parts become a stored file, an `inputEncryptedFile` forwards one, `upload.getFile` of an
+ * `inputEncryptedFileLocation` serves it) relayed to the other side as
  * `updateNewEncryptedMessage` with the qts of its account, typing, read history and
  * `messages.receivedQueue`. like telegram the server never sees a key: it passes `g_a`, `g_b`, the
  * key fingerprint and the encrypted bytes along. updates go to the connections of the other
@@ -51,6 +64,7 @@ public class FakeSecretChats internal constructor(
     private val servers: List<FakeTelegramServer>,
     private val account: (authKeyId: Long) -> Long?,
     private val keysOf: (userId: Long) -> Set<Long>,
+    private val uploaded: (fileId: Long, parts: Int) -> ByteArray?,
 ) : QtsBox {
     private enum class State { Waiting, Ready, Discarded }
 
@@ -72,8 +86,11 @@ public class FakeSecretChats internal constructor(
         val missed = ArrayList<TypeUpdate>()
     }
 
+    private class StoredFile(val file: EncryptedFile, val bytes: ByteArray)
+
     private val lock = Any()
     private val chats = HashMap<Int, Chat>()
+    private val files = HashMap<Long, StoredFile>()
     private val boxes = HashMap<Long, Box>()
     private val random = Random(7)
 
@@ -108,6 +125,16 @@ public class FakeSecretChats internal constructor(
 
     /** true if chat [chatId] is discarded */
     public fun isDiscarded(chatId: Int): Boolean = synchronized(lock) { chats[chatId]?.state == State.Discarded }
+
+    /** the encrypted bytes of the stored file [fileId], as uploaded */
+    public fun fileBytes(fileId: Long): ByteArray? = synchronized(lock) { files[fileId]?.bytes?.copyOf() }
+
+    /** stores [bytes] as an encrypted file on dc [dcId], as `messages.sendEncryptedFile` does with uploaded parts */
+    public fun storeFile(bytes: ByteArray, keyFingerprint: Int, dcId: Int): EncryptedFile = synchronized(lock) {
+        var id: Long
+        do id = random.nextLong(1, Long.MAX_VALUE) while (files.containsKey(id))
+        EncryptedFile(id, random.nextLong(), bytes.size.toLong(), dcId, keyFingerprint).also { files[id] = StoredFile(it, bytes.copyOf()) }
+    }
 
     /** the qts of user [userId]'s box */
     public fun qtsOf(userId: Long): Int = synchronized(lock) { boxes[userId]?.qts ?: 0 }
@@ -235,6 +262,26 @@ public class FakeSecretChats internal constructor(
             val call = SendEncryptedService.decode(request)
             send(call.peer, call.randomId, call.data, service = true)
         }
+        rpc.on(SendEncryptedFile.CONSTRUCTOR_ID) { request ->
+            val call = SendEncryptedFile.decode(request)
+            val file = when (val input = call.file) {
+                is InputEncryptedFileEmpty -> null
+                is InputEncryptedFile -> synchronized(lock) { files[input.id]?.file?.takeIf { it.accessHash == input.accessHash } }
+                    ?: return@on FakeAnswer.Error(400, "FILE_ID_INVALID")
+                is InputEncryptedFileUploaded -> {
+                    val bytes = uploaded(input.id, input.parts) ?: return@on FakeAnswer.Error(400, "FILE_PARTS_INVALID")
+                    if (md5Hex(bytes) != input.md5Checksum) return@on FakeAnswer.Error(400, "MD5_CHECKSUM_INVALID")
+                    if (bytes.size % 16 != 0) return@on FakeAnswer.Error(400, "FILE_PARTS_INVALID")
+                    storeFile(bytes, input.keyFingerprint, server.dcId)
+                }
+                is InputEncryptedFileBigUploaded -> {
+                    val bytes = uploaded(input.id, input.parts) ?: return@on FakeAnswer.Error(400, "FILE_PARTS_INVALID")
+                    if (bytes.size % 16 != 0) return@on FakeAnswer.Error(400, "FILE_PARTS_INVALID")
+                    storeFile(bytes, input.keyFingerprint, server.dcId)
+                }
+            }
+            send(call.peer, call.randomId, call.data, service = false, file)
+        }
         rpc.on(SetEncryptedTyping.CONSTRUCTOR_ID) { request ->
             val call = SetEncryptedTyping.decode(request)
             val user = account(authKeyId) ?: return@on FakeAnswer.Error(401, "AUTH_KEY_UNREGISTERED")
@@ -280,8 +327,22 @@ public class FakeSecretChats internal constructor(
             val message = if (service) EncryptedMessageService(randomId, chat.id, date, data) else EncryptedMessage(randomId, chat.id, date, data, file ?: EncryptedFileEmpty)
             relay(chat.other(user), message)
         }
-        return FakeAnswer.Result(SentEncryptedMessage(date))
+        return FakeAnswer.Result(if (file != null) SentEncryptedFile(date, file) else SentEncryptedMessage(date))
     }
+
+    /** `upload.getFile` of an `inputEncryptedFileLocation`, with the rules of other files */
+    internal fun FakeCall.download(location: InputEncryptedFileLocation, offset: Long, limit: Int, precise: Boolean): FakeAnswer {
+        account(authKeyId) ?: return FakeAnswer.Error(401, "AUTH_KEY_UNREGISTERED")
+        val stored = synchronized(lock) { files[location.id]?.takeIf { it.file.accessHash == location.accessHash } }
+            ?: return FakeAnswer.Error(400, "LOCATION_INVALID")
+        if (server.dcId != stored.file.dcId) return FakeAnswer.Error(303, "FILE_MIGRATE_${stored.file.dcId}")
+        fileRangeError(offset, limit, precise)?.let { return FakeAnswer.Error(400, it) }
+        val start = minOf(offset, stored.bytes.size.toLong()).toInt()
+        val end = minOf(start + limit, stored.bytes.size)
+        return FakeAnswer.Result(File(type = FilePartial, mtime = 0, bytes = stored.bytes.copyOfRange(start, end)))
+    }
+
+    private fun md5Hex(bytes: ByteArray) = MessageDigest.getInstance("MD5").digest(bytes).joinToString("") { "%02x".format(it) }
 
     private companion object {
         val CHAT_ID_INVALID = FakeAnswer.Error(400, "CHAT_ID_INVALID")

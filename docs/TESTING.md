@@ -445,6 +445,9 @@ exits with status 1 if anything failed
   arrive in order; repeated and tampered messages dropped; ttl, read, screenshot, delete, clear
   history, typing and read history; a restart over `FileSecretChatStorage`; messages and a request
   missed while offline come with `updates.getDifference`
+- `SecretFilesTest`: a small and a big file through `sendFile`, the server holding them encrypted,
+  download with the media's key, a stored file sent again by id, a wrong key or size refused, parts
+  encrypted out of order equal to the whole
 - `SecretChatStorageTest`: the stored state round trips, wiping zeroes keys, file storage per
   chat, encrypted storage without keys in the clear, tampered, renamed and foreign files skipped
 

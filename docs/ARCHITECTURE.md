@@ -180,6 +180,10 @@ in order, so a collector that calls back into `SecretChats` cannot deadlock. the
 `ktproto-crypto` (`SecretChatCrypto`, `SecretChatDh`, `SecretFileCrypto`) and is shared with the
 fake server
 
+files reuse `uploadFile` and `downloadFile`: `uploadSecretFile` hands it an `UploadSource` that
+encrypts each part as it is read, `downloadSecretFile` decrypts the parts `downloadFile` emits in
+order, so parallel parts, retries, migrations and cdn redirects work unchanged
+
 ## peers
 
 ```

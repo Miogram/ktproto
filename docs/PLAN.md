@@ -151,7 +151,7 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 - [x] mtproto 2.0 end-to-end encryption, key fingerprint and visualization, dh, file keys, with tests
 - [x] `SecretChats`: request, accept, discard, sending and receiving in sequence order, gaps and
       resends, ttl, read, typing, storage (memory, file, encrypted, android), updates wiring
-- [ ] encrypted files: upload and download with their own keys
+- [x] encrypted files: upload and download with their own keys
 - [ ] re-keying after 100 messages or a week, concurrent requests
 - [ ] fake server support with a simulated peer (`FakeSecretPeer`), two-client tests
 

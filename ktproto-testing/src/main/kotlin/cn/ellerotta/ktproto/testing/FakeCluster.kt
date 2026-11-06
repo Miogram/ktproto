@@ -20,6 +20,7 @@ import cn.ellerotta.ktproto.api.types.CdnConfig
 import cn.ellerotta.ktproto.api.types.CdnPublicKey
 import cn.ellerotta.ktproto.api.types.InputCheckPasswordSRP
 import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
+import cn.ellerotta.ktproto.api.types.InputEncryptedFileLocation
 import cn.ellerotta.ktproto.api.types.PasswordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow
 import cn.ellerotta.ktproto.api.types.SecurePasswordKdfAlgoUnknown
 import cn.ellerotta.ktproto.api.types.UpdateLoginToken
@@ -76,6 +77,7 @@ public class FakeCluster(
         servers,
         account = { authorizedKeys[it] },
         keysOf = { user -> authorizedKeys.filterValues { it == user }.keys },
+        uploaded = { id, parts -> uploadedFile(id, parts) },
     ).also { updates.qtsBox = it }
 
     /** registered push devices and encrypted pushes for them, see [FakePush] */
@@ -335,6 +337,7 @@ public class FakeCluster(
         rpc.on(GetFile.CONSTRUCTOR_ID) { request ->
             val call = GetFile.decode(request)
             if (!authorizedKeys.containsKey(authKeyId)) return@on unauthorized()
+            (call.location as? InputEncryptedFileLocation)?.let { return@on with(secretChats) { download(it, call.offset, call.limit, call.precise) } }
             val location = call.location as? InputDocumentFileLocation ?: return@on FakeAnswer.Error(400, "LOCATION_INVALID")
             if (location.id != FILE_ID) return@on FakeAnswer.Error(400, "FILE_ID_INVALID")
             if (server.dcId != fileDcId) return@on FakeAnswer.Error(303, "FILE_MIGRATE_$fileDcId")

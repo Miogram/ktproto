@@ -37,6 +37,7 @@ import cn.ellerotta.ktproto.api.types.messages.TypeSentEncryptedMessage
 import cn.ellerotta.ktproto.client.ClientEvent
 import cn.ellerotta.ktproto.client.TelegramClient
 import cn.ellerotta.ktproto.client.UpdateEvent
+import cn.ellerotta.ktproto.client.UploadSource
 import cn.ellerotta.ktproto.client.UpdatesManager
 import cn.ellerotta.ktproto.crypto.SecretChatCrypto
 import cn.ellerotta.ktproto.crypto.SecretChatDh
@@ -335,7 +336,7 @@ public class SecretChats(
     /**
      * sends [media] with an optional caption [text]: media without a file (geo point, venue,
      * contact, web page, external document) or with [file], such as `inputEncryptedFile` of a
-     * file already on the server. new files go through [sendFile]. otherwise like [sendText]
+     * file already on the server (to forward one). new files go through [sendFile]. otherwise like [sendText]
      */
     public suspend fun sendMedia(
         chatId: Int,
@@ -371,6 +372,36 @@ public class SecretChats(
             null -> 0
         }
         SentSecretMessage(chatId, randomId, date, message, (result as? SentEncryptedFile)?.file)
+    }
+
+    /**
+     * uploads [source] encrypted with a new one-time key ([uploadSecretFile]) and sends it with
+     * the media [media] builds from that key: its key, iv and size go into the media, e.g.
+     * `DecryptedMessageMediaDocument(thumb, w, h, mimeType, key.size, key.key, key.iv, attributes, caption)`.
+     * [onProgress] gets the uploaded and total encrypted bytes. otherwise like [sendMedia]
+     */
+    public suspend fun sendFile(
+        chatId: Int,
+        source: UploadSource,
+        media: (SecretFileKey) -> TypeDecryptedMessageMedia,
+        text: String = "",
+        entities: List<TypeMessageEntity> = emptyList(),
+        replyToRandomId: Long? = null,
+        silent: Boolean = false,
+        ttlSeconds: Int? = null,
+        groupedId: Long? = null,
+        onProgress: ((uploaded: Long, total: Long) -> Unit)? = null,
+    ): SentSecretMessage {
+        locked { ready(chatId) }
+        var done: SecretUpload.Done? = null
+        client.uploadSecretFile(source).collect { event ->
+            when (event) {
+                is SecretUpload.Progress -> onProgress?.invoke(event.uploaded, event.total)
+                is SecretUpload.Done -> done = event
+            }
+        }
+        val upload = done ?: throw IllegalStateException("the upload ended without a file")
+        return sendMedia(chatId, media(upload.key), upload.file, text, entities, replyToRandomId, silent, ttlSeconds = ttlSeconds, groupedId = groupedId)
     }
 
     /** sets the self-destruct time of new messages in chat [chatId] for both sides, 0 for none */
