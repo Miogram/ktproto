@@ -5,10 +5,11 @@ import cn.ellerotta.ktproto.crypto.RandomSource
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** settings of the transport layer */
+/** settings of the transport layer; with a [proxy] every connection goes through it */
 public data class TransportOptions(
     val protocol: TransportProtocol = TransportProtocol.Intermediate,
     val obfuscated: Boolean = false,
+    val proxy: TransportProxy? = null,
 )
 
 /**
@@ -43,20 +44,28 @@ public class MtProtoTransport private constructor(
     }
 
     public companion object {
-        /** connects to [host]:[port] and performs the transport handshake (header or obfuscation payload) */
+        /**
+         * connects to [host]:[port] and performs the transport handshake (header or obfuscation payload).
+         * through a socks5 [TransportOptions.proxy] the proxy connects to [host]:[port]; an mtproxy
+         * connects to [dcId] itself (the handshake dc id: +10000 on test servers, negative for media)
+         * with its secret's obfuscation, its framing and, for `ee` secrets, fake tls
+         */
         public suspend fun connect(
             host: String,
             port: Int,
             options: TransportOptions,
             factory: ConnectionFactory,
             random: RandomSource,
+            dcId: Int = 0,
         ): MtProtoTransport {
-            val raw = factory.connect(host, port)
+            val proxy = options.proxy
+            val raw = if (proxy == null) factory.connect(host, port) else factory.connect(proxy.host, proxy.port)
             try {
+                if (proxy is TransportProxy.MtProxy) return throughMtProxy(raw, proxy, options, random, dcId)
+                if (proxy is TransportProxy.Socks5) socks5Handshake(raw, host, port, proxy.username, proxy.password)
                 val codec = TransportCodec.of(options.protocol, random)
                 val connection = if (options.obfuscated) {
-                    val tag = if (codec.header.size == 1) ByteArray(4) { codec.header[0] } else codec.header
-                    ObfuscatedConnection.open(raw, tag, random)
+                    ObfuscatedConnection.open(raw, tagOf(codec), random)
                 } else {
                     raw.write(codec.header)
                     raw
@@ -67,6 +76,17 @@ public class MtProtoTransport private constructor(
                 throw e
             }
         }
+
+        // https://core.telegram.org/mtproto/mtproto-transports#transport-obfuscation: dd and ee secrets need padded intermediate
+        private suspend fun throughMtProxy(raw: Connection, proxy: TransportProxy.MtProxy, options: TransportOptions, random: RandomSource, dcId: Int): MtProtoTransport {
+            val secret = MtProxySecret.parse(proxy.secret) ?: throw TransportClosedException("not an mtproxy secret")
+            val domain = secret.domain
+            val inner = if (domain != null) FakeTlsConnection.open(raw, secret.key, domain, random, (System.currentTimeMillis() / 1000).toInt()) else raw
+            val codec = TransportCodec.of(if (secret.padded) TransportProtocol.PaddedIntermediate else options.protocol, random)
+            return MtProtoTransport(ObfuscatedConnection.open(inner, tagOf(codec), random, dcId, secret.key), codec)
+        }
+
+        private fun tagOf(codec: TransportCodec): ByteArray = if (codec.header.size == 1) ByteArray(4) { codec.header[0] } else codec.header
 
         /** wraps an already prepared [connection] (used by the test server) */
         public fun wrap(connection: Connection, codec: TransportCodec): MtProtoTransport =

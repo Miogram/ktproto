@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- proxies (journal 0143): `TransportOptions.proxy` with `TransportProxy.MtProxy(host, port, secret)` (`MtProxySecret.parse`: plain, `dd` padded intermediate, `ee` fake tls with telegram android's client hello) and `TransportProxy.Socks5(host, port, username, password)`; `TelegramClient.useProxy(proxy)` replaces open connections (cdn too) and `pingProxy(proxy)` times an unencrypted `req_pq_multi` through a proxy; ktproto-testing `FakeSocks5Proxy`
 - `SecretChats.sendText`, `sendMedia` and `sendFile` take an optional `randomId`, so an app that keeps its messages knows a message's id also when sending throws (journal 0142)
 - `SecretChatsEdgeTest`: older layers' constructors, media and entities for older peers, a bad dh prime, unreadable stored chats, typing actions, messages after the end of a chat; kover leaves out the generated `cn.ellerotta.ktproto.secret` schema like the api schema (journal 0140)
 - `FakeSecretChats.peer(userId)`: `FakeSecretPeer`, a simulated secret chat client on the fake server for tests of an app with one client: it requests, accepts and declines chats, sends text, files and service actions, shows what the client sent decrypted, answers resends and re-keys (journal 0139)

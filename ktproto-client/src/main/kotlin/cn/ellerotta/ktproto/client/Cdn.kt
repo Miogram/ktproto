@@ -26,8 +26,6 @@ import cn.ellerotta.ktproto.session.MtProtoSession
 import cn.ellerotta.ktproto.session.SessionClosedException
 import cn.ellerotta.ktproto.session.TransportErrorException
 import cn.ellerotta.ktproto.tl.TlFunction
-import cn.ellerotta.ktproto.transport.MtProtoTransport
-import cn.ellerotta.ktproto.transport.TcpConnection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -181,7 +179,7 @@ internal class CdnConnections(private val client: TelegramClient) : AutoCloseabl
         }
         val config = client.config
         val addresses = cdnAddresses(dcId)
-        val dialer = Dialer({ addresses }, { MtProtoTransport.connect(it.host, it.port, config.transport, TcpConnection.factory(), random) }, log = { config.logger?.log(it) })
+        val dialer = Dialer({ client.viaProxy(addresses) }, { client.connectTo(it) }, log = { config.logger?.log(it) })
         val key = authKeys[dcId] ?: newAuthKey(dcId, dialer).also { authKeys[dcId] = it }
         val session = MtProtoSession(key.authKey, key.serverSalt, key.messageIds, random, dialer::dial, config.session, config.logger, connectionInit = connectionInit)
         session.start()
@@ -235,6 +233,11 @@ internal class CdnConnections(private val client: TelegramClient) : AutoCloseabl
             keys = client.invoke(GetCdnConfig).publicKeys.groupBy({ it.dcId }, { RsaPublicKey.fromPem(it.publicKey) })
         }
         return keys[dcId].orEmpty().ifEmpty { throw MtProtoException("no public key for cdn dc $dcId") }
+    }
+
+    /** replaces the open sessions' connections now, through the client's proxy of the moment */
+    fun reconnectNow() {
+        sessions.values.forEach { it.session.reconnectNow() }
     }
 
     override fun close() {

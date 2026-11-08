@@ -36,6 +36,8 @@ import cn.ellerotta.ktproto.session.TransportErrorException
 import cn.ellerotta.ktproto.tl.TlFunction
 import cn.ellerotta.ktproto.transport.MtProtoTransport
 import cn.ellerotta.ktproto.transport.TcpConnection
+import cn.ellerotta.ktproto.transport.TransportOptions
+import cn.ellerotta.ktproto.transport.TransportProxy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -178,6 +180,26 @@ public class TelegramClient(public val config: ClientConfig) {
 
     /** dc addresses known to the client (from the config or `help.getConfig`) */
     public val dcs: List<DcAddress> get() = stored.dcs
+
+    // the transport of new connections: the config's, with the proxy useProxy last set
+    @Volatile
+    internal var transport: TransportOptions = config.transport
+        private set
+
+    /** the proxy every connection goes through, the config's until [useProxy]; null: directly */
+    public val proxy: TransportProxy? get() = transport.proxy
+
+    /**
+     * routes every connection through [proxy] from now on (null: directly, like telegram's "use
+     * proxy" switch): open connections are replaced at once and unanswered calls sent again
+     */
+    public fun useProxy(proxy: TransportProxy?) {
+        if (transport.proxy == proxy) return
+        transport = transport.copy(proxy = proxy)
+        log(if (proxy == null) "connecting without a proxy" else "connecting through a proxy at ${proxy.host}:${proxy.port}")
+        reconnectNow()
+        extensions.values.forEach { (it as? CdnConnections)?.reconnectNow() }
+    }
 
     /** called with every call to the home dc and its result, used by [UpdatesManager] for results that move pts */
     internal val resultListeners = CopyOnWriteArrayList<(TlFunction<*>, Any?) -> Unit>()
@@ -559,12 +581,22 @@ public class TelegramClient(public val config: ClientConfig) {
         }
     }
 
-    /** dials the addresses of [dcId], media-only ones first for file sessions (https://core.telegram.org/api/files) */
+    /**
+     * dials the addresses of [dcId], media-only ones first for file sessions (https://core.telegram.org/api/files);
+     * through an mtproxy one address per handshake dc id, the proxy picks the dc's address itself
+     */
     private fun dialer(dcId: Int, media: Boolean): Dialer {
-        val addresses = { candidates(stored.dcs, dcId, media).ifEmpty { candidates(config.dcs, dcId, media) } }
+        val addresses = { viaProxy(candidates(stored.dcs, dcId, media).ifEmpty { candidates(config.dcs, dcId, media) }) }
         if (addresses().isEmpty()) throw MtProtoException("no address known for dc $dcId")
-        return Dialer(addresses, { MtProtoTransport.connect(it.host, it.port, config.transport, TcpConnection.factory(), random) }, ::log)
+        return Dialer(addresses, { connectTo(it) }, ::log)
     }
+
+    internal fun viaProxy(addresses: List<DcAddress>): List<DcAddress> =
+        if (transport.proxy is TransportProxy.MtProxy) addresses.distinctBy { it.handshakeDcId } else addresses
+
+    /** a transport to [address], through the proxy of the moment */
+    internal suspend fun connectTo(address: DcAddress): MtProtoTransport =
+        MtProtoTransport.connect(address.host, address.port, transport, TcpConnection.factory(), random, address.handshakeDcId)
 
     private suspend fun sessionFor(dcId: Int, kind: Kind): DcSession {
         lock.withLock { sessions[dcId to kind]?.let { it.calls.incrementAndGet(); return it } }
