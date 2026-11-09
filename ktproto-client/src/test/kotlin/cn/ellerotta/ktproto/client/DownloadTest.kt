@@ -112,7 +112,7 @@ class DownloadTest {
         assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size).toList().joined())
         assertTrue(cluster.downloadPartErrors.getValue(second).isEmpty())
         // every part came once: nothing was asked for twice
-        assertEquals(List(8) { it * second }, cluster.downloadedOffsets.sorted())
+        assertEquals(List(((size + second - 1) / second).toInt()) { it * second }, cluster.downloadedOffsets.sorted())
     }
 
     @Test
@@ -364,7 +364,7 @@ class DownloadTest {
         val parts = client.downloadFile(location, dcId = 2, size = size).toList()
         assertContentEquals(cluster.fileBytes, parts.joined())
         // every byte came from the cdn; the master dc gave the redirect and the hashes beyond its first 1 mb
-        assertEquals(8, cdn.servedOffsets.size)
+        assertEquals(((size + DOWNLOAD_PART_SIZE - 1) / DOWNLOAD_PART_SIZE).toInt(), cdn.servedOffsets.size)
         assertTrue(cluster.downloadedOffsets.isEmpty())
         assertTrue((cluster.dc(2).executions[GetCdnFileHashes.CONSTRUCTOR_ID] ?: 0) > 0)
         // the cdn got its own key and no authorization
@@ -388,7 +388,7 @@ class DownloadTest {
         // the next download connects again on the key it made before
         cdn.servedOffsets.clear()
         assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size).toList().joined())
-        assertEquals(8, cdn.servedOffsets.size)
+        assertEquals(((size + DOWNLOAD_PART_SIZE - 1) / DOWNLOAD_PART_SIZE).toInt(), cdn.servedOffsets.size)
         assertEquals(1, cdn.server.events.count { it == "req_pq_multi" })
     }
 
@@ -436,7 +436,8 @@ class DownloadTest {
             assertFailsWith<RpcException> { client.invokeOn(2, GetFile(precise = precise, location = location, offset = offset, limit = limit)) }.errorMessage
         assertEquals("OFFSET_INVALID", error(1024, 4096))
         assertEquals("LIMIT_INVALID", error(0, 3 * 4096))
-        assertEquals("LIMIT_INVALID", error(DOWNLOAD_PART_SIZE + 4096L, DOWNLOAD_PART_SIZE))
+        // a part may not cross a 1 mb boundary
+        assertEquals("LIMIT_INVALID", error(1024L * 1024 - 4096, 2 * 4096))
         assertEquals("LIMIT_INVALID", error(0, 2 * 1024 * 1024, precise = true))
         assertEquals(1024, client.invokeOn(2, GetFile(precise = true, location = location, offset = 1024, limit = 1024)).let {
             (it as cn.ellerotta.ktproto.api.types.upload.File).bytes.size

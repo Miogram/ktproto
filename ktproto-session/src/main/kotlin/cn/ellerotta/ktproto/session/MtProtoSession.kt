@@ -282,12 +282,16 @@ public class MtProtoSession(
         val function: TlFunction<*>? = null,
         // builds the body for a msg_id (the binding message must contain it)
         val build: ((Long) -> ByteArray)? = null,
+        // false for a ping: a lost one is not sent again, the next ping goes out on its own
+        val resend: Boolean = true,
     ) {
         // the constructor of the request as made, before any initConnection wrapper; 0 for a built body
         val request: Int = if (body.size >= 4) TlReader(body).peekInt() else 0
         var messageId = 0L
         var seqNo = 0
         var sentAt = 0L
+        // the bytes its connection had read when it went out: more since then mean the connection is alive
+        var readAtSend = 0L
         var acked = false
         var wrapped = false
         var retried = false
@@ -673,10 +677,10 @@ public class MtProtoSession(
         if (temporary != null) {
             installTemporaryKey(temporary)
         } else {
-            // everything sent on the previous connection may be lost: send it again
+            // everything sent on the previous connection may be lost: send it again (pings excepted)
             val unanswered = sent.values.sortedBy { it.messageId }
             sent.clear()
-            unanswered.forEach { requeue(it, sameId = isFresh(it.messageId)) }
+            unanswered.forEach { if (it.resend) requeue(it, sameId = isFresh(it.messageId)) }
             // the answer proves the key and makes the connection ready without waiting for a call
             if (readyReportOwed) {
                 if (bound) probe(event.transport, clock.nowMillis()) else enqueuePing()
@@ -726,7 +730,7 @@ public class MtProtoSession(
     private fun enqueuePing(first: Boolean = false) {
         lastPingAt = clock.nowMillis()
         val ping = PingDelayDisconnect(pingId = random.nextLong(), disconnectDelay = config.pingDisconnectDelaySeconds)
-        val pending = Pending(ping.toByteArray(), "ping_delay_disconnect", { Pong.decode(it) }, CompletableDeferred())
+        val pending = Pending(ping.toByteArray(), "ping_delay_disconnect", { Pong.decode(it) }, CompletableDeferred(), resend = false)
         if (first) outbox.addFirst(pending) else outbox += pending
     }
 
@@ -968,12 +972,26 @@ public class MtProtoSession(
             t.close()
             return
         }
+        // like telegram android's tgnet, nothing is sent again on a connection that works: a file part's
+        // answer streaming in at 50 kb/s takes longer than resendAfterMillis without any ack, and sending
+        // the part again only made the server send it twice. a connection that read nothing since a
+        // message went out may have lost it, so that message goes again (a dead one is replaced above)
+        val read = t.bytesRead
         for (pending in sent.values.toList()) {
-            if (!pending.acked && now - pending.sentAt > config.resendAfterMillis) {
-                log("re-sending ${pending.description.ifEmpty { "message" }} ${pending.messageId}")
+            if (pending.acked || now - pending.sentAt <= config.resendAfterMillis) continue
+            if (!pending.resend) {
                 sent.remove(pending.messageId)
-                requeue(pending, sameId = isFresh(pending.messageId))
+                continue
             }
+            if (read != pending.readAtSend) {
+                // looked at again a resend interval later
+                pending.sentAt = now
+                pending.readAtSend = read
+                continue
+            }
+            log("re-sending ${pending.description.ifEmpty { "message" }} ${pending.messageId}")
+            sent.remove(pending.messageId)
+            requeue(pending, sameId = isFresh(pending.messageId))
         }
     }
 
@@ -1045,6 +1063,7 @@ public class MtProtoSession(
                 batch += Outgoing(p.messageId, p.seqNo, p.body)
                 size += ITEM_HEADER_BYTES + p.body.size
                 p.sentAt = now
+                p.readAtSend = t.bytesRead
                 sent[p.messageId] = p
             }
             while (!hold && outbox.isNotEmpty() && fits(outbox.first().body)) {
@@ -1053,6 +1072,7 @@ public class MtProtoSession(
                 p.seqNo = seqNo.next(p.contentRelated)
                 prepare(p)
                 p.sentAt = now
+                p.readAtSend = t.bytesRead
                 p.acked = false
                 if (p.contentRelated) sent[p.messageId] = p
                 batch += Outgoing(p.messageId, p.seqNo, p.body)
@@ -1093,6 +1113,7 @@ public class MtProtoSession(
             prepare(p)
         }
         p.sentAt = now
+        p.readAtSend = t.bytesRead
         p.acked = false
         sent[p.messageId] = p
         logLazy { "-> auth.bindTempAuthKey (msg ${p.messageId.toULong().toString(16)})" }

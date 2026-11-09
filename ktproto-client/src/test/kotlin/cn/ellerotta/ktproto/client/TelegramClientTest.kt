@@ -158,7 +158,7 @@ class TelegramClientTest {
         val parts = client.downloadFile(location, size = cluster.fileBytes.size.toLong()).toList()
         parts.forEach { out.write(it.bytes) }
         assertContentEquals(cluster.fileBytes, out.toByteArray())
-        assertEquals(listOf(0L, 524288L, 1048576L), parts.map { it.offset })
+        assertEquals(List((cluster.fileBytes.size + DOWNLOAD_PART_SIZE - 1) / DOWNLOAD_PART_SIZE) { it.toLong() * DOWNLOAD_PART_SIZE }, parts.map { it.offset })
         assertEquals(cluster.fileBytes.size.toLong(), parts.last().downloaded)
         // dc 1 answered FILE_MIGRATE_2, the client exported the authorization and imported it on dc 2
         assertTrue(cluster.dc(2).events.any { it.startsWith("initConnection") })

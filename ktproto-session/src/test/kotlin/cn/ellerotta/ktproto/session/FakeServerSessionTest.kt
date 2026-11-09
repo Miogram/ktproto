@@ -9,6 +9,7 @@ import cn.ellerotta.ktproto.api.types.UpdatesTooLong
 import cn.ellerotta.ktproto.crypto.SecureRandomSource
 import cn.ellerotta.ktproto.mtproto.types.BadMsgNotification
 import cn.ellerotta.ktproto.mtproto.types.MsgDetailedInfo
+import cn.ellerotta.ktproto.mtproto.types.MsgsAck
 import cn.ellerotta.ktproto.mtproto.types.MsgsStateReq
 import cn.ellerotta.ktproto.testing.FakeAnswer
 import cn.ellerotta.ktproto.testing.FakeTelegramServer
@@ -156,6 +157,29 @@ class FakeServerSessionTest {
         assertEquals(server.dcId, withTimeout(5_000) { session.invoke(GetNearestDc) }.thisDc)
         assertEquals(1, server.events.count { it == "msgs_state_info" }, server.events.toString())
         assertEquals(1, server.events.count { it == "msg_resend_req" }, server.events.toString())
+        session.close()
+    }
+
+    @Test
+    fun aSlowAnswerOnAConnectionThatKeepsTalkingIsNotSentAgain() = test { server ->
+        // a file part streaming in slowly: no ack for 2 s, data arriving all the while; with a 300 ms resend interval the
+        // call went out again every 300 ms and the server answered it again (the device's 22 re-sent parts for 11 results)
+        server.behaviour.ackRequests = false
+        server.behaviour.answerDelayMillis = 2_000
+        val log = mutableListOf<String>()
+        val session = openSession(server, SessionConfig(fetchFutureSalts = false, resendAfterMillis = 300), log = log)
+        val call = async { session.invoke(GetNearestDc) }
+        val talking = launch {
+            while (true) {
+                delay(100)
+                server.pushService(MsgsAck(listOf(1L)))
+            }
+        }
+        assertEquals(server.dcId, withTimeout(10_000) { call.await() }.thisDc)
+        talking.cancel()
+        val lines = synchronized(log) { log.toList() }
+        assertTrue(lines.none { it.startsWith("re-sending") }, lines.toString())
+        assertTrue(server.events.none { it == "duplicate request, cached answer" }, server.events.toString())
         session.close()
     }
 

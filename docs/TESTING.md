@@ -191,7 +191,9 @@ exits with status 1 if anything failed
   salts fetched again after a `bad_server_salt` (`rotateSalts`) and when fewer than two are left
   (`futureSaltCount = 1`, a minute later), gzip results, containerized answers with acks, rpc errors, a lost answer re-sent after a
   reconnect without executing twice, a late answer to the msg_id a call went out under before a
-  `bad_msg_notification` 20 sent it again completing the call (journal 0144), `reconnectNow` ending a 60 s backoff at once and replacing a
+  `bad_msg_notification` 20 sent it again completing the call (journal 0144), a call answered after 2 s
+  without an ack while data keeps arriving never sent again with a 300 ms resend interval (no
+  "re-sending", no duplicate on the server, journal 0145), `reconnectNow` ending a 60 s backoff at once and replacing a
   connection that stopped answering (the request completes on the new one), pushed updates,
   pings and future salts, close, unknown key (two -404s), a single -404 twice with a decrypted
   answer in between (a new session each time, the key stays; `SessionBehaviour.notFoundOnce`), a

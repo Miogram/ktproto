@@ -40,8 +40,13 @@ public class FilePart(public val offset: Long, public val bytes: ByteArray, publ
     public val downloaded: Long get() = offset + bytes.size
 }
 
-/** download part size: 512 kb divides 1 mb, so every aligned part stays inside one 1 mb chunk */
-public const val DOWNLOAD_PART_SIZE: Int = 512 * 1024
+/**
+ * download part size: 128 kb, telegram android's part of a big file (`FileLoadOperation.downloadChunkSizeBig`).
+ * it divides 1 mb, so every aligned part stays inside one 1 mb chunk, and it is the range of a cdn file hash.
+ * on a slow link a part lands every few seconds instead of every 10 to 40 s with 512 kb parts, which is how
+ * often a download's progress can move
+ */
+public const val DOWNLOAD_PART_SIZE: Int = 128 * 1024
 
 /**
  * downloads a file with `upload.getFile` in [DOWNLOAD_PART_SIZE] parts on a separate download

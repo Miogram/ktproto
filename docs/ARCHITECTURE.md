@@ -78,6 +78,11 @@ again under a new msg_id (an old id after a reconnect, `bad_server_salt`, `bad_m
 a new session or key) keeps its earlier ids until it is answered: telegram may still answer one of
 them, and that answer completes the request (journal 0144)
 
+an unacknowledged message is sent again on a new connection; the resend timer
+(`resendAfterMillis`) sends it again only when its connection read nothing since it went out, so a
+slow answer streaming in (a file part on a slow link) is not asked for twice, as telegram android's
+tgnet never resends on a connection that works. pings are never sent again (journal 0145)
+
 there is no periodic tick: after every batch of events the actor works out the earliest moment
 its timers need it (the ack delay, the resend of an unanswered message, the next ping, the dead
 connection check, future salts, the rebinding and renewal of a temporary key) and publishes it.
