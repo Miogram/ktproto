@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-09
+
 ### Added
 
 - proxies (journal 0143): `TransportOptions.proxy` with `TransportProxy.MtProxy(host, port, secret)` (`MtProxySecret.parse`: plain, `dd` padded intermediate, `ee` fake tls with telegram android's client hello) and `TransportProxy.Socks5(host, port, username, password)`; `TelegramClient.useProxy(proxy)` replaces open connections (cdn too) and `pingProxy(proxy)` times an unencrypted `req_pq_multi` through a proxy; ktproto-testing `FakeSocks5Proxy`
