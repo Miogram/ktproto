@@ -7,6 +7,7 @@ import cn.ellerotta.ktproto.api.functions.upload.SaveFilePart
 import cn.ellerotta.ktproto.api.types.NearestDc
 import cn.ellerotta.ktproto.api.types.UpdatesTooLong
 import cn.ellerotta.ktproto.crypto.SecureRandomSource
+import cn.ellerotta.ktproto.mtproto.types.BadMsgNotification
 import cn.ellerotta.ktproto.mtproto.types.MsgDetailedInfo
 import cn.ellerotta.ktproto.mtproto.types.MsgsStateReq
 import cn.ellerotta.ktproto.testing.FakeAnswer
@@ -194,6 +195,29 @@ class FakeServerSessionTest {
         // the request was executed once; the second delivery came from the server answer cache
         assertEquals(1, server.executions[GetNearestDc.CONSTRUCTOR_ID])
         assertTrue(server.events.contains("duplicate request, cached answer"))
+        session.close()
+    }
+
+    @Test
+    fun aLateAnswerToTheIdACallWentOutUnderFirstCompletesIt() = test { server ->
+        // the call goes again under a new msg_id (bad_msg_notification 20), then telegram answers the first one after all;
+        // the copy is never answered, so only the late answer can complete the call
+        val first = CompletableDeferred<Long>()
+        server.rpc.on(GetNearestDc.CONSTRUCTOR_ID) {
+            if (!first.complete(messageId)) awaitCancellation()
+            FakeAnswer.Result(NearestDc(country = "NL", thisDc = server.dcId, nearestDc = server.dcId))
+        }
+        server.behaviour.answerDelayMillis = 1_500
+        val log = mutableListOf<String>()
+        val session = openSession(server, log = log)
+        val call = async { session.invoke(GetNearestDc) }
+        val id = first.await()
+        server.pushService(BadMsgNotification(badMsgId = id, badMsgSeqno = 1, errorCode = 20))
+        assertEquals(server.dcId, withTimeout(10_000) { call.await() }.thisDc)
+        val hex = id.toULong().toString(16)
+        val lines = synchronized(log) { log.toList() }
+        assertTrue(lines.any { it.startsWith("<- rpc_result for $hex, sent again as ") }, lines.toString())
+        assertTrue(lines.none { it == "<- rpc_result for unknown request $hex" }, lines.toString())
         session.close()
     }
 

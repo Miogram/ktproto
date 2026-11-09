@@ -138,9 +138,10 @@ public fun TelegramClient.uploadSecretFile(
  * downloads [file] of a secret chat message (`inputEncryptedFileLocation`) and decrypts it with
  * [key], the key, iv and size of the message's media ([secretFileKey]). the fingerprint is checked
  * before anything is fetched and the length at the end, both throw [SecurityCheckException]; parts
- * come in file order, cut to the size before padding
+ * come in file order, cut to the size before padding; failed parts are retried like
+ * [downloadFile]'s, without end unless [retries] limits them
  */
-public fun TelegramClient.downloadSecretFile(file: EncryptedFile, key: SecretFileKey, parallel: Int = 4, retries: Int = 3): Flow<FilePart> = flow {
+public fun TelegramClient.downloadSecretFile(file: EncryptedFile, key: SecretFileKey, parallel: Int = 4, retries: Int = Int.MAX_VALUE): Flow<FilePart> = flow {
     if (key.fingerprint != file.keyFingerprint) throw SecurityCheckException("the file key does not match the file's fingerprint")
     if (SecretFileCrypto.paddedSize(key.size) != file.size) throw SecurityCheckException("the file has ${file.size} bytes, the message says ${key.size}")
     var iv = key.iv

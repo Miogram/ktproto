@@ -12,9 +12,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * far, or rethrows [e] when it is not transient or [retries] failures were counted before.
  * transient: server errors (5xx and every code that is not a client error, such as -503,
  * https://core.telegram.org/api/errors#other-error-codes), transport errors and flood waits up
- * to the threshold. `FLOOD_PREMIUM_WAIT_X` is always waited out (up to 5 minutes) and not
- * counted: the part must be repeated after X seconds (https://core.telegram.org/api/files); the
- * first one of a transfer emits [ClientEvent.PremiumSpeedLimited] through [premium]
+ * to the threshold. the wait grows by half a second per failure up to 10 s, as tgnet's
+ * `ConnectionsManager` waits a second more per server failure up to 10. `FLOOD_PREMIUM_WAIT_X`
+ * is always waited out (up to 5 minutes) and not counted: the part must be repeated after X
+ * seconds (https://core.telegram.org/api/files); the first one of a transfer emits
+ * [ClientEvent.PremiumSpeedLimited] through [premium]
  */
 internal suspend fun TelegramClient.backOff(e: MtProtoException, failures: Int, retries: Int, premium: PremiumWaitNotice): Int {
     if (e is FloodWaitException && e.type == "FLOOD_PREMIUM_WAIT") {
@@ -27,8 +29,8 @@ internal suspend fun TelegramClient.backOff(e: MtProtoException, failures: Int, 
     if (attempt > retries) throw e
     when (e) {
         is FloodWaitException -> if (e.seconds > config.floodWaitThresholdSeconds) throw e else delay(e.waitMillis)
-        is RpcException -> if (e.code in CLIENT_ERROR_CODES) throw e else delay(RETRY_DELAY * attempt)
-        is TransportErrorException -> delay(RETRY_DELAY * attempt)
+        is RpcException -> if (e.code in CLIENT_ERROR_CODES) throw e else delay(retryDelay(attempt))
+        is TransportErrorException -> delay(retryDelay(attempt))
         else -> throw e
     }
     return attempt
@@ -58,5 +60,9 @@ internal const val CLUSTER_INVALID = "MTPROTO_CLUSTER_INVALID"
 /** new configs a file part may ask for after [CLUSTER_INVALID] */
 internal const val MAX_CLUSTER_REFRESHES = 2
 
+/** the wait before the [attempt]th try again of a part */
+private fun retryDelay(attempt: Int): Long = minOf(RETRY_DELAY * attempt, MAX_RETRY_DELAY)
+
 private const val RETRY_DELAY = 500L
+private const val MAX_RETRY_DELAY = 10_000L
 private const val MAX_PREMIUM_WAIT_SECONDS = 300

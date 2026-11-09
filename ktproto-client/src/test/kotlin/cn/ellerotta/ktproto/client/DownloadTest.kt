@@ -104,6 +104,18 @@ class DownloadTest {
     }
 
     @Test
+    fun aPartTimingOutAgainAndAgainIsAskedForUntilItComes() = test { cluster, client ->
+        // the fourth -503 in a row failed the whole download before (three retries), with the other parts in flight dropped
+        val second = DOWNLOAD_PART_SIZE.toLong()
+        cluster.downloadPartErrors[second] = ConcurrentLinkedQueue(List(4) { FakeAnswer.Error(-503, "Timeout") })
+        val size = cluster.fileBytes.size.toLong()
+        assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size).toList().joined())
+        assertTrue(cluster.downloadPartErrors.getValue(second).isEmpty())
+        // every part came once: nothing was asked for twice
+        assertEquals(List(8) { it * second }, cluster.downloadedOffsets.sorted())
+    }
+
+    @Test
     fun downloadsResumeAtAnOffset() = test { cluster, client ->
         val size = cluster.fileBytes.size.toLong()
         val seek = 700_000L

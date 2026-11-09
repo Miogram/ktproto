@@ -190,7 +190,8 @@ exits with status 1 if anything failed
   message over 1 mib (`largestMessageBytes`), a request over the size limit refused unsent, future
   salts fetched again after a `bad_server_salt` (`rotateSalts`) and when fewer than two are left
   (`futureSaltCount = 1`, a minute later), gzip results, containerized answers with acks, rpc errors, a lost answer re-sent after a
-  reconnect without executing twice, `reconnectNow` ending a 60 s backoff at once and replacing a
+  reconnect without executing twice, a late answer to the msg_id a call went out under before a
+  `bad_msg_notification` 20 sent it again completing the call (journal 0144), `reconnectNow` ending a 60 s backoff at once and replacing a
   connection that stopped answering (the request completes on the new one), pushed updates,
   pings and future salts, close, unknown key (two -404s), a single -404 twice with a decrypted
   answer in between (a new session each time, the key stays; `SessionBehaviour.notFoundOnce`), a
@@ -373,7 +374,8 @@ simulated peer
 - `DownloadTest` against `FakeCluster`, which enforces the offset and limit rules of
   `upload.getFile` like the server: `FLOOD_PREMIUM_WAIT_1` on two parts announced once per
   download (`FakeCluster.downloadPartErrors` answers queued errors per offset), a multi-mb file of odd size in 4 parallel parts emitted in
-  order while the first part is retried, resume at an unaligned offset and without a size, the
+  order while the first part is retried, a part answering `-503 Timeout` four times in a row asked
+  for again until it comes with every other part fetched once (journal 0144), resume at an unaligned offset and without a size, the
   file moving to another dc mid download, 8 parallel parts on a fresh dc with one export and one
   import; the media address used by downloads only, an idle download session closed after
   `fileSessionIdleMillis = 500` (`openMediaConnections`) while the main one stays, and opened

@@ -6,6 +6,7 @@ import cn.ellerotta.ktproto.api.types.TypeInputFileLocation
 import cn.ellerotta.ktproto.api.types.TypeInputPeer
 import cn.ellerotta.ktproto.api.types.upload.File
 import cn.ellerotta.ktproto.api.types.upload.FileCdnRedirect
+import cn.ellerotta.ktproto.session.FloodWaitException
 import cn.ellerotta.ktproto.session.MigrateException
 import cn.ellerotta.ktproto.session.MtProtoException
 import cn.ellerotta.ktproto.session.RpcException
@@ -17,6 +18,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.job
@@ -48,9 +50,12 @@ public const val DOWNLOAD_PART_SIZE: Int = 512 * 1024
  * with a known [size] up to [parallel] parts are in flight; without it parts are fetched one by
  * one until a short part. parts are emitted in file order either way. the download starts at
  * [offset] (to resume or seek): requests start at the [DOWNLOAD_PART_SIZE] boundary below it and
- * the first part is cut to begin exactly at [offset]. failed parts are retried up to [retries]
- * times (network errors, server errors such as -503, short flood waits); `FLOOD_PREMIUM_WAIT_X`
- * is waited out without counting
+ * the first part is cut to begin exactly at [offset]. a part that fails with a server error
+ * (-503 `Timeout`, 5xx) or a transport error is asked for again with a growing delay (up to
+ * 10 s) for as long as the flow is collected, unless [retries] limits the failures in a row;
+ * flood waits are waited out, also beyond the client's threshold, and not counted. telegram
+ * android does the same for its file requests (tgnet's `ConnectionsManager` retries 500 and
+ * negative codes without end and waits out `FLOOD_WAIT_X`)
  *
  * `FILE_REFERENCE_*` errors call [refresh], which returns the location with a fresh
  * `file_reference` (the app fetches the message, photo or document again); the parts continue
@@ -73,7 +78,7 @@ public fun TelegramClient.downloadFile(
     size: Long? = null,
     offset: Long = 0,
     parallel: Int = 4,
-    retries: Int = 3,
+    retries: Int = Int.MAX_VALUE,
     refresh: (suspend () -> TypeInputFileLocation)? = null,
     cdn: Boolean = true,
 ): Flow<FilePart> = flow {
@@ -207,6 +212,9 @@ private class Download(
             } catch (e: MigrateException) {
                 if (e.kind != "FILE" || ++migrations > MAX_FILE_MIGRATIONS) throw e
                 dc = e.dcId
+            } catch (e: FloodWaitException) {
+                // the part is repeated after the wait, however long, while the download is wanted
+                if (e.type == "FLOOD_PREMIUM_WAIT") failures = client.backOff(e, failures, retries, premium) else delay(e.waitMillis)
             } catch (e: RpcException) {
                 when {
                     e.errorMessage == CLUSTER_INVALID -> {

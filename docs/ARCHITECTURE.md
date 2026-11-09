@@ -73,7 +73,10 @@ caller --invoke(fn)--> event channel --> session actor --encrypt--> transport --
 ```
 
 the actor is the only owner of msg_ids, seq_no, salts, pending requests and acks, so the
-session needs no locks; callers suspend on a `CompletableDeferred` per request
+session needs no locks; callers suspend on a `CompletableDeferred` per request. a request sent
+again under a new msg_id (an old id after a reconnect, `bad_server_salt`, `bad_msg_notification`,
+a new session or key) keeps its earlier ids until it is answered: telegram may still answer one of
+them, and that answer completes the request (journal 0144)
 
 there is no periodic tick: after every batch of events the actor works out the earliest moment
 its timers need it (the ack delay, the resend of an unanswered message, the next ping, the dead

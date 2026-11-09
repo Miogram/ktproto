@@ -195,6 +195,9 @@ public class MtProtoSession(
     private val outbox = ArrayDeque<Pending>()
     private val resendSameId = ArrayDeque<Pending>()
     private val sent = HashMap<Long, Pending>()
+    // the msg_ids api calls went out under before they were sent again with new ones: telegram may
+    // still answer an earlier one, which then completes the call (until it is answered or dropped)
+    private val resent = HashMap<Long, Pending>()
     private val containers = LinkedHashMap<Long, List<Long>>()
     private val pendingAcks = ArrayList<Long>()
     private var firstAckPendingAt = 0L
@@ -288,6 +291,8 @@ public class MtProtoSession(
         var acked = false
         var wrapped = false
         var retried = false
+        // the msg_ids it had before it was sent again under a new one, keys of [resent]
+        var earlierIds: ArrayList<Long>? = null
     }
 
     // createdAtMillis: the session clock when the exchange started, which the server's expiry counts from
@@ -625,6 +630,7 @@ public class MtProtoSession(
             is Event.Send -> outbox += event.pending
             is Event.Cancel -> {
                 sent.remove(event.pending.messageId)
+                forgetEarlier(event.pending)
                 outbox.remove(event.pending)
                 resendSameId.remove(event.pending)
                 if (event.pending === initCarrier) initLost()
@@ -904,6 +910,7 @@ public class MtProtoSession(
         sent.clear()
         outbox.clear()
         resendSameId.clear()
+        resent.clear()
         transport?.close()
         transport = null
         // the actor may not know it yet: a connection just opened or making a temporary key
@@ -976,9 +983,30 @@ public class MtProtoSession(
 
     private fun requeue(pending: Pending, sameId: Boolean) {
         if (sameId && pending.messageId != 0L) resendSameId += pending else {
+            if (pending.messageId != 0L && pending.function != null) {
+                resent[pending.messageId] = pending
+                val earlier = pending.earlierIds ?: ArrayList<Long>(2).also { pending.earlierIds = it }
+                earlier += pending.messageId
+            }
             pending.messageId = 0L
             outbox.addFirst(pending)
         }
+    }
+
+    /** the call that went out as [requestId] before it was sent again with a new id; its new copy is dropped, the answer is the call's */
+    private fun sentEarlier(requestId: Long): Pending? {
+        val pending = resent[requestId] ?: return null
+        log("<- rpc_result for ${requestId.toULong().toString(16)}, sent again as ${pending.messageId.toULong().toString(16)}")
+        if (pending.messageId != 0L) sent.remove(pending.messageId)
+        outbox.remove(pending)
+        resendSameId.remove(pending)
+        return pending
+    }
+
+    private fun forgetEarlier(pending: Pending) {
+        val ids = pending.earlierIds ?: return
+        ids.forEach { resent.remove(it) }
+        pending.earlierIds = null
     }
 
 
@@ -1342,11 +1370,12 @@ public class MtProtoSession(
     }
 
     private fun onRpcResult(requestId: Long, raw: TlReader) {
-        val pending = sent.remove(requestId)
+        val pending = sent.remove(requestId) ?: sentEarlier(requestId)
         if (pending == null) {
             log("<- rpc_result for unknown request ${requestId.toULong().toString(16)}")
             return
         }
+        forgetEarlier(pending)
         if (raw.remaining >= 4 && raw.peekInt() == TlConstants.GZIP_PACKED) logLazy { "<- gzip_packed result (${raw.remaining} bytes)" }
         val reader = try {
             raw.unwrapGzipPacked()
