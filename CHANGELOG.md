@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - transport: socket reads and writes end when their caller is cancelled (the socket is closed), a write that sends nothing for 30 s closes the connection, and `MtProtoTransport.connect` gives the socks5 / fake tls handshake one 10 s deadline (`handshakeTimeoutMillis`); a silent proxy or peer no longer holds a thread, a socket or the session for good; `pingProxy` ends within its timeout with `TransportClosedException` instead of a cancellation (review M1, journal 0147)
 - transport: fake tls frames grow their buffer as records arrive instead of allocating the announced length, up to 16 mib, at once (review L3, journal 0147)
 - client: cdn calls have a 30 s deadline, connect and key exchange included; a cdn that never answers `upload.getCdnFile` fails like any cdn failure and the download continues on the master dc (review L11, journal 0147)
+- core: a vector's count may be at most a quarter of the bytes left and presizes at most 4096 list slots; a 16 mib `resPQ` announcing 16.7 million fingerprints no longer ends in `OutOfMemoryError` before authentication (review M2, journal 0148)
+- session: key exchange answers over 4096 bytes and `encrypted_answer`s under 80 bytes are refused before decoding, the unknown key error names the number of fingerprints instead of the list, and every malformed answer ends the exchange with `AuthKeyExchangeException` (review L2, journal 0148)
+- crypto: `dh_prime` and `(dh_prime-1)/2` (key exchange, srp, secret chats) are checked with 64 rounds of miller-rabin with `SecureRandom` bases instead of `BigInteger.isProbablePrime`; `DhChecks.checkDhParams` lost its `certainty` parameter (journal 0148)
 
 ## [0.2.1] - 2026-11-09
 

@@ -358,6 +358,17 @@ there and writes its decision here
   graph: `RichText`, `PageBlock`, `JSONValue` and 14 more in layer 229) run their `decodeBare`
   inside `TlReader.nested`, which fails past 128 levels (`MAX_TL_NESTING`); telegram's formatted
   text and instant view blocks nest a few levels, a hostile result a million (journal 0118)
+- a vector's count may be at most a quarter of the bytes left (every tl value takes 4 bytes or
+  more) and presizes at most 4096 list slots; `ArrayList(count)` cost 4 bytes per input byte
+  before any element, a 16 mib `resPQ` was an `OutOfMemoryError` before authentication. handshake
+  answers over 4096 bytes are refused before they are decoded (the largest real one,
+  `server_DH_params_ok`, is 652), an `encrypted_answer` under 80 bytes as well, the unknown key
+  error names the number of fingerprints, not the list, and every parse failure of the exchange
+  is an `AuthKeyExchangeException` (journal 0148)
+- `dh_prime` and `(dh_prime-1)/2` (key exchange, srp, secret chats) pass 64 rounds of
+  miller-rabin with bases from `SecureRandom` (`millerRabin`), not `isProbablePrime`, which runs
+  2 rounds on 2048 bits whatever certainty is asked; telegram's prime and the last 8 that passed
+  are not tested again (journal 0148)
 - a bare `pong` or `future_salts` completes only the request it can answer (`ping` /
   `ping_delay_disconnect`, `get_future_salts`); `invoke` casts its result unchecked, so one naming
   another call used to reach the caller as a `ClassCastException` (journal 0121)

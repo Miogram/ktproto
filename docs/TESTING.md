@@ -68,6 +68,10 @@ runs the JUnit Platform tests of every module. results are written to
 - `TlRecoveryTest`: `readRecovering` over a tiny hand-written schema: strict outside of it, an
   element replaced before the next one, a last element ending at the limit or at the next
   vector, the first error when no end decodes, no recovery outside recoverable vectors
+- `TlVectorBoundsTest` (journal 0148): a 16 mib frame announcing 16777212 longs and a count of a
+  quarter of the bytes with a bad third element each allocate under 1 mib (the thread's
+  allocation counter) before `TlDecodeException`, recoverable vectors too; long vectors still
+  decode
 - `TlFormatTest`: byte previews, `tlHidden` (`<hidden>`, `null` for an absent value) and
   `tlMaskPhone` (first digits and the last two, short numbers masked whole)
 - `KtprotoVersionTest`: `KtprotoVersion.VERSION` is `version` of `gradle.properties` (read
@@ -146,6 +150,10 @@ exits with status 1 if anything failed
   overflow-safe mulmod, DH parameter and range checks, production key
   fingerprint, RSA_PAD round trip with a generated key and tamper detection, MTProto 2.0 key
   derivation vectors, `AuthKey` basics (its `toString` shows no key id)
+- `PrimalityTest` (journal 0148): `millerRabin` passes telegram's and rfc 3526's safe primes and
+  their halves, classifies 0..200, refuses strong pseudoprimes to the first 4 to 13 prime bases,
+  carmichael numbers and products of large primes; `checkDhParams` refuses a prime whose half is
+  composite
 - `PasswordSrpTest`: 2fa srp against a sample computed with telethon 1.45.0 and checked with
   the server side of the protocol (`src/test/resources/srp-sample.txt`), pbkdf2 against the
   jdk, rejection of a bad g, prime and `srp_B`, the caller's password, salt and `x` intact after
@@ -187,6 +195,9 @@ exits with status 1 if anything failed
 - `AuthKeyExchangeGoldenTest`: the client against the server messages of the official sample
   (exact `set_client_DH_params` bytes, auth key and salt); unknown key, wrong nonce, a prime `pq`
   and transport error cases
+- `AuthKeyExchangeHostileAnswersTest` (journal 0148): a handshake answer over 4096 bytes, an
+  `encrypted_answer` of 16 to 64 bytes and a 12 byte plain message end with
+  `AuthKeyExchangeException`; the unknown key error names the count of fingerprints, not them
 - `EncryptedMessagesTest`: both directions, padding limits, 1 to 15 bytes after the last block
   dropped only with `paddedTransport` and refused otherwise, a cut block refused, tampering,
   wrong direction, wrong key, msg_id parity

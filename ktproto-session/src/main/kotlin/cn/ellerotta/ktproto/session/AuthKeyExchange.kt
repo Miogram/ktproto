@@ -64,7 +64,7 @@ public class AuthKeyExchange(
     private val expiresIn: Int? = null,
     private val listener: HandshakeListener = HandshakeListener { },
 ) {
-    /** runs the exchange */
+    /** runs the exchange; a failed check or an answer that does not parse ends it with [AuthKeyExchangeException] */
     public suspend fun run(): AuthKeyResult {
         try {
             return exchange()
@@ -74,6 +74,15 @@ public class AuthKeyExchange(
             throw AuthKeyExchangeException("malformed answer: ${e.message}", e)
         } catch (e: TimeoutCancellationException) {
             throw AuthKeyExchangeException("timed out waiting for the server", e)
+        } catch (e: MtProtoException) {
+            if (e is AuthKeyExchangeException || e is TransportErrorException) throw e
+            throw AuthKeyExchangeException("malformed answer: ${e.message}", e)
+        } catch (e: IllegalArgumentException) {
+            throw AuthKeyExchangeException("malformed answer: ${e.message}", e)
+        } catch (e: IndexOutOfBoundsException) {
+            throw AuthKeyExchangeException("malformed answer: ${e.message}", e)
+        } catch (e: ArithmeticException) {
+            throw AuthKeyExchangeException("malformed answer: ${e.message}", e)
         }
     }
 
@@ -95,7 +104,7 @@ public class AuthKeyExchange(
         checkSame(nonce, resPq.nonce, "nonce")
         val serverNonce = resPq.serverNonce
         val key = serverKeys.firstOrNull { it.fingerprint in resPq.serverPublicKeyFingerprints }
-            ?: throw AuthKeyExchangeException("no known server key among ${resPq.serverPublicKeyFingerprints}")
+            ?: throw AuthKeyExchangeException("no known server key among ${resPq.serverPublicKeyFingerprints.size} offered")
         listener.onStep("resPQ: key ${key.fingerprint.toULong().toString(16)}")
 
         // 3. proof of work
@@ -123,7 +132,8 @@ public class AuthKeyExchange(
         secrets += tmpKey
         secrets += tmpIv
         val answer = dhParams.encryptedAnswer
-        if (answer.isEmpty() || answer.size % 16 != 0) throw AuthKeyExchangeException("bad encrypted_answer length")
+        // the smallest server_DH_inner_data takes 52 bytes, so with its sha1 and padding no answer is shorter
+        if (answer.size < MIN_ENCRYPTED_ANSWER || answer.size % 16 != 0) throw AuthKeyExchangeException("bad encrypted_answer length ${answer.size}")
         val answerWithHash = AesIge.decrypt(answer, tmpKey, tmpIv).also { secrets += it }
         val reader = TlReader(answerWithHash, 20)
         val dhInner = ServerDHInnerData.decode(reader)
@@ -207,6 +217,9 @@ public class AuthKeyExchange(
                 is TransportPacket.QuickAck -> continue
                 is TransportPacket.Error -> throw TransportErrorException(-packet.code)
                 is TransportPacket.Payload -> {
+                    if (packet.bytes.size > MAX_ANSWER_SIZE) {
+                        throw AuthKeyExchangeException("answer of ${packet.bytes.size} bytes, more than $MAX_ANSWER_SIZE")
+                    }
                     val plain = PlainMessage.decode(packet.bytes)
                     val r = TlReader(plain.body)
                     val value = decoder.decode(r)
@@ -219,5 +232,13 @@ public class AuthKeyExchange(
 
     private companion object {
         const val MAX_RETRIES = 5
+
+        // 20 bytes of sha1 + 52 of the smallest server_DH_inner_data (empty dh_prime and g_a), padded to 16
+        const val MIN_ENCRYPTED_ANSWER = 80
+
+        // server_DH_params_ok with a 2048-bit dh_prime, the largest answer, is 652 bytes with its plain
+        // message header; resPQ with a few fingerprints is under 100. a longer answer is refused before
+        // it is copied or decoded
+        const val MAX_ANSWER_SIZE = 4096
     }
 }

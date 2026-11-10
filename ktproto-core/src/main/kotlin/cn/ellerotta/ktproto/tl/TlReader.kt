@@ -150,12 +150,23 @@ public class TlReader(
     /** reads a bare `vector t` (count followed by elements) */
     public inline fun <T> readBareVector(readElement: TlReader.() -> T): List<T> {
         val count = readInt()
-        if (count < 0 || count > remaining) {
-            throw TlDecodeException("invalid vector size $count with $remaining bytes left")
-        }
-        val list = ArrayList<T>(count)
+        val list = ArrayList<T>(vectorCapacity(count))
         repeat(count) { list.add(readElement()) }
         return list
+    }
+
+    /**
+     * checks a vector's [count] against the bytes left and returns the capacity to presize its list with:
+     * every element takes at least 4 bytes (TL values are 4-byte aligned), and at most
+     * [MAX_VECTOR_PRESIZE] slots are allocated before elements arrive, so a count costs no memory its
+     * elements do not
+     */
+    @PublishedApi
+    internal fun vectorCapacity(count: Int): Int {
+        if (count < 0 || count > remaining / 4) {
+            throw TlDecodeException("invalid vector size $count with $remaining bytes left")
+        }
+        return minOf(count, MAX_VECTOR_PRESIZE)
     }
 
     /** reads a boxed `Vector t` whose elements are decoded with [decoder] */
@@ -170,10 +181,7 @@ public class TlReader(
         val skips = skips ?: return readVector(decoder)
         expectConstructor(TlConstants.VECTOR, "Vector")
         val count = readInt()
-        if (count < 0 || count > remaining) {
-            throw TlDecodeException("invalid vector size $count with $remaining bytes left")
-        }
-        val list = ArrayList<T>(count)
+        val list = ArrayList<T>(vectorCapacity(count))
         for (i in 0 until count) {
             val start = position
             val skip = skips[start]
@@ -282,6 +290,9 @@ public const val MAX_TL_NESTING: Int = 128
 
 private const val MAX_ATTEMPTS = 256
 private const val MAX_CANDIDATES = 8
+
+// list slots allocated for a vector before its elements are read; a longer vector grows as they arrive
+private const val MAX_VECTOR_PRESIZE = 4096
 
 private class Skip(val end: Int, val unknownConstructorId: Int)
 

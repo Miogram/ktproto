@@ -30,9 +30,10 @@ public object DhChecks {
 
     /**
      * checks that [dhPrime] is a safe 2048-bit prime and that [g] generates the subgroup of prime order
-     * `(p-1)/2`, using the quadratic reciprocity conditions from the docs
+     * `(p-1)/2`, using the quadratic reciprocity conditions from the docs; `p` and `(p-1)/2` each pass 64
+     * rounds of miller-rabin with bases from `SecureRandom`, and a prime that passed is remembered
      */
-    public fun checkDhParams(g: Int, dhPrime: BigInteger, certainty: Int = 64) {
+    public fun checkDhParams(g: Int, dhPrime: BigInteger) {
         if (dhPrime <= LOWER || dhPrime >= UPPER) throw SecurityCheckException("dh_prime is not 2048 bits")
         val ok = when (g) {
             2 -> dhPrime.mod(BigInteger.valueOf(8)).toInt() == 7
@@ -45,9 +46,9 @@ public object DhChecks {
         }
         if (!ok) throw SecurityCheckException("g=$g does not generate a subgroup of order (p-1)/2")
         if (dhPrime != KNOWN_SAFE_PRIME && !verifiedPrimes.contains(dhPrime)) {
-            if (!dhPrime.isProbablePrime(certainty)) throw SecurityCheckException("dh_prime is not prime")
+            if (!millerRabin(dhPrime)) throw SecurityCheckException("dh_prime is not prime")
             val half = dhPrime.subtract(BigInteger.ONE).shiftRight(1)
-            if (!half.isProbablePrime(certainty)) throw SecurityCheckException("(dh_prime-1)/2 is not prime")
+            if (!millerRabin(half)) throw SecurityCheckException("(dh_prime-1)/2 is not prime")
             verifiedPrimes.add(dhPrime)
         }
     }
