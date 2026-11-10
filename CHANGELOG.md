@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-11-11
+
 ### Fixed
 
 - client: a connect with a stored config, while logged in, returns once the home dc answered the catch-up call on the new connection (at most answerTimeoutMillis), so the peer cache knows the account and updates go to the new connection; 0.4.0 returned when tcp was up and the app's first send to its own chat failed with an unknown peer (journal 0153)
