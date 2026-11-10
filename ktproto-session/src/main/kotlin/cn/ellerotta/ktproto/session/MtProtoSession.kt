@@ -56,6 +56,7 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /** tunables of an [MtProtoSession] */
 public data class SessionConfig(
@@ -202,6 +203,8 @@ public class MtProtoSession(
     private val pendingAcks = ArrayList<Long>()
     private var firstAckPendingAt = 0L
     private val received = RecentIds(capacity = 1000)
+    // outer messages on the current connection refused as repeated (or with an even msg_id)
+    private var repeats = 0
     private var lastPingAt = 0L
     private var lastReceivedAt = 0L
     private var closed = false
@@ -235,7 +238,7 @@ public class MtProtoSession(
     private var readyReportOwed = false
     private var firstPacketAfterReport = -1L
 
-    // without pfs: a -404 came and no message decrypted since, so a second one means the key is lost
+    // without pfs: a -404 came and no new message decrypted since, so a second one means the key is lost
     private var notFoundAgainIsFatal = false
     private val forceRenewMillis = minOf(FORCE_RENEW_MILLIS, config.temporaryKeySeconds * 100L)
     private val renewAheadMillis = minOf(RENEW_AHEAD_MILLIS, config.temporaryKeySeconds * 250L)
@@ -444,13 +447,11 @@ public class MtProtoSession(
                 if (!report(Event.Connected(t, id, temporary))) return t.close()
             }
             val openedAt = System.nanoTime()
-            var worked = false
             try {
                 while (true) {
                     when (val packet = t.receive()) {
                         is TransportPacket.Payload -> {
-                            worked = true
-                            backoff = config.reconnectDelayMillis
+                            admit(packet.bytes.size)
                             if (!report(Event.Incoming(packet.bytes, id, t.protocol == TransportProtocol.PaddedIntermediate))) return t.close()
                         }
                         is TransportPacket.QuickAck -> Unit
@@ -474,6 +475,11 @@ public class MtProtoSession(
                 if (!report(Event.Disconnected(id, e))) return
             }
             loopTransport = null
+            // a frame alone proves nothing, anyone on the path can send one: the connection worked once a
+            // message of it decrypted, which the actor knows after it took every frame read
+            awaitDrained()
+            val worked = authenticatedConnection == id
+            if (worked) backoff = config.reconnectDelayMillis
             // the actor closes the old connection only after handing over the next one
             handed = handoff.tryReceive().getOrNull()
             if (handed == null) {
@@ -485,6 +491,31 @@ public class MtProtoSession(
                 }
             }
         }
+    }
+
+    /**
+     * waits until the frames read but not taken by the actor leave room for [size] more bytes, then
+     * counts them: the reader stops reading the socket instead of queueing whatever arrives. one
+     * frame always fits, a frame may be up to `MAX_PACKET_SIZE`
+     */
+    private suspend fun admit(size: Int) {
+        while (true) {
+            val queued = queuedBytes.get()
+            if (queued == 0L || queued + size <= MAX_QUEUED_FRAME_BYTES) break
+            drained.receive()
+        }
+        queuedBytes.addAndGet(size.toLong())
+    }
+
+    /** waits until the actor took every frame read */
+    private suspend fun awaitDrained() {
+        while (queuedBytes.get() > 0L) drained.receive()
+    }
+
+    /** the actor took a frame of [size] bytes */
+    private fun taken(size: Int) {
+        queuedBytes.addAndGet(-size.toLong())
+        drained.trySend(Unit)
     }
 
     /** [connect], given up when [reconnectNow] wakes the loop meanwhile (null): the dial may use the network that went away */
@@ -542,6 +573,14 @@ public class MtProtoSession(
     private val handoff = Channel<NextKey>(Channel.CONFLATED)
 
     private val wake = Channel<Unit>(Channel.CONFLATED)
+
+    // bytes of the frames the reader handed to the actor and the actor has not taken yet ([admit])
+    private val queuedBytes = AtomicLong()
+    private val drained = Channel<Unit>(Channel.CONFLATED)
+
+    // the last connection on which a message decrypted and was new: only that resets the backoff
+    @Volatile
+    private var authenticatedConnection = 0
 
     @Volatile
     private var loopTransport: MtProtoTransport? = null
@@ -628,6 +667,7 @@ public class MtProtoSession(
             if (event is Event.Send) event.pending.deferred.completeExceptionally(SessionClosedException())
             if (event is Event.Connected) event.transport.close()
             if (event is Event.NextKeyReady) event.next.transport.close()
+            if (event is Event.Incoming) taken(event.payload.size)
             return
         }
         when (event) {
@@ -648,7 +688,11 @@ public class MtProtoSession(
                 // unanswered calls go again on the old key over a new connection, with their ids
                 dropNextKey()
             }
-            is Event.Incoming -> if (event.connection == connectionId) onPayload(event.payload, event.paddedTransport)
+            is Event.Incoming -> try {
+                if (event.connection == connectionId) onPayload(event.payload, event.paddedTransport)
+            } finally {
+                taken(event.payload.size)
+            }
             is Event.NotFound -> onNotFound(event.cause)
             is Event.NextKeyReady -> onNextKey(event)
             is Event.NextKeyFailed -> if (event.generation == nextKeyGeneration && nextKeyJob != null) {
@@ -671,6 +715,7 @@ public class MtProtoSession(
         lastReceivedAt = clock.nowMillis()
         lastPingAt = clock.nowMillis()
         probeSentAt = 0L
+        repeats = 0
         stateFlow.value = SessionState.Connected
         expectReady()
         val temporary = event.temporaryKey
@@ -886,6 +931,7 @@ public class MtProtoSession(
         lastReceivedAt = clock.nowMillis()
         lastPingAt = clock.nowMillis()
         probeSentAt = 0L
+        repeats = 0
         temporaryKeyNeeded = false
         installTemporaryKey(next.key)
         old?.close()
@@ -1197,20 +1243,37 @@ public class MtProtoSession(
             transport?.close()
             return
         }
+        val fresh = when {
+            message.sessionId != sessionId -> {
+                log("ignoring message for another session")
+                false
+            }
+            !inTimeWindow(message.messageId) -> {
+                val notices = clockNotices(message.messageId, message.seqNo, message.body)
+                logLazy { "ignoring message ${message.messageId.toULong().toString(16)} older than $MAX_PAST_SECONDS s, ${notices.size} clock notices in it" }
+                notices.forEach { processMessage(it.messageId, it.seqNo, it.body, it.nesting) }
+                false
+            }
+            !processMessage(message.messageId, message.seqNo, message.body) -> {
+                // a captured packet sent again proves nothing about the connection or the key; a flood of them costs a decryption each
+                if (++repeats >= MAX_REPEATS) {
+                    log("$repeats repeated messages on this connection, reconnecting")
+                    transport?.close()
+                }
+                false
+            }
+            else -> true
+        }
+        if (!fresh) {
+            // nor are its bytes a longer answer arriving behind the probe ([onTick])
+            if (probeSentAt != 0L) transport?.let { probeBytes = it.bytesRead }
+            return
+        }
+        // only a new message within the window is a sign of life: the server has the key and the connection works
         notFoundAgainIsFatal = false
         probeSentAt = 0L
-        if (message.sessionId != sessionId) {
-            log("ignoring message for another session")
-            return
-        }
         lastReceivedAt = clock.nowMillis()
-        if (!inTimeWindow(message.messageId)) {
-            val notices = clockNotices(message.messageId, message.seqNo, message.body)
-            logLazy { "ignoring message ${message.messageId.toULong().toString(16)} older than $MAX_PAST_SECONDS s, ${notices.size} clock notices in it" }
-            notices.forEach { processMessage(it.messageId, it.seqNo, it.body, it.nesting) }
-            return
-        }
-        processMessage(message.messageId, message.seqNo, message.body)
+        authenticatedConnection = connectionId
         onReadyCandidate()
     }
 
@@ -1271,16 +1334,21 @@ public class MtProtoSession(
         startNewSession(emptyList())
     }
 
-    private fun processMessage(messageId: Long, seq: Int, body: ByteArray, nesting: Int = 0) {
+    /**
+     * processes a message unless its msg_id is even or was seen before; false then. a repeat is
+     * acknowledged again only with [ackRepeat], for a message inside a new container: telegram sends
+     * a message again when the ack got lost. a repeated outer message may be a captured packet
+     * replayed by anyone on the path and gets no answer
+     */
+    private fun processMessage(messageId: Long, seq: Int, body: ByteArray, nesting: Int = 0, ackRepeat: Boolean = false): Boolean {
         if ((messageId and 1L) == 0L) {
             log("ignoring message with even msg_id")
-            return
+            return false
         }
         val contentRelated = (seq and 1) == 1
         if (!received.add(messageId)) {
-            // a replayed or re-sent message: acknowledge again, do not process twice
-            if (contentRelated) addAck(messageId)
-            return
+            if (contentRelated && ackRepeat) addAck(messageId)
+            return false
         }
         if (contentRelated) addAck(messageId)
         try {
@@ -1294,6 +1362,7 @@ public class MtProtoSession(
             log("discarding message ${messageId.toULong().toString(16)}: ${e::class.simpleName}")
             transport?.close()
         }
+        return true
     }
 
     private fun addAck(messageId: Long) {
@@ -1316,7 +1385,7 @@ public class MtProtoSession(
                     val innerSeq = reader.readInt()
                     val length = reader.readInt()
                     if (length < 0 || length > reader.remaining) throw TlDecodeException("bad message length in container")
-                    processMessage(innerId, innerSeq, reader.readRaw(length), nesting or IN_CONTAINER)
+                    processMessage(innerId, innerSeq, reader.readRaw(length), nesting or IN_CONTAINER, ackRepeat = true)
                 }
             }
             RPC_RESULT -> {
@@ -1476,6 +1545,12 @@ public class MtProtoSession(
         val code = notification.errorCode
         log("<- bad_msg_notification $code for ${notification.badMsgId.toULong().toString(16)}")
         val targets = takeTargets(notification.badMsgId)
+        if ((code == 16 || code == 17) && targets.isEmpty()) {
+            // it may be withheld or replayed, and 16 and 17 pass the msg_id window: only one about a
+            // message still waiting for its answer may set the clock or start a new session
+            log("ignoring bad_msg_notification $code for a message not waiting for an answer")
+            return
+        }
         when (code) {
             16 -> {
                 // msg_id too low: take the time from the server message id and re-send
@@ -1568,12 +1643,16 @@ public class MtProtoSession(
         const val MAX_HOLD_MILLIS = 30_000L
         const val NEW_KEY_MILLIS = 60_000L
         const val REBIND_DELAY_MILLIS = 1_000L
+        // repeated outer messages on one connection before it is dropped: telegram sends a message again
+        // when an ack got lost, a flood of them is a replay
+        const val MAX_REPEATS = 16
     }
 }
 
 /**
  * the name of a request without its field values, wrappers unwrapped:
- * `InvokeWithLayer > InitConnection > GetConfig`
+ * `InvokeWithLayer > InitConnection > GetConfig`. only the classes of [REQUEST_WRAPPERS] are
+ * followed into their `query`; any other request is named alone, whatever its fields hold
  */
 internal fun requestName(text: String): String {
     val names = mutableListOf<String>()
@@ -1581,13 +1660,27 @@ internal fun requestName(text: String): String {
     while (true) {
         val name = rest.takeWhile { it.isLetterOrDigit() || it == '_' }
         names += name
-        val wrapper = name.startsWith("Invoke") || name == "InitConnection"
-        val query = rest.indexOf("query=")
-        if (!wrapper || query < 0) break
+        if (name !in REQUEST_WRAPPERS) break
+        // query is the last field of every wrapper; generated toString prints `Name(a=1, query=...)`
+        val query = if (rest.startsWith("$name(query=")) name.length + 1 else rest.indexOf(", query=").takeIf { it >= 0 }?.plus(2) ?: break
         rest = rest.substring(query + "query=".length)
     }
     return names.joinToString(" > ")
 }
+
+/**
+ * the api functions that wrap another call in their `query` field (https://core.telegram.org/api/invoking),
+ * by generated class name: [requestName] used to follow every name starting with `Invoke`, so
+ * `InvokeWebViewCustomMethod` printed its json after a `query=` in it
+ */
+private val REQUEST_WRAPPERS = setOf(
+    "InvokeAfterMsg", "InvokeAfterMsgs", "InitConnection", "InvokeWithLayer", "InvokeWithoutUpdates",
+    "InvokeWithMessagesRange", "InvokeWithTakeout", "InvokeWithBusinessConnection",
+    "InvokeWithGooglePlayIntegrity", "InvokeWithApnsSecret", "InvokeWithReCaptcha",
+)
+
+/** bytes of frames read from the socket that may wait for the session actor; more stop the reader */
+internal const val MAX_QUEUED_FRAME_BYTES = 8L shl 20
 
 /** a result as the log shows it without [SessionConfig.logRequestBodies]: its constructor, a vector's size or a bool */
 internal fun resultName(value: Any?): String = when (value) {

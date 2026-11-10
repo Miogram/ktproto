@@ -384,6 +384,17 @@ there and writes its decision here
   must not make every server message unacceptable, and ids sent from a clock that went too far
   get 17, which brings it back. the recent ids still drop the replay of a future id. without pfs a
   restored key has no synced clock until telegram corrects it, and the window is off until then
+- replays and junk from the path (journal 0149): only a message of the current session that is
+  inside the msg_id window and new counts as a sign of life (the dead connection check, a call's
+  answer timeout, the -404 count without pfs, the connection reported ready) and resets the
+  reconnect backoff; a frame that does not decrypt or a replayed packet does neither, a repeated
+  outer message is not acknowledged again (one repeated inside a new container still is: telegram
+  sends it again after a lost ack) and 16 of them close the connection. the reader stops reading
+  the socket while 8 mib of frames wait for the actor. a `bad_msg_notification` 16 or 17 acts only
+  when its `bad_msg_id` names a message still waiting for its answer, so a withheld one cannot set
+  the clock back or start a new session; one about a lone `msgs_ack` is ignored too, the next ping
+  brings the correction. the default log follows only the wrapper functions (`invokeWithLayer`,
+  `initConnection`, `invokeAfterMsg`, …) into their `query`, by class name, never a name prefix
 - the protocol log printed whole requests, so `auth.sendCode` showed the api hash,
   `auth.signIn` the code and `auth.importAuthorization` the start of the token. it now logs
   only request names (`InvokeWithLayer > InitConnection > SignIn`), and results only by their

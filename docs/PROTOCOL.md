@@ -196,13 +196,14 @@ source: https://core.telegram.org/mtproto/service_messages#deferred-connection-c
 
 - without pfs a transport error -404 starts a new session on the next connection; a second one
   before any message decrypted ends the session with `AuthKeyInvalid`
-- a connection that got answers and lasted at least a second is opened again at once when it
-  drops; a failed connect, or a connection that dropped sooner, waits 1 s, doubling up to 30 s
-  until data arrives again. requests without an answer are sent again on the new connection
+- a connection on which a new message decrypted and that lasted at least a second is opened again
+  at once when it drops; a failed connect, or a connection that dropped sooner, waits 1 s, doubling
+  up to 30 s until a message decrypts again (a frame that does not decrypt or a replayed one does
+  not count, journal 0149). requests without an answer are sent again on the new connection
   (same msg_id while it is younger than 250 s, so the server answers from its cache instead of
   running them twice)
-- no data for the ping interval plus 10 s (30 s by default, under the 35 s disconnect delay)
-  closes the connection and opens a new one
+- no new message for the ping interval plus 10 s (30 s by default, under the 35 s disconnect
+  delay) closes the connection and opens a new one
 - a call takes a `ping_delay_disconnect` along (first in its container) unless one is out
   already; when nothing at all arrives within `answerTimeoutMillis` (7 s)
   after it, and no byte of a longer frame either, the connection is taken for dead and replaced,

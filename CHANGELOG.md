@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - core: a vector's count may be at most a quarter of the bytes left and presizes at most 4096 list slots; a 16 mib `resPQ` announcing 16.7 million fingerprints no longer ends in `OutOfMemoryError` before authentication (review M2, journal 0148)
 - session: key exchange answers over 4096 bytes and `encrypted_answer`s under 80 bytes are refused before decoding, the unknown key error names the number of fingerprints instead of the list, and every malformed answer ends the exchange with `AuthKeyExchangeException` (review L2, journal 0148)
 - crypto: `dh_prime` and `(dh_prime-1)/2` (key exchange, srp, secret chats) are checked with 64 rounds of miller-rabin with `SecureRandom` bases instead of `BigInteger.isProbablePrime`; `DhChecks.checkDhParams` lost its `certainty` parameter (journal 0148)
+- session: a replayed or old packet no longer counts as a sign of life (dead connection check, a call's 7 s answer timeout, the -404 count, the ready report) and is not acknowledged again; 16 repeats close the connection (review L4, journal 0149)
+- session: the reconnect backoff resets only after a new message decrypted on the connection, not on any frame, so junk plus -404 backs off to 30 s (review L5, journal 0149)
+- session: the socket reader waits while 8 mib of frames are queued for the session actor instead of queueing without bound (review L6, journal 0149)
+- session: a bad_msg_notification 16 or 17 acts only when its bad_msg_id names a message still waiting for its answer (review L8, journal 0149)
+- session: the default request log follows only the wrapper functions by class name, so InvokeWebViewCustomMethod's json is not printed (review L14, journal 0149)
 
 ## [0.2.1] - 2026-11-09
 

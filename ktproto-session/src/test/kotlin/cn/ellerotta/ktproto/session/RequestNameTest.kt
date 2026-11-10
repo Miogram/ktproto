@@ -3,10 +3,13 @@ package cn.ellerotta.ktproto.session
 import cn.ellerotta.ktproto.api.LAYER
 import cn.ellerotta.ktproto.api.functions.InitConnection
 import cn.ellerotta.ktproto.api.functions.InvokeWithLayer
+import cn.ellerotta.ktproto.api.functions.InvokeWithoutUpdates
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
+import cn.ellerotta.ktproto.api.functions.bots.InvokeWebViewCustomMethod
 import cn.ellerotta.ktproto.api.functions.help.GetConfig
 import cn.ellerotta.ktproto.api.functions.messages.GetInlineBotResults
 import cn.ellerotta.ktproto.api.types.ChatInviteExported
+import cn.ellerotta.ktproto.api.types.DataJSON
 import cn.ellerotta.ktproto.api.types.InputPeerSelf
 import cn.ellerotta.ktproto.api.types.InputUserSelf
 import kotlin.test.Test
@@ -41,6 +44,18 @@ class RequestNameTest {
     fun aQueryFieldOfANormalFunctionIsNotFollowed() {
         val call = GetInlineBotResults(InputUserSelf, InputPeerSelf, query = "Private words", offset = "")
         assertEquals("GetInlineBotResults", requestName(call.toString()))
+    }
+
+    @Test
+    fun onlyTheKnownWrappersAreFollowed() {
+        // named like a wrapper, but its query= is inside the json of a mini app
+        val call = InvokeWebViewCustomMethod(InputUserSelf, "getData", DataJSON("{\"query=private words\"}"))
+        assertEquals("InvokeWebViewCustomMethod", requestName(call.toString()))
+        // the same as text, whichever fields generated toString hides
+        val text = "InvokeWebViewCustomMethod(bot=InputUserSelf, customMethod=getData, params=DataJSON(data={\"query=private words\"}))"
+        assertEquals("InvokeWebViewCustomMethod", requestName(text))
+        assertEquals("InvokeWithLayer > InvokeWebViewCustomMethod", requestName(InvokeWithLayer(LAYER, call).toString()))
+        assertEquals("InvokeWithoutUpdates > GetConfig", requestName(InvokeWithoutUpdates(GetConfig).toString()))
     }
 
     @Test

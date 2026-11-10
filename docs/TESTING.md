@@ -232,8 +232,18 @@ exits with status 1 if anything failed
   idle after the answer timeout, a connection that worked for over a second is replaced without
   a 60 s backoff, and `reconnectNow` gives up a connect that never returns
 - `RequestNameTest`: request names without fields, wrappers unwrapped, a `query` field of a
-  normal function not followed; results as their constructor, a vector's size, a bool or a class
-  name, never a field
+  normal function not followed, only the wrapper classes followed (`InvokeWebViewCustomMethod`
+  with a `query=` in its json named alone, journal 0149); results as their constructor, a
+  vector's size, a bool or a class name, never a field
+- `OnPathAttacksTest` (journal 0149): what someone on the network path does with captured,
+  withheld or junk frames, through `PathConnection` (records the server's frames, drops them,
+  injects its own): a replayed packet neither acknowledged again nor keeping a black-holed
+  connection past 30 s of the test clock, nor a call past its 7 s answer timeout; a junk frame and
+  -404 after every temporary key exchange backing off to the cap (gaps of at least 750 ms with an
+  800 ms cap); 400 frames of 64 kib
+  against an actor held at the first one read only as far as the 8 mib queue; a
+  `bad_msg_notification` 16 or 17 about no waiting message, 400 s old or new, moving neither the
+  clock nor the session
 - `MessageIdsTest`: msg_id rules, clock going backwards, fraction encoding, time sync, ids of a
   new session after the offset moved back, seq_no
   rules, plain message codec (golden bytes of step 1), RPC error classification, handshake DC
