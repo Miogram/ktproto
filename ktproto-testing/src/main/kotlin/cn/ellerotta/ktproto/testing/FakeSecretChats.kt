@@ -42,6 +42,7 @@ import cn.ellerotta.ktproto.api.types.upload.File
 import cn.ellerotta.ktproto.crypto.DhChecks
 import cn.ellerotta.ktproto.crypto.toFixedBytes
 import cn.ellerotta.ktproto.tl.TlWriter
+import kotlinx.coroutines.delay
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -131,6 +132,15 @@ public class FakeSecretChats internal constructor(
 
     /** encrypted messages to drop instead of relaying while it returns true, for tests of gaps */
     @Volatile public var dropRelay: (Relayed) -> Boolean = { false }
+
+    /** milliseconds the server takes before relaying and answering an encrypted message, for tests of a slow chat */
+    @Volatile public var sendDelayMillis: (Relayed) -> Long = { 0L }
+
+    /**
+     * the chat id the next `messages.requestEncryption` answers with, as a lying server would: no
+     * chat is made and nobody hears of it; cleared once used
+     */
+    @Volatile public var requestAnswerChatId: Int? = null
 
     private fun now() = (System.currentTimeMillis() / 1000).toInt()
 
@@ -300,13 +310,27 @@ public class FakeSecretChats internal constructor(
     internal suspend fun requestAs(admin: Long, participant: Long, gA: ByteArray): FakeAnswer {
         if (participant == admin) return FakeAnswer.Error(400, "USER_ID_INVALID")
         if (gA.size != 256) return FakeAnswer.Error(400, "DH_G_A_INVALID")
+        requestAnswerChatId?.let { id ->
+            requestAnswerChatId = null
+            return FakeAnswer.Result(EncryptedChatWaiting(id, synchronized(lock) { random.nextLong() }, now(), admin, participant))
+        }
+        return FakeAnswer.Result(request(admin, participant, gA))
+    }
+
+    /**
+     * sends user [participant] an `encryptedChatRequested` of user [admin] with [gA] as given,
+     * without the checks of `messages.requestEncryption`, as a hostile server could; returns the chat id
+     */
+    public suspend fun forgeRequest(admin: Long, participant: Long, gA: ByteArray): Int = request(admin, participant, gA).id
+
+    private suspend fun request(admin: Long, participant: Long, gA: ByteArray): EncryptedChatWaiting {
         val chat = synchronized(lock) {
             var id: Int
             do id = random.nextInt(1, Int.MAX_VALUE) while (chats.containsKey(id))
             Chat(id, random.nextLong(), admin, participant, now(), gA).also { chats[id] = it }
         }
         deliver(participant, UpdateEncryption(EncryptedChatRequested(id = chat.id, accessHash = chat.accessHash, date = chat.date, adminId = admin, participantId = participant, gA = chat.gA), now()))
-        return FakeAnswer.Result(EncryptedChatWaiting(chat.id, chat.accessHash, chat.date, admin, participant))
+        return EncryptedChatWaiting(chat.id, chat.accessHash, chat.date, admin, participant)
     }
 
     internal suspend fun acceptAs(user: Long, peer: InputEncryptedChat, gB: ByteArray, keyFingerprint: Long): FakeAnswer {
@@ -363,6 +387,7 @@ public class FakeSecretChats internal constructor(
         if (data.isEmpty() || data.size % 16 != 8) return FakeAnswer.Error(400, "DATA_INVALID")
         val date = now()
         val item = Relayed(chat.id, user, randomId, data, service)
+        sendDelayMillis(item).takeIf { it > 0 }?.let { delay(it) }
         relayed += item
         if (!dropRelay(item)) {
             val message = if (service) EncryptedMessageService(randomId, chat.id, date, data) else EncryptedMessage(randomId, chat.id, date, data, file ?: EncryptedFileEmpty)

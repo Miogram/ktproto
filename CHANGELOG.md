@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- secret chats: `SecretChats(client, storage, onEvent)` replaces the `events` flow; a message is acknowledged once `onEvent` returned (journal 0150)
+
 ### Security
 
 - `docs/10-11-sec-audit.md`: the findings of the security review of 10 november 2026, each with its place, attack and fix and a box to tick: 4 medium (socket reads no timeout reaches, a vector count that allocates four times a frame before authentication, and two ways for the other side of a secret chat to stall or fill the client) and 15 low; nothing is fixed yet (journal 0146)
@@ -21,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - session: the socket reader waits while 8 mib of frames are queued for the session actor instead of queueing without bound (review L6, journal 0149)
 - session: a bad_msg_notification 16 or 17 acts only when its bad_msg_id names a message still waiting for its answer (review L8, journal 0149)
 - session: the default request log follows only the wrapper functions by class name, so InvokeWebViewCustomMethod's json is not printed (review L14, journal 0149)
+- secret chats: a gap of more than 1000 messages, or a 33rd message (512 kib) held after a gap, aborts the chat instead of growing the stored record (review M3, journal 0150)
+- secret chats: a lock and a background sender per chat; resend requests answered at most 5 times and for 500 messages a minute per chat, never twice for a range within it; at most 500 unconfirmed sent messages kept (review M4, journal 0150)
+- secret chats: an answer to `requestEncryption` naming a known chat throws `SecurityCheckException` and leaves that chat's keys as they were (review L9, journal 0150)
+- secret chats: a received message stays in its stored chat until the app's `onEvent` returned, so a crash or a failing app gets it again instead of losing it (review L12, journal 0150)
+- secret chats: at most 16 requests wait to be accepted, a `g_a` over 256 bytes is dropped on arrival, no unbounded event queue (review L13, journal 0150)
 
 ## [0.2.1] - 2026-11-09
 

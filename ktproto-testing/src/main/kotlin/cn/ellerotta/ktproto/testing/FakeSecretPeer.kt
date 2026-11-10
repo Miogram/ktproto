@@ -55,7 +55,8 @@ import java.util.concurrent.CopyOnWriteArrayList
  * files and service actions ([sendText], [sendMessage], [sendFile], [sendAction]), shows what the
  * client sent, decrypted ([received], [next]), answers resend requests, holds messages after a
  * gap and asks for the missing ones, and re-keys ([rekey], and answers the client's re-keying).
- * [updates] lists the other updates it got, such as typing and read history
+ * [updates] lists the other updates it got, such as typing and read history. [skip] loses
+ * messages for good and [confirms] off never confirms the client's, for tests of a hostile other side
  */
 public class FakeSecretPeer internal constructor(private val server: FakeSecretChats, public val userId: Long) {
     private enum class State { Waiting, Requested, Ready, Discarded }
@@ -72,6 +73,8 @@ public class FakeSecretPeer internal constructor(private val server: FakeSecretC
         val sent = HashMap<Int, Sent>()
         val held = sortedMapOf<Int, Held>()
         var asked = -1
+        /** the in_seq_no of its last message while [confirms] is off */
+        var confirmedIn = 0
         var rekeyId = 0L
         var rekeyStage = 0
         var rekeyExponent = ByteArray(0)
@@ -115,6 +118,12 @@ public class FakeSecretPeer internal constructor(private val server: FakeSecretC
 
     /** accept every incoming request at once */
     @Volatile public var autoAccept: Boolean = false
+
+    /**
+     * false: the in_seq_no of this peer's messages stays where it was, so the client is never told
+     * that its messages arrived and keeps them all for resends, as a hostile other side would
+     */
+    @Volatile public var confirms: Boolean = true
 
     init {
         scope.launch { for (update in inbox) lock.withLock { handle(update) } }
@@ -230,6 +239,14 @@ public class FakeSecretPeer internal constructor(private val server: FakeSecretC
         startRekey(chat)
     }
 
+    /**
+     * loses this peer's next [count] messages in chat [chatId] for good: its sequence moves past
+     * them and they are not kept for a resend, as messages a server dropped, for tests of gaps
+     */
+    public suspend fun skip(chatId: Int, count: Int): Unit = lock.withLock {
+        ready(chatId).outSeq += count
+    }
+
     /** the next message of the client that passes [filter] */
     public suspend fun next(timeoutMillis: Long = 10_000, filter: (Received) -> Boolean = { it.text != null }): Received = withTimeout(timeoutMillis) {
         var message = arrivals.receive()
@@ -292,7 +309,8 @@ public class FakeSecretPeer internal constructor(private val server: FakeSecretC
 
     private suspend fun send(chat: Chat, message: TypeDecryptedMessage, service: Boolean, file: EncryptedFile?) {
         val seq = chat.outSeq++
-        val layer = DecryptedMessageLayer(random.bytes(31), maxOf(73, minOf(LAYER, chat.peerLayer)), 2 * chat.inSeq + 1 - chat.xOut, 2 * seq + chat.xOut, message)
+        val inSeq = if (confirms) chat.inSeq.also { chat.confirmedIn = it } else chat.confirmedIn
+        val layer = DecryptedMessageLayer(random.bytes(31), maxOf(73, minOf(LAYER, chat.peerLayer)), 2 * inSeq + 1 - chat.xOut, 2 * seq + chat.xOut, message)
         val payload = layer.toByteArray()
         val randomId = (message as? DecryptedMessage)?.randomId ?: (message as DecryptedMessageService).randomId
         chat.sent[seq] = Sent(randomId, payload, service)

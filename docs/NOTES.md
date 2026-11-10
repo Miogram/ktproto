@@ -195,9 +195,10 @@ see [decisions/](decisions/) for ADRs
   decrypt, so their messages are dropped; the end-to-end page itself calls 1.0 deprecated
 - the layer sent is max(73, min(144, peer)), as tdlib does, not ktproto's own 144: a peer that has
   not announced its layer yet still decodes the message
-- `SecretChats` serialises every call and update under one lock instead of `invokeAfterMsgs`
-  chains: a send waits for the previous one's answer, which keeps the server's order and is fast
-  enough for a chat
+- `SecretChats` keeps one chat's calls and sends in order without `invokeAfterMsgs` chains: a lock
+  per chat over its record and one sender per chat whose next send waits for the previous one's
+  answer, which keeps the server's order and is fast enough for a chat (one lock over every chat
+  until journal 0150)
 - a send that fails (network) keeps its sequence number and goes out before the next message, so
   the other side never sees a hole for it; the call still throws, so the app can mark it pending
 - the difference's `new_encrypted_messages` carry no qts; they are acknowledged by the qts the next
@@ -339,6 +340,22 @@ there and writes its decision here
   `in_seq_no` that goes back or past what this side sent, an unanswerable resend request and a key
   fingerprint that differs from the server's abort the chat as the seq_no and end-to-end pages
   require; keys of discarded chats are zeroed; chat state on disk is encrypted on android
+- secret chat limits (journal 0150, security review M3, M4, L9, L12, L13): the other side or the
+  server cannot grow a chat's record or hold up the chats. a gap of more than 1000 messages, or a
+  33rd message (or 512 kib) held after a gap, aborts the chat, as telegram's android app aborts at
+  its 5th held message; a resend request is answered in the background by the chat's own sender,
+  at most 5 requests and 500 messages a minute per chat, never a range answered within that
+  minute again (telegram's app keeps the requested ranges for the same reason); at most 500 sent
+  messages (512 kib) wait for the other side's confirmation, the oldest sent ones are dropped
+  (asked for later, the chat aborts as for any unanswerable resend); at most 16 requests of
+  other users wait to be accepted and a `g_a` over 256 bytes is dropped on arrival. an answer to
+  `messages.requestEncryption` naming a chat that exists here throws `SecurityCheckException` and
+  leaves that chat as it was: discarding the id would end the existing chat too. a received
+  message is stored in its chat's record before the app hears of it and leaves the record only
+  once the app's `onEvent` returned, so neither a process that dies nor an app that fails loses
+  it: it comes again with the next message or start, and the app drops a random id it has. a
+  queue of decrypted events in the record with an explicit confirm call was rejected: a second
+  path next to the events and a call every app must remember
 - secret chat messages (journal 0135): the key fingerprint, `msg_key` (constant time, over the
   padding too), the length and 12 to 1024 bytes of padding are checked before anything is decoded;
   the dh `p` and `g` of `messages.getDhConfig` and every `g_a` and `g_b` (also of re-keying) get the

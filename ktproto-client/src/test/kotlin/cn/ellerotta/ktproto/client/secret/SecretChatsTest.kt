@@ -151,7 +151,9 @@ class SecretChatsTest {
                 bob.chats.sendText(id, "to the old alice")
                 assertEquals(listOf("to the old alice"), alice.texts(1))
                 val before = alice.chats.chat(id)!!
-                alice.restart(this)
+                // a message leaves the stored chat once the app took it; a restart before that gives it again
+                withTimeout(10_000) { while (SecretChatRecord.decode(alice.storage.load().getValue(id)).held.isNotEmpty()) kotlinx.coroutines.delay(10) }
+                alice.restart()
                 assertEquals(before, alice.chats.chat(id))
                 alice.chats.sendText(id, "after")
                 assertEquals(listOf("after"), bob.texts(1))

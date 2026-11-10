@@ -17,9 +17,16 @@ internal class Outgoing(
     /** serialized `InputEncryptedFile` to send with it, empty for none */
     var file: ByteArray,
     var sent: Boolean,
-)
+) {
+    /**
+     * [payload] encrypted with the key in use when it took its place in the sequence, for its first
+     * send only (a commit of a re-keying is the last message under the old key); not stored, a
+     * retry or a resend encrypts again with the key then in use
+     */
+    var encrypted: ByteArray? = null
+}
 
-/** a message received ahead of a gap, decrypted, waiting for the messages before it */
+/** a message received in order or ahead of a gap, decrypted, kept until the app took it and the messages before it came */
 internal class Held(
     /** raw out_seq_no of the other side */
     val seq: Int,

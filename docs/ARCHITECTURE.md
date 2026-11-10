@@ -173,20 +173,24 @@ close() while offline --> waiting calls fail with SessionClosedException
 
 ```
 UpdatesManager.events (Batch: pushed and difference updates) --+
-SecretChats.handle(update) ------------------------------------+--> SecretChats (one lock) --> SecretChatStorage (a record per chat)
-app: request / accept / send* / setTtl / ... ------------------+        |   messages.*Encryption*, sendEncrypted*, receivedQueue
-                                                                        +--> events (SecretChatEvent), chats (StateFlow<List<SecretChat>>)
+SecretChats.handle(update) ------------------------------------+--> SecretChats (a lock per chat) --> SecretChatStorage (a record per chat)
+app: request / accept / send* / setTtl / ... ------------------+        |   messages.*Encryption*, receivedQueue (in the background)
+                                                                        +--> onEvent (SecretChatEvent, awaited), chats (StateFlow<List<SecretChat>>)
+                                                                        +--> a sender per chat: sendEncrypted*, one at a time, in order
 ```
 
 `SecretChats` lives in `cn.ellerotta.ktproto.client.secret`, outside `TelegramClient`, and is the
-only user of the `ktproto-secret` schema, so an app without secret chats keeps none of it. one
-mutex guards every chat: updates and the app's calls take turns, which also keeps the sends of a
-chat in order on the server (the seq_no page asks for `invokeAfterMsgs` chains; one call at a time
-gives the same order). every change is written to the storage before the server hears of it
-(`receivedQueue` comes after the store), and events are queued under the lock and emitted after it
-in order, so a collector that calls back into `SecretChats` cannot deadlock. the pure crypto lives in
-`ktproto-crypto` (`SecretChatCrypto`, `SecretChatDh`, `SecretFileCrypto`) and is shared with the
-fake server
+only user of the `ktproto-secret` schema, so an app without secret chats keeps none of it. each
+chat has its own mutex over its record, and a second one that lets one sender at a time go through
+its unsent messages in sequence order, taking the record's lock only to pick and encrypt the next
+message and to mark it sent: one call at a time keeps the server's order (the seq_no page asks for
+`invokeAfterMsgs` chains), and no network call holds a record's lock except the user's own accept
+and discard. what updates make a chat send (resend answers, layer notifications, re-keying,
+aborts) goes out in the background, so a busy chat holds up neither the others nor the updates
+(journal 0150). a received message is stored with its chat before the app's `onEvent` sees it and
+leaves the record only after `onEvent` returned; `receivedQueue` comes after the store. the pure
+crypto lives in `ktproto-crypto` (`SecretChatCrypto`, `SecretChatDh`, `SecretFileCrypto`) and is
+shared with the fake server
 
 files reuse `uploadFile` and `downloadFile`: `uploadSecretFile` hands it an `UploadSource` that
 encrypts each part as it is read, `downloadSecretFile` decrypts the parts `downloadFile` emits in

@@ -78,6 +78,7 @@ import cn.ellerotta.ktproto.secret.types.TypeDecryptedMessageMedia
 import cn.ellerotta.ktproto.secret.types.TypeMessageEntity
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.tl.TlDecodeException
+import cn.ellerotta.ktproto.tl.TlFunction
 import cn.ellerotta.ktproto.tl.decode
 import cn.ellerotta.ktproto.tl.toByteArray
 import kotlinx.coroutines.CancellationException
@@ -86,16 +87,15 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * the secret chats of one account, https://core.telegram.org/api/end-to-end: creating and
@@ -106,40 +106,62 @@ import kotlinx.coroutines.sync.withLock
  * https://core.telegram.org/api/end-to-end/pfs. every change is written to [storage] before it is
  * acknowledged to the server
  *
+ * [onEvent] gets what happens in the chats, in order. a message of the other side is stored with
+ * its chat before [onEvent] sees it and stays there until [onEvent] returned, so the app stores it
+ * before returning: if the process ends first or [onEvent] throws, it comes again with the chat's
+ * next message or the next [start], and a random id the app already has is such a repeat.
+ * [onEvent] runs while its chat is locked: it must not wait for a call of this class on the same
+ * chat (launch such calls instead)
+ *
  * updates reach it through [start] with an [UpdatesManager] (pushed ones and those of
  * `updates.getDifference`, whose encrypted messages are acknowledged by the next difference) or
  * through [handle]; pushed `updateNewEncryptedMessage`s are acknowledged with
  * `messages.receivedQueue` once they are stored. a message that fails a check (unknown key, bad
- * msg_key, bad padding, undecodable) is dropped and never reaches [events]; a sequence number of
+ * msg_key, bad padding, undecodable) is dropped and never reaches [onEvent]; a sequence number of
  * the wrong parity or an impossible `in_seq_no` aborts the chat as the docs require
+ *
+ * what the other side or the server sends cannot grow without bound: a gap of more than 1000
+ * messages, or more than 32 messages (or 512 kib) held after a gap, aborts the chat as telegram's
+ * apps do; a chat answers at most 5 resend requests and 500 messages a minute and no range twice
+ * in that minute; it keeps at most 500 sent messages (512 kib) the other side has not confirmed;
+ * at most 16 requests wait to be accepted and a `g_a` over 256 bytes is dropped. each chat sends
+ * on its own, outside the locks, so one busy chat holds up neither the others nor the updates
  *
  * ktproto speaks mtproto 2.0 only, so peers below layer 73 (clients older than 2017) cannot chat
  */
 public class SecretChats(
     private val client: TelegramClient,
     private val storage: SecretChatStorage = InMemorySecretChatStorage(),
+    private val onEvent: suspend (SecretChatEvent) -> Unit,
 ) {
     private class DhParams(val g: Int, val prime: ByteArray, val version: Int)
 
-    private val lock = Mutex()
-    private val random = SecureRandomSource()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    // owned by whoever holds [lock]
-    private val records = HashMap<Int, SecretChatRecord>()
-    private val published = HashMap<Int, SecretChat>()
-    private var dh: DhParams? = null
-    private var loaded = false
-    // events are queued under the lock and emitted outside it, in order
-    private val queue = Channel<SecretChatEvent>(Channel.UNLIMITED)
-    private val eventFlow = MutableSharedFlow<SecretChatEvent>(extraBufferCapacity = 1024)
-    private val chatsFlow = MutableStateFlow<List<SecretChat>>(emptyList())
+    /** a resend request answered at [at] (milliseconds) for this side's raw out_seq_no [from] to [to] */
+    private class Resend(val at: Long, val from: Int, val to: Int)
 
-    init {
-        scope.launch { for (event in queue) eventFlow.emit(event) }
+    /**
+     * one chat: [record] is read and changed only under [lock], which no network call holds except
+     * the user's own accept and discard; [sending] lets one sender at a time go through the unsent
+     * messages in order
+     */
+    private class Chat(val record: SecretChatRecord) {
+        val lock = Mutex()
+        val sending = Mutex()
+        val scheduled = AtomicBoolean(false)
+
+        /** resend requests answered in the last minute, under [lock] */
+        val resends = ArrayDeque<Resend>()
     }
 
-    /** what happens in the chats, in order; collect it before [start] */
-    public val events: SharedFlow<SecretChatEvent> = eventFlow.asSharedFlow()
+    private val random = SecureRandomSource()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // adding and removing chats; also held over requestEncryption until its chat is added. never taken under a chat's lock
+    private val chatsLock = Mutex()
+    private val byId = ConcurrentHashMap<Int, Chat>()
+    private val published = ConcurrentHashMap<Int, SecretChat>()
+    @Volatile private var dh: DhParams? = null
+    @Volatile private var loaded = false
+    private val chatsFlow = MutableStateFlow<List<SecretChat>>(emptyList())
 
     /** every known chat, discarded ones included until [delete] */
     public val chats: StateFlow<List<SecretChat>> = chatsFlow.asStateFlow()
@@ -148,23 +170,14 @@ public class SecretChats(
     public fun chat(chatId: Int): SecretChat? = chatsFlow.value.firstOrNull { it.id == chatId }
 
     /**
-     * loads the stored chats and sends what failed to go out before. with [updates] it follows its
-     * batches, pushed and from `updates.getDifference`: call this before [UpdatesManager.start]. a
-     * log out (the client's `AuthorizationChanged` to no user) clears the chats, their keys died
-     * with the authorization
+     * loads the stored chats, gives [onEvent] what it did not take before and sends what failed to
+     * go out. with [updates] it follows its batches, pushed and from `updates.getDifference`: call
+     * this before [UpdatesManager.start]. a log out (the client's `AuthorizationChanged` to no user)
+     * clears the chats, their keys died with the authorization
      */
     public suspend fun start(updates: UpdatesManager? = null) {
-        lock.lock()
-        try {
+        chatsLock.withLock {
             check(!loaded) { "already started" }
-            if (updates != null) {
-                scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    updates.events.collect { if (it is UpdateEvent.Batch) handle(it.updates) }
-                }
-            }
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                client.events.collect { if (it is ClientEvent.AuthorizationChanged && it.userId == null) clear() }
-            }
             for ((id, bytes) in storage.load()) {
                 val record = try {
                     SecretChatRecord.decode(bytes)
@@ -172,21 +185,34 @@ public class SecretChats(
                     log("chat $id: unreadable stored state")
                     continue
                 }
-                records[record.id] = record
+                byId[record.id] = Chat(record)
                 published[record.id] = record.toChat()
             }
+            chatsFlow.value = published.values.sortedBy { it.id }
             loaded = true
-            chatsFlow.value = records.values.sortedBy { it.id }.map { published.getValue(it.id) }
-            for (record in records.values) if (record.state == SecretChatState.Ready) tryDeliver(record)
-        } finally {
-            lock.unlock()
+        }
+        if (updates != null) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                updates.events.collect { if (it is UpdateEvent.Batch) handle(it.updates) }
+            }
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            client.events.collect { if (it is ClientEvent.AuthorizationChanged && it.userId == null) clear() }
+        }
+        for (chat in byId.values.sortedBy { it.record.id }) {
+            val unsent = chat.lock.withLock {
+                val record = chat.record
+                if (record.state != SecretChatState.Ready) return@withLock false
+                if (record.held.any { it.seq == record.inSeq }) drain(chat)
+                record.outgoing.any { !it.sent }
+            }
+            if (unsent) schedule(chat)
         }
     }
 
     /** stops following updates; the state is already stored */
     public fun close() {
         scope.cancel()
-        queue.close()
     }
 
     /** handles one update; others than the secret chat ones are ignored */
@@ -200,29 +226,31 @@ public class SecretChats(
      * and `updateEncryptedMessagesRead`; others are ignored
      */
     public suspend fun handle(updates: List<TypeUpdate>) {
+        check(loaded) { "call start() first" }
         var maxQts = 0
-        locked {
-            for (update in updates) {
-                when (update) {
-                    is UpdateEncryption -> encryption(update.chat)
-                    is UpdateNewEncryptedMessage -> {
-                        receive(update.message)
-                        maxQts = maxOf(maxQts, update.qts)
-                    }
-                    is UpdateEncryptedChatTyping -> if (records.containsKey(update.chatId)) emit(SecretChatEvent.Typing(update.chatId, null))
-                    is UpdateEncryptedMessagesRead -> if (records.containsKey(update.chatId)) emit(SecretChatEvent.HistoryRead(update.chatId, update.maxDate))
-                    else -> Unit
+        for (update in updates) {
+            when (update) {
+                is UpdateEncryption -> encryption(update.chat)
+                is UpdateNewEncryptedMessage -> {
+                    receive(update.message)
+                    maxQts = maxOf(maxQts, update.qts)
                 }
+                is UpdateEncryptedChatTyping -> if (byId.containsKey(update.chatId)) emit(SecretChatEvent.Typing(update.chatId, null))
+                is UpdateEncryptedMessagesRead -> if (byId.containsKey(update.chatId)) emit(SecretChatEvent.HistoryRead(update.chatId, update.maxDate))
+                else -> Unit
             }
         }
+        // every message is stored by now; the acknowledgement does not hold up the next updates
         if (maxQts > 0) {
-            try {
-                client.invoke(ReceivedQueue(maxQts))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // the next updates.getDifference acknowledges them as well
-                log("receivedQueue failed: ${e.message}")
+            scope.launch {
+                try {
+                    client.invoke(ReceivedQueue(maxQts))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // the next updates.getDifference acknowledges them as well
+                    log("receivedQueue failed: ${e.message}")
+                }
             }
         }
     }
@@ -230,23 +258,40 @@ public class SecretChats(
     /**
      * asks [user] for a secret chat (`messages.requestEncryption`); it stays
      * [SecretChatState.Waiting] until the other side accepts. throws [SecurityCheckException] if
-     * the server's diffie-hellman parameters fail the checks
+     * the server's diffie-hellman parameters fail the checks, or if the server answers with the id
+     * of a chat that exists here (that chat stays as it was)
      */
-    public suspend fun request(user: TypeInputUser): SecretChat = locked {
+    public suspend fun request(user: TypeInputUser): SecretChat {
+        check(loaded) { "call start() first" }
         val params = dhConfig()
         val (a, gA) = SecretChatDh.newExponent(params.first.g, params.first.prime, params.second, random)
-        val answer = client.invoke(RequestEncryption(user, random.nextLong().toInt(), gA))
-        val chat = answer as? EncryptedChatWaiting ?: run {
-            a.fill(0)
-            throw IllegalStateException("unexpected answer to requestEncryption: ${answer::class.simpleName}")
+        // held until the chat is known, so the updateEncryption of a quick acceptance finds it
+        val chat = chatsLock.withLock {
+            val answer = try {
+                client.invoke(RequestEncryption(user, random.nextLong().toInt(), gA))
+            } catch (e: Throwable) {
+                a.fill(0)
+                throw e
+            }
+            val waiting = answer as? EncryptedChatWaiting ?: run {
+                a.fill(0)
+                throw IllegalStateException("unexpected answer to requestEncryption: ${answer::class.simpleName}")
+            }
+            if (byId.containsKey(waiting.id)) {
+                a.fill(0)
+                log("chat ${waiting.id}: requestEncryption named a known chat, refused")
+                throw SecurityCheckException("requestEncryption answered with chat ${waiting.id}, which exists")
+            }
+            val record = SecretChatRecord(
+                id = waiting.id, accessHash = waiting.accessHash, peerUserId = waiting.participantId, creator = true,
+                state = SecretChatState.Waiting, date = waiting.date, g = params.first.g, prime = params.first.prime, exponent = a,
+            )
+            Chat(record).also { byId[record.id] = it }
         }
-        val record = SecretChatRecord(
-            id = chat.id, accessHash = chat.accessHash, peerUserId = chat.participantId, creator = true,
-            state = SecretChatState.Waiting, date = chat.date, g = params.first.g, prime = params.first.prime, exponent = a,
-        )
-        records[record.id] = record
-        save(record)
-        record.toChat()
+        return chat.lock.withLock {
+            save(chat)
+            chat.record.toChat()
+        }
     }
 
     /**
@@ -255,34 +300,39 @@ public class SecretChats(
      * [SecurityCheckException]; `ENCRYPTION_ALREADY_ACCEPTED` (another device was faster) and
      * `ENCRYPTION_ALREADY_DECLINED` discard it and are rethrown
      */
-    public suspend fun accept(chatId: Int): SecretChat = locked {
-        val record = records[chatId]
-        check(record != null && record.state == SecretChatState.Requested) { "chat $chatId is not waiting to be accepted" }
-        val params = dhConfig()
-        val (b, gB) = SecretChatDh.newExponent(params.first.g, params.first.prime, params.second, random)
-        val key = try {
-            SecretChatDh.sharedKey(record.gA, b, params.first.prime)
-        } catch (e: SecurityCheckException) {
-            abort(record, "g_a failed the checks")
-            throw e
-        } finally {
-            b.fill(0)
+    public suspend fun accept(chatId: Int): SecretChat {
+        val chat = known(chatId) ?: throw IllegalStateException("chat $chatId is not waiting to be accepted")
+        // the chat's messages wait for the answer: the other side may write before it arrives
+        return chat.lock.withLock {
+            val record = chat.record
+            check(record.state == SecretChatState.Requested) { "chat $chatId is not waiting to be accepted" }
+            val params = dhConfig()
+            val (b, gB) = SecretChatDh.newExponent(params.first.g, params.first.prime, params.second, random)
+            val key = try {
+                SecretChatDh.sharedKey(record.gA, b, params.first.prime)
+            } catch (e: SecurityCheckException) {
+                abort(chat, "g_a failed the checks")
+                throw e
+            } finally {
+                b.fill(0)
+            }
+            record.g = params.first.g
+            record.prime = params.first.prime
+            val fingerprint = SecretChatCrypto.keyFingerprint(key)
+            val answer = try {
+                client.invoke(AcceptEncryption(InputEncryptedChat(record.id, record.accessHash), gB, fingerprint))
+            } catch (e: RpcException) {
+                key.fill(0)
+                if (e.errorMessage in CLOSED_ERRORS) discarded(chat, false)
+                throw e
+            }
+            when {
+                answer is EncryptedChat && answer.keyFingerprint == fingerprint -> ready(chat, key)
+                answer is EncryptedChatDiscarded -> discarded(chat, answer.historyDeleted)
+                else -> abort(chat, "acceptEncryption answered another key")
+            }
+            record.toChat()
         }
-        record.g = params.first.g
-        record.prime = params.first.prime
-        val fingerprint = SecretChatCrypto.keyFingerprint(key)
-        val answer = try {
-            client.invoke(AcceptEncryption(InputEncryptedChat(record.id, record.accessHash), gB, fingerprint))
-        } catch (e: RpcException) {
-            if (e.errorMessage in CLOSED_ERRORS) discarded(record, false)
-            throw e
-        }
-        when {
-            answer is EncryptedChat && answer.keyFingerprint == fingerprint -> ready(record, key)
-            answer is EncryptedChatDiscarded -> discarded(record, answer.historyDeleted)
-            else -> abort(record, "acceptEncryption answered another key")
-        }
-        record.toChat()
     }
 
     /** declines the request of chat [chatId]; the same as [discard] */
@@ -295,25 +345,27 @@ public class SecretChats(
      * the other side too with [deleteHistory]; its keys are wiped. it stays in [chats] as
      * [SecretChatState.Discarded] until [delete]
      */
-    public suspend fun discard(chatId: Int, deleteHistory: Boolean = false): Unit = locked {
-        val record = records[chatId] ?: return@locked
-        if (record.state == SecretChatState.Discarded) return@locked
-        try {
-            client.invoke(DiscardEncryption(deleteHistory = deleteHistory, chatId = chatId))
-        } catch (e: RpcException) {
-            if (e.errorMessage !in CLOSED_ERRORS) throw e
+    public suspend fun discard(chatId: Int, deleteHistory: Boolean = false) {
+        val chat = known(chatId) ?: return
+        chat.lock.withLock {
+            if (chat.record.state == SecretChatState.Discarded) return
+            try {
+                client.invoke(DiscardEncryption(deleteHistory = deleteHistory, chatId = chatId))
+            } catch (e: RpcException) {
+                if (e.errorMessage !in CLOSED_ERRORS) throw e
+            }
+            discarded(chat, deleteHistory)
         }
-        discarded(record, deleteHistory)
     }
 
     /** forgets chat [chatId] here, discarding it first if it is still open */
     public suspend fun delete(chatId: Int) {
         discard(chatId)
-        locked {
-            records.remove(chatId)
+        chatsLock.withLock {
+            byId.remove(chatId)
             published.remove(chatId)
             storage.delete(chatId)
-            chatsFlow.value = chatsFlow.value.filter { it.id != chatId }
+            chatsFlow.update { list -> list.filter { it.id != chatId } }
         }
     }
 
@@ -353,29 +405,32 @@ public class SecretChats(
         ttlSeconds: Int? = null,
         groupedId: Long? = null,
         randomId: Long = random.nextLong(),
-    ): SentSecretMessage = locked {
-        val record = ready(chatId)
-        val layer = record.layer
-        val message = DecryptedMessage(
-            noWebpage = noWebpage,
-            silent = silent,
-            randomId = randomId,
-            ttl = ttlSeconds ?: record.ttl,
-            message = text,
-            media = media?.let { forLayer(it, layer) },
-            entities = entities.filter { supported(it, layer) }.ifEmpty { null },
-            replyToRandomId = replyToRandomId,
-            groupedId = groupedId,
-        )
-        val outgoing = enqueue(record, message, file, silent)
-        val result = deliverAll(record, outgoing)
-        rekeyIfDue(record)
+    ): SentSecretMessage {
+        val chat = ready(chatId)
+        val (message, outgoing) = chat.lock.withLock {
+            val record = checkReady(chat)
+            val layer = record.layer
+            val built = DecryptedMessage(
+                noWebpage = noWebpage,
+                silent = silent,
+                randomId = randomId,
+                ttl = ttlSeconds ?: record.ttl,
+                message = text,
+                media = media?.let { forLayer(it, layer) },
+                entities = entities.filter { supported(it, layer) }.ifEmpty { null },
+                replyToRandomId = replyToRandomId,
+                groupedId = groupedId,
+            )
+            built to enqueue(chat, built, file, silent)
+        }
+        val result = deliverAll(chat, outgoing)
+        chat.lock.withLock { rekeyIfDue(chat) }
         val date = when (result) {
             is SentEncryptedMessage -> result.date
             is SentEncryptedFile -> result.date
             null -> 0
         }
-        SentSecretMessage(chatId, randomId, date, message, (result as? SentEncryptedFile)?.file)
+        return SentSecretMessage(chatId, randomId, date, message, (result as? SentEncryptedFile)?.file)
     }
 
     /**
@@ -397,7 +452,7 @@ public class SecretChats(
         randomId: Long = random.nextLong(),
         onProgress: ((uploaded: Long, total: Long) -> Unit)? = null,
     ): SentSecretMessage {
-        locked { ready(chatId) }
+        ready(chatId).let { chat -> chat.lock.withLock { checkReady(chat) } }
         var done: SecretUpload.Done? = null
         client.uploadSecretFile(source).collect { event ->
             when (event) {
@@ -412,23 +467,21 @@ public class SecretChats(
     /** sets the self-destruct time of new messages in chat [chatId] for both sides, 0 for none */
     public suspend fun setTtl(chatId: Int, ttlSeconds: Int) {
         require(ttlSeconds >= 0) { "ttl must not be negative" }
-        locked {
-            val record = ready(chatId)
+        sendService(chatId) { record ->
             record.ttl = ttlSeconds
-            save(record)
-            sendService(record, DecryptedMessageActionSetMessageTTL(ttlSeconds))
+            DecryptedMessageActionSetMessageTTL(ttlSeconds)
         }
     }
 
     /** tells the other side these of its messages were opened (`decryptedMessageActionReadMessages`), which starts their self-destruct timers */
-    public suspend fun markRead(chatId: Int, randomIds: List<Long>): Unit = locked {
-        sendService(ready(chatId), DecryptedMessageActionReadMessages(randomIds))
+    public suspend fun markRead(chatId: Int, randomIds: List<Long>) {
+        sendService(chatId) { DecryptedMessageActionReadMessages(randomIds) }
     }
 
     /** marks the other side's messages up to [maxDate] as read (`messages.readEncryptedHistory`) */
     public suspend fun readHistory(chatId: Int, maxDate: Int) {
-        val record = locked { ready(chatId) }
-        client.invoke(ReadEncryptedHistory(InputEncryptedChat(record.id, record.accessHash), maxDate))
+        val peer = ready(chatId).let { chat -> chat.lock.withLock { checkReady(chat).let { InputEncryptedChat(it.id, it.accessHash) } } }
+        client.invoke(ReadEncryptedHistory(peer, maxDate))
     }
 
     /**
@@ -436,48 +489,67 @@ public class SecretChats(
      * messages it may not have received yet become deletions of themselves, as
      * https://core.telegram.org/api/end-to-end/seq_no#deleting-unacknowledged-messages asks
      */
-    public suspend fun deleteMessages(chatId: Int, randomIds: List<Long>): Unit = locked {
-        val record = ready(chatId)
-        for (outgoing in record.outgoing) {
-            if (outgoing.service || outgoing.randomId !in randomIds) continue
-            val layer = DecryptedMessageLayer.decode(outgoing.payload)
-            val deletion = DecryptedMessageService(outgoing.randomId, DecryptedMessageActionDeleteMessages(listOf(outgoing.randomId)))
-            outgoing.payload = DecryptedMessageLayer(layer.randomBytes, layer.layer, layer.inSeqNo, layer.outSeqNo, deletion).toByteArray()
-            outgoing.service = true
-            outgoing.file = ByteArray(0)
+    public suspend fun deleteMessages(chatId: Int, randomIds: List<Long>) {
+        sendService(chatId) { record ->
+            for (outgoing in record.outgoing) {
+                if (outgoing.service || outgoing.randomId !in randomIds) continue
+                val layer = DecryptedMessageLayer.decode(outgoing.payload)
+                val deletion = DecryptedMessageService(outgoing.randomId, DecryptedMessageActionDeleteMessages(listOf(outgoing.randomId)))
+                outgoing.payload = DecryptedMessageLayer(layer.randomBytes, layer.layer, layer.inSeqNo, layer.outSeqNo, deletion).toByteArray()
+                outgoing.service = true
+                outgoing.file = ByteArray(0)
+                outgoing.encrypted = null
+            }
+            DecryptedMessageActionDeleteMessages(randomIds)
         }
-        save(record)
-        sendService(record, DecryptedMessageActionDeleteMessages(randomIds))
     }
 
     /** clears the history on both sides (`decryptedMessageActionFlushHistory`) */
-    public suspend fun clearHistory(chatId: Int): Unit = locked {
-        sendService(ready(chatId), DecryptedMessageActionFlushHistory)
+    public suspend fun clearHistory(chatId: Int) {
+        sendService(chatId) { DecryptedMessageActionFlushHistory }
     }
 
     /** tells the other side a screenshot of these messages was taken */
-    public suspend fun screenshot(chatId: Int, randomIds: List<Long>): Unit = locked {
-        sendService(ready(chatId), DecryptedMessageActionScreenshotMessages(randomIds))
+    public suspend fun screenshot(chatId: Int, randomIds: List<Long>) {
+        sendService(chatId) { DecryptedMessageActionScreenshotMessages(randomIds) }
     }
 
     /** shows or stops the typing status in chat [chatId] (`messages.setEncryptedTyping`) */
     public suspend fun setTyping(chatId: Int, typing: Boolean) {
-        val record = locked { ready(chatId) }
-        client.invoke(SetEncryptedTyping(InputEncryptedChat(record.id, record.accessHash), typing))
+        val peer = ready(chatId).let { chat -> chat.lock.withLock { checkReady(chat).let { InputEncryptedChat(it.id, it.accessHash) } } }
+        client.invoke(SetEncryptedTyping(peer, typing))
     }
 
     /** sends the messages of every chat that failed to go out before, in order; throws the first failure */
-    public suspend fun flush(): Unit = locked {
-        for (record in records.values) if (record.state == SecretChatState.Ready) deliverAll(record, null)
-    }
-
-    private suspend fun <T> locked(block: suspend () -> T): T = lock.withLock {
+    public suspend fun flush() {
         check(loaded) { "call start() first" }
-        block()
+        for (chat in byId.values.sortedBy { it.record.id }) {
+            if (chat.lock.withLock { chat.record.state } == SecretChatState.Ready) deliverAll(chat, null)
+        }
     }
 
-    private fun emit(event: SecretChatEvent) {
-        queue.trySend(event)
+    private fun known(chatId: Int): Chat? {
+        check(loaded) { "call start() first" }
+        return byId[chatId]
+    }
+
+    private fun ready(chatId: Int): Chat = known(chatId) ?: throw IllegalStateException("chat $chatId is not ready")
+
+    /** [chat]'s record if it is ready; under its lock */
+    private fun checkReady(chat: Chat): SecretChatRecord {
+        check(chat.record.state == SecretChatState.Ready) { "chat ${chat.record.id} is not ready" }
+        return chat.record
+    }
+
+    /** gives [event] to the app; false if it threw */
+    private suspend fun emit(event: SecretChatEvent): Boolean = try {
+        onEvent(event)
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        log("chat ${event.chatId}: the app failed on ${event::class.simpleName}: ${e.message}")
+        false
     }
 
     private fun log(message: String) {
@@ -486,27 +558,24 @@ public class SecretChats(
 
     private fun now(): Long = System.currentTimeMillis() / 1000
 
-    /** stores [record] and announces visible changes */
-    private suspend fun save(record: SecretChatRecord) {
+    /** stores [chat]'s record and announces visible changes; under its lock */
+    private suspend fun save(chat: Chat) {
+        val record = chat.record
+        // a chat deleted or cleared meanwhile, e.g. while a send was on its way, stays gone
+        if (byId[record.id] !== chat) return
         storage.save(record.id, record.encode())
-        val chat = record.toChat()
-        if (published[record.id] != chat) {
-            published[record.id] = chat
-            chatsFlow.value = records.values.sortedBy { it.id }.mapNotNull { published[it.id] }
-            emit(SecretChatEvent.ChatChanged(chat))
+        val shown = record.toChat()
+        if (published[record.id] != shown) {
+            published[record.id] = shown
+            chatsFlow.update { list -> (list.filter { it.id != shown.id } + shown).sortedBy { it.id } }
+            emit(SecretChatEvent.ChatChanged(shown))
         }
     }
 
-    private fun ready(chatId: Int): SecretChatRecord {
-        val record = records[chatId]
-        check(record != null && record.state == SecretChatState.Ready) { "chat $chatId is not ready" }
-        return record
-    }
-
     private suspend fun clear() {
-        lock.withLock {
-            records.values.forEach { it.wipe() }
-            records.clear()
+        chatsLock.withLock {
+            for (chat in byId.values) chat.lock.withLock { chat.record.wipe() }
+            byId.clear()
             published.clear()
             storage.clear()
             chatsFlow.value = emptyList()
@@ -526,39 +595,61 @@ public class SecretChats(
 
     // chat lifecycle
 
-    private suspend fun encryption(chat: TypeEncryptedChat) {
-        when (chat) {
-            is EncryptedChatRequested -> {
-                if (records.containsKey(chat.id) || chat.adminId == client.userId) return
-                val record = SecretChatRecord(
-                    id = chat.id, accessHash = chat.accessHash, peerUserId = chat.adminId, creator = false,
-                    state = SecretChatState.Requested, date = chat.date, gA = chat.gA,
-                )
-                records[record.id] = record
-                save(record)
-            }
+    private suspend fun encryption(update: TypeEncryptedChat) {
+        when (update) {
+            is EncryptedChatRequested -> requested(update)
             is EncryptedChat -> {
-                val record = records[chat.id] ?: return
-                if (record.state != SecretChatState.Waiting) return
-                record.accessHash = chat.accessHash
-                val key = try {
-                    SecretChatDh.sharedKey(chat.gAOrB, record.exponent, record.prime)
-                } catch (_: SecurityCheckException) {
-                    return abort(record, "g_b failed the checks")
+                // waits for a request() that is still adding its chat
+                val chat = chatsLock.withLock { byId[update.id] } ?: return
+                chat.lock.withLock {
+                    val record = chat.record
+                    if (record.state != SecretChatState.Waiting) return
+                    record.accessHash = update.accessHash
+                    val key = try {
+                        SecretChatDh.sharedKey(update.gAOrB, record.exponent, record.prime)
+                    } catch (_: SecurityCheckException) {
+                        return abort(chat, "g_b failed the checks")
+                    }
+                    // "otherwise messages.discardEncryption must be executed and the user notified"
+                    if (SecretChatCrypto.keyFingerprint(key) != update.keyFingerprint) {
+                        key.fill(0)
+                        return abort(chat, "key fingerprint mismatch")
+                    }
+                    ready(chat, key)
                 }
-                // "otherwise messages.discardEncryption must be executed and the user notified"
-                if (SecretChatCrypto.keyFingerprint(key) != chat.keyFingerprint) return abort(record, "key fingerprint mismatch")
-                ready(record, key)
             }
             is EncryptedChatDiscarded -> {
-                val record = records[chat.id] ?: return
-                if (record.state != SecretChatState.Discarded) discarded(record, chat.historyDeleted)
+                val chat = chatsLock.withLock { byId[update.id] } ?: return
+                chat.lock.withLock { if (chat.record.state != SecretChatState.Discarded) discarded(chat, update.historyDeleted) }
             }
             else -> Unit
         }
     }
 
-    private suspend fun ready(record: SecretChatRecord, key: ByteArray) {
+    /**
+     * a request of the other side becomes a chat waiting for [accept], unless [MAX_REQUESTED] wait
+     * already or its `g_a` is longer than the 2048-bit `p` it must be below,
+     * https://core.telegram.org/api/end-to-end#sending-a-request
+     */
+    private suspend fun requested(request: EncryptedChatRequested) {
+        if (request.adminId == client.userId) return
+        if (request.gA.size > MAX_G_A_BYTES) return log("chat ${request.id}: request with a g_a of ${request.gA.size} bytes dropped")
+        val chat = chatsLock.withLock {
+            if (byId.containsKey(request.id)) return
+            if (byId.values.count { it.record.state == SecretChatState.Requested } >= MAX_REQUESTED) {
+                return log("chat ${request.id}: request dropped, $MAX_REQUESTED wait to be accepted")
+            }
+            val record = SecretChatRecord(
+                id = request.id, accessHash = request.accessHash, peerUserId = request.adminId, creator = false,
+                state = SecretChatState.Requested, date = request.date, gA = request.gA,
+            )
+            Chat(record).also { byId[record.id] = it }
+        }
+        chat.lock.withLock { save(chat) }
+    }
+
+    private suspend fun ready(chat: Chat, key: ByteArray) {
+        val record = chat.record
         record.exponent.fill(0)
         record.gA.fill(0)
         record.exponent = ByteArray(0)
@@ -569,30 +660,34 @@ public class SecretChats(
         record.keySince = now()
         record.keyUses = 0
         record.state = SecretChatState.Ready
-        save(record)
+        save(chat)
         // https://core.telegram.org/api/end-to-end#notifying-the-remote-client-about-your-local-layer
-        sendServiceQuietly(record, DecryptedMessageActionNotifyLayer(LAYER))
+        sendServiceQuietly(chat, DecryptedMessageActionNotifyLayer(LAYER))
     }
 
-    private suspend fun discarded(record: SecretChatRecord, historyDeleted: Boolean) {
+    private suspend fun discarded(chat: Chat, historyDeleted: Boolean) {
+        val record = chat.record
         record.wipe()
         record.state = SecretChatState.Discarded
         record.historyDeleted = historyDeleted
-        save(record)
+        save(chat)
         emit(SecretChatEvent.ChatDiscarded(record.id, historyDeleted))
     }
 
-    /** ends the chat after a failed security check, as the docs require */
-    private suspend fun abort(record: SecretChatRecord, reason: String) {
-        log("chat ${record.id}: aborted, $reason")
-        try {
-            client.invoke(DiscardEncryption(chatId = record.id))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            log("chat ${record.id}: discardEncryption failed: ${e.message}")
+    /** ends the chat after a failed security check or a broken limit, as the docs require; the server hears of it in the background */
+    private suspend fun abort(chat: Chat, reason: String) {
+        val id = chat.record.id
+        log("chat $id: aborted, $reason")
+        discarded(chat, false)
+        scope.launch {
+            try {
+                client.invoke(DiscardEncryption(chatId = id))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("chat $id: discardEncryption failed: ${e.message}")
+            }
         }
-        discarded(record, false)
     }
 
     // sending
@@ -600,8 +695,13 @@ public class SecretChats(
     /** the parity of this side's out_seq_no: 1 for the creator, https://core.telegram.org/api/end-to-end/seq_no */
     private fun SecretChatRecord.xOut() = if (creator) 1 else 0
 
-    /** gives [message] the next sequence numbers and keeps it until the other side confirms it */
-    private suspend fun enqueue(record: SecretChatRecord, message: TypeDecryptedMessage, file: TypeInputEncryptedFile?, silent: Boolean): Outgoing {
+    /**
+     * gives [message] the next sequence numbers, encrypts it with the key in use and keeps it until
+     * the other side confirms it; the oldest sent ones go past [MAX_UNCONFIRMED] or
+     * [MAX_UNCONFIRMED_BYTES]. under the chat's lock
+     */
+    private suspend fun enqueue(chat: Chat, message: TypeDecryptedMessage, file: TypeInputEncryptedFile?, silent: Boolean): Outgoing {
+        val record = chat.record
         val seq = record.outSeq++
         val x = record.xOut()
         val layer = DecryptedMessageLayer(random.bytes(RANDOM_BYTES), record.layer, 2 * record.inSeq + 1 - x, 2 * seq + x, message)
@@ -611,76 +711,111 @@ public class SecretChats(
             else -> random.nextLong()
         }
         val outgoing = Outgoing(seq, randomId, layer.toByteArray(), message is DecryptedMessageService, silent, file?.toByteArray() ?: ByteArray(0), sent = false)
+        outgoing.encrypted = SecretChatCrypto.encrypt(record.key, outgoing.payload, record.creator, random)
+        record.keyUses++
         record.outgoing += outgoing
-        save(record)
+        var bytes = record.outgoing.sumOf { it.payload.size + it.file.size }
+        while (record.outgoing.size > MAX_UNCONFIRMED || bytes > MAX_UNCONFIRMED_BYTES) {
+            val oldest = record.outgoing.firstOrNull { it.sent } ?: break
+            record.outgoing.remove(oldest)
+            bytes -= oldest.payload.size + oldest.file.size
+        }
+        save(chat)
         return outgoing
     }
 
-    private suspend fun sendService(record: SecretChatRecord, action: TypeDecryptedMessageAction) {
-        deliverAll(record, enqueue(record, DecryptedMessageService(random.nextLong(), action), null, false))
-        rekeyIfDue(record)
+    private suspend fun sendService(chatId: Int, action: (SecretChatRecord) -> TypeDecryptedMessageAction) {
+        val chat = ready(chatId)
+        val outgoing = chat.lock.withLock { enqueue(chat, DecryptedMessageService(random.nextLong(), action(checkReady(chat))), null, false) }
+        deliverAll(chat, outgoing)
+        chat.lock.withLock { rekeyIfDue(chat) }
     }
 
-    /** like [sendService] while handling updates: a failed send waits for the next one */
-    private suspend fun sendServiceQuietly(record: SecretChatRecord, action: TypeDecryptedMessageAction) {
-        enqueue(record, DecryptedMessageService(random.nextLong(), action), null, false)
-        tryDeliver(record)
+    /** like [sendService] while handling updates: it goes out in the background, a failed send waits for the next one */
+    private suspend fun sendServiceQuietly(chat: Chat, action: TypeDecryptedMessageAction) {
+        enqueue(chat, DecryptedMessageService(random.nextLong(), action), null, false)
+        schedule(chat)
     }
 
-    private suspend fun tryDeliver(record: SecretChatRecord) {
-        try {
-            deliverAll(record, null)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            log("chat ${record.id}: send failed, kept for later: ${e.message}")
+    /** sends [chat]'s unsent messages in the background; a failure waits for the next send or [flush] */
+    private fun schedule(chat: Chat) {
+        if (!chat.scheduled.compareAndSet(false, true)) return
+        scope.launch {
+            chat.scheduled.set(false)
+            try {
+                deliverAll(chat, null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("chat ${chat.record.id}: send failed, kept for later: ${e.message}")
+            }
         }
     }
 
-    /** sends every unsent message of [record] in order; returns the answer for [target] */
-    private suspend fun deliverAll(record: SecretChatRecord, target: Outgoing?): TypeSentEncryptedMessage? {
+    /** sends every unsent message of [chat] in order, the chat's lock released over each call; returns the answer for [target] */
+    private suspend fun deliverAll(chat: Chat, target: Outgoing?): TypeSentEncryptedMessage? = chat.sending.withLock {
         var answer: TypeSentEncryptedMessage? = null
-        for (outgoing in record.outgoing.filter { !it.sent }.sortedBy { it.seq }) {
-            if (record.state != SecretChatState.Ready) throw IllegalStateException("chat ${record.id} was discarded")
-            val result = deliver(record, outgoing)
+        while (true) {
+            val (outgoing, request) = chat.lock.withLock { next(chat) } ?: break
+            val result = try {
+                client.invoke(request)
+            } catch (e: RpcException) {
+                if (e.errorMessage in CLOSED_ERRORS) chat.lock.withLock { if (chat.record.state != SecretChatState.Discarded) discarded(chat, false) }
+                throw e
+            }
+            chat.lock.withLock {
+                outgoing.sent = true
+                // a resend refers to the stored file instead of the uploaded parts
+                ((result as? SentEncryptedFile)?.file as? EncryptedFile)?.let { outgoing.file = InputEncryptedFile(it.id, it.accessHash).toByteArray() }
+                save(chat)
+            }
             if (outgoing === target) answer = result
         }
-        return answer
+        answer
     }
 
-    private suspend fun deliver(record: SecretChatRecord, outgoing: Outgoing): TypeSentEncryptedMessage {
-        val data = SecretChatCrypto.encrypt(record.key, outgoing.payload, record.creator, random)
-        record.keyUses++
+    /** the next unsent message of [chat] with its call, null when all went; throws if the chat closed with some unsent. under its lock */
+    private fun next(chat: Chat): Pair<Outgoing, TlFunction<TypeSentEncryptedMessage>>? {
+        val record = chat.record
+        val outgoing = record.outgoing.filter { !it.sent }.minByOrNull { it.seq } ?: return null
+        if (record.state != SecretChatState.Ready) throw IllegalStateException("chat ${record.id} was discarded")
+        val data = outgoing.encrypted ?: SecretChatCrypto.encrypt(record.key, outgoing.payload, record.creator, random).also { record.keyUses++ }
+        outgoing.encrypted = null
         val peer = InputEncryptedChat(record.id, record.accessHash)
-        val result = try {
-            when {
-                outgoing.service -> client.invoke(SendEncryptedService(peer, outgoing.randomId, data))
-                outgoing.file.isNotEmpty() ->
-                    client.invoke(SendEncryptedFile(silent = outgoing.silent, peer = peer, randomId = outgoing.randomId, data = data, file = TypeInputEncryptedFile.decode(outgoing.file)))
-                else -> client.invoke(SendEncrypted(silent = outgoing.silent, peer = peer, randomId = outgoing.randomId, data = data))
-            }
-        } catch (e: RpcException) {
-            if (e.errorMessage in CLOSED_ERRORS) discarded(record, false)
-            throw e
+        val request: TlFunction<TypeSentEncryptedMessage> = when {
+            outgoing.service -> SendEncryptedService(peer, outgoing.randomId, data)
+            outgoing.file.isNotEmpty() ->
+                SendEncryptedFile(silent = outgoing.silent, peer = peer, randomId = outgoing.randomId, data = data, file = TypeInputEncryptedFile.decode(outgoing.file))
+            else -> SendEncrypted(silent = outgoing.silent, peer = peer, randomId = outgoing.randomId, data = data)
         }
-        outgoing.sent = true
-        // a resend refers to the stored file instead of the uploaded parts
-        ((result as? SentEncryptedFile)?.file as? EncryptedFile)?.let { outgoing.file = InputEncryptedFile(it.id, it.accessHash).toByteArray() }
-        save(record)
-        return result
+        return outgoing to request
     }
 
-    /** answers `decryptedMessageActionResend` from the kept messages; one it cannot answer aborts the chat */
-    private suspend fun resend(record: SecretChatRecord, action: DecryptedMessageActionResend) {
+    /**
+     * answers `decryptedMessageActionResend` from the kept messages; one it cannot answer aborts
+     * the chat. a range answered in the last minute, more than [MAX_RESENDS_PER_MINUTE] requests or
+     * [MAX_RESEND] messages a minute are dropped, so the other side cannot keep this side sending
+     */
+    private suspend fun resend(chat: Chat, action: DecryptedMessageActionResend) {
+        val record = chat.record
         val from = action.startSeqNo / 2
         val to = action.endSeqNo / 2
+        val count = to.toLong() - from + 1
         val wanted = record.outgoing.filter { it.seq in from..to }
-        if (from > to || to - from + 1 > MAX_RESEND || wanted.size != to - from + 1) {
-            return abort(record, "cannot resend $from..$to")
+        if (count < 1 || count > MAX_RESEND || wanted.size.toLong() != count) return abort(chat, "cannot resend $from..$to")
+        val now = System.currentTimeMillis()
+        chat.resends.removeAll { now - it.at >= RESEND_WINDOW_MILLIS }
+        if (chat.resends.any { it.from <= from && to <= it.to }) return log("chat ${record.id}: resend of $from..$to answered within a minute, dropped")
+        if (chat.resends.size >= MAX_RESENDS_PER_MINUTE || chat.resends.sumOf { it.to - it.from + 1 } + count > MAX_RESEND) {
+            return log("chat ${record.id}: resend of $from..$to over the limit, dropped")
         }
-        wanted.forEach { it.sent = false }
-        save(record)
-        tryDeliver(record)
+        chat.resends += Resend(now, from, to)
+        wanted.forEach {
+            it.sent = false
+            it.encrypted = null
+        }
+        save(chat)
+        schedule(chat)
     }
 
     // receiving
@@ -690,7 +825,13 @@ public class SecretChats(
             is EncryptedMessage -> Received(message.chatId, message.date, message.bytes, message.file)
             is EncryptedMessageService -> Received(message.chatId, message.date, message.bytes, null)
         }
-        val record = records[chatId] ?: return log("chat $chatId: message for an unknown chat dropped")
+        val chat = byId[chatId] ?: return log("chat $chatId: message for an unknown chat dropped")
+        chat.lock.withLock { receive(chat, date, bytes, file) }
+    }
+
+    private suspend fun receive(chat: Chat, date: Int, bytes: ByteArray, file: TypeEncryptedFile?) {
+        val record = chat.record
+        val chatId = record.id
         if (record.state != SecretChatState.Ready) return log("chat $chatId: message for a ${record.state} chat dropped")
         val fingerprint = SecretChatCrypto.fingerprintOf(bytes) ?: return log("chat $chatId: short message dropped")
         // a key this side accepted in a re-keying: the other side committed it, its commit may still be on the way
@@ -703,7 +844,7 @@ public class SecretChats(
         } ?: return log("chat $chatId: message with an unknown key dropped")
         val plain = SecretChatCrypto.decrypt(key, bytes, fromCreator = !record.creator)
             ?: return log("chat $chatId: message that fails msg_key or padding checks dropped")
-        if (accepted != null && key === accepted.key) switchKey(record, accepted.key)
+        if (accepted != null && key === accepted.key) switchKey(chat, accepted.key)
         if (key === record.key) {
             record.keyUses++
             if (record.held.isEmpty()) forgetOldKey(record)
@@ -711,10 +852,10 @@ public class SecretChats(
         val layer = try {
             DecryptedMessageLayer.decode(plain)
         } catch (_: TlDecodeException) {
-            return legacy(record, plain)
+            return legacy(chat, plain)
         }
         val fileBytes = (file as? EncryptedFile)?.toByteArray() ?: ByteArray(0)
-        accept(record, layer, date, fileBytes)
+        sequence(chat, layer, date, fileBytes)
     }
 
     private class Received(val chatId: Int, val date: Int, val bytes: ByteArray, val file: TypeEncryptedFile?) {
@@ -725,7 +866,8 @@ public class SecretChats(
     }
 
     /** a layer 8 `decryptedMessageService` without sequence numbers: only its `notifyLayer` means anything */
-    private suspend fun legacy(record: SecretChatRecord, plain: ByteArray) {
+    private suspend fun legacy(chat: Chat, plain: ByteArray) {
+        val record = chat.record
         val message = try {
             TypeDecryptedMessage.decode(plain)
         } catch (_: TlDecodeException) {
@@ -735,16 +877,23 @@ public class SecretChats(
             ?: return log("chat ${record.id}: message without a layer dropped")
         if (action.layer > record.peerLayer) {
             record.peerLayer = action.layer
-            save(record)
+            save(chat)
         }
     }
 
-    private suspend fun accept(record: SecretChatRecord, layer: DecryptedMessageLayer, date: Int, file: ByteArray) {
+    /**
+     * puts a decrypted message in its place of the sequence: repeated ones are dropped, the next one
+     * and those held after it go to the app, one ahead of a gap is held and the gap asked for. a
+     * gap over [MAX_GAP] or more than [MAX_HELD] messages ([MAX_HELD_BYTES]) held abort the chat,
+     * https://core.telegram.org/api/end-to-end/seq_no
+     */
+    private suspend fun sequence(chat: Chat, layer: DecryptedMessageLayer, date: Int, file: ByteArray) {
+        val record = chat.record
         if (layer.randomBytes.size < MIN_RANDOM_BYTES) return log("chat ${record.id}: message with too few random bytes dropped")
         val x = record.xOut()
         // the other side's out_seq_no has the parity of this side's in_seq_no and the other way round
         if (layer.outSeqNo < 0 || layer.inSeqNo < 0 || layer.outSeqNo % 2 != 1 - x || layer.inSeqNo % 2 != x) {
-            return abort(record, "seq_no parity")
+            return abort(chat, "seq_no parity")
         }
         val seq = layer.outSeqNo / 2
         if (seq < record.inSeq || record.held.any { it.seq == seq }) return log("chat ${record.id}: repeated message $seq dropped")
@@ -752,112 +901,151 @@ public class SecretChats(
         // resend requests are answered at once, even across a gap, and only once
         val action = (layer.message as? DecryptedMessageService)?.action
         if (action is DecryptedMessageActionResend) {
-            resend(record, action)
+            resend(chat, action)
             if (record.state != SecretChatState.Ready) return
         }
-        val randomId = randomIdOf(layer.message)
+        val payload = layer.toByteArray()
         if (seq > record.inSeq) {
-            record.held += Held(seq, randomId, date, layer.toByteArray(), file)
-            askForGap(record)
-            save(record)
+            // a gap nobody fills ends the chat instead of growing it, as telegram's apps do
+            if (seq - record.inSeq > MAX_GAP) return abort(chat, "a gap of ${seq - record.inSeq} messages")
+            val bytes = record.held.sumOf { it.payload.size + it.file.size } + payload.size + file.size
+            if (record.held.size >= MAX_HELD || bytes > MAX_HELD_BYTES) return abort(chat, "${record.held.size + 1} messages held after a gap")
+        }
+        // stored before the app hears of it: the acknowledgement never comes before the app could keep it
+        record.held += Held(seq, randomIdOf(layer.message), date, payload, file)
+        // the next one in order may still wait for the app, which failed on it before
+        if (record.held.none { it.seq == record.inSeq }) {
+            askForGap(chat)
+            save(chat)
             return
         }
-        process(record, layer, randomId, date, file)
+        save(chat)
+        drain(chat)
+    }
+
+    /** gives the app the held messages that are next in order, each taken out once the app returned */
+    private suspend fun drain(chat: Chat) {
+        val record = chat.record
         while (record.state == SecretChatState.Ready) {
             val next = record.held.firstOrNull { it.seq == record.inSeq } ?: break
-            record.held.remove(next)
-            process(record, DecryptedMessageLayer.decode(next.payload), next.randomId, next.date, next.file)
+            if (!process(chat, next)) break
         }
         if (record.state != SecretChatState.Ready) return
-        askForGap(record)
-        save(record)
-        rekeyIfDue(record)
+        askForGap(chat)
+        save(chat)
+        rekeyIfDue(chat)
     }
 
     /** asks once per gap for the messages missing before the held ones */
-    private suspend fun askForGap(record: SecretChatRecord) {
-        val first = record.held.minOfOrNull { it.seq }
+    private suspend fun askForGap(chat: Chat) {
+        val record = chat.record
+        val first = record.held.filter { it.seq > record.inSeq }.minOfOrNull { it.seq }
         if (first == null) {
             record.resendFrom = -1
             return
         }
-        if (record.resendFrom == record.inSeq) return
+        // the next message is here, only the app has not taken it yet
+        if (record.resendFrom == record.inSeq || record.held.any { it.seq == record.inSeq }) return
         record.resendFrom = record.inSeq
         val x = 1 - record.xOut()
-        sendServiceQuietly(record, DecryptedMessageActionResend(2 * record.inSeq + x, 2 * (first - 1) + x))
+        sendServiceQuietly(chat, DecryptedMessageActionResend(2 * record.inSeq + x, 2 * (first - 1) + x))
     }
 
-    /** one message in sequence order: checks in_seq_no, confirms own messages, tells the app */
-    private suspend fun process(record: SecretChatRecord, layer: DecryptedMessageLayer, randomId: Long, date: Int, file: ByteArray) {
+    /**
+     * the held message next in order: checks in_seq_no, tells the app, confirms own messages; false
+     * if the app threw (the message stays held) or the chat ended
+     */
+    private suspend fun process(chat: Chat, held: Held): Boolean {
+        val record = chat.record
+        val layer = DecryptedMessageLayer.decode(held.payload)
         val peerIn = layer.inSeqNo / 2
-        if (peerIn < record.peerInSeq || peerIn > record.outSeq) return abort(record, "in_seq_no out of order")
+        if (peerIn < record.peerInSeq || peerIn > record.outSeq) {
+            abort(chat, "in_seq_no out of order")
+            return false
+        }
+        val event = eventOf(record.id, layer.message, held)
+        if (event != null && !emit(event)) return false
+        record.held.remove(held)
         record.peerInSeq = peerIn
         record.inSeq++
         // what the other side received is confirmed, even if its send looked failed here
         record.outgoing.removeAll { it.seq < peerIn }
         when (val message = layer.message) {
-            is DecryptedMessageService -> action(record, message.action)
-            is DecryptedMessageService8 -> action(record, message.action)
-            else -> normalized(message)?.let {
-                val encryptedFile = if (file.isEmpty()) null else TypeEncryptedFile.decode(file)
-                emit(SecretChatEvent.NewMessage(record.id, randomId, date, it, encryptedFile))
-            }
+            is DecryptedMessageService -> action(chat, message.action)
+            is DecryptedMessageService8 -> action(chat, message.action)
+            else -> Unit
+        }
+        return true
+    }
+
+    /** what the app hears of [message], null for nothing */
+    private fun eventOf(chatId: Int, message: TypeDecryptedMessage, held: Held): SecretChatEvent? = when (message) {
+        is DecryptedMessageService -> eventOf(chatId, message.action)
+        is DecryptedMessageService8 -> eventOf(chatId, message.action)
+        else -> normalized(message)?.let {
+            val encryptedFile = if (held.file.isEmpty()) null else TypeEncryptedFile.decode(held.file)
+            SecretChatEvent.NewMessage(chatId, held.randomId, held.date, it, encryptedFile)
         }
     }
 
-    private suspend fun action(record: SecretChatRecord, action: TypeDecryptedMessageAction) {
-        val id = record.id
+    private fun eventOf(chatId: Int, action: TypeDecryptedMessageAction): SecretChatEvent? = when (action) {
+        is DecryptedMessageActionSetMessageTTL -> SecretChatEvent.TtlChanged(chatId, action.ttlSeconds)
+        is DecryptedMessageActionReadMessages -> SecretChatEvent.MessagesRead(chatId, action.randomIds)
+        is DecryptedMessageActionDeleteMessages -> SecretChatEvent.MessagesDeleted(chatId, action.randomIds)
+        is DecryptedMessageActionScreenshotMessages -> SecretChatEvent.ScreenshotTaken(chatId, action.randomIds)
+        is DecryptedMessageActionFlushHistory -> SecretChatEvent.HistoryCleared(chatId)
+        is DecryptedMessageActionTyping -> SecretChatEvent.Typing(chatId, action.action)
+        else -> null
+    }
+
+    private suspend fun action(chat: Chat, action: TypeDecryptedMessageAction) {
+        val record = chat.record
         when (action) {
-            is DecryptedMessageActionSetMessageTTL -> {
-                record.ttl = action.ttlSeconds
-                emit(SecretChatEvent.TtlChanged(id, action.ttlSeconds))
-            }
-            is DecryptedMessageActionReadMessages -> emit(SecretChatEvent.MessagesRead(id, action.randomIds))
-            is DecryptedMessageActionDeleteMessages -> emit(SecretChatEvent.MessagesDeleted(id, action.randomIds))
-            is DecryptedMessageActionScreenshotMessages -> emit(SecretChatEvent.ScreenshotTaken(id, action.randomIds))
-            is DecryptedMessageActionFlushHistory -> emit(SecretChatEvent.HistoryCleared(id))
+            is DecryptedMessageActionSetMessageTTL -> record.ttl = action.ttlSeconds
             is DecryptedMessageActionNotifyLayer -> if (action.layer > record.peerLayer) record.peerLayer = action.layer
-            is DecryptedMessageActionTyping -> emit(SecretChatEvent.Typing(id, action.action))
-            is DecryptedMessageActionRequestKey -> requestKey(record, action)
-            is DecryptedMessageActionAcceptKey -> acceptKey(record, action)
-            is DecryptedMessageActionCommitKey -> commitKey(record, action)
-            is DecryptedMessageActionAbortKey -> if (record.rekey?.exchangeId == action.exchangeId) endRekey(record)
-            is DecryptedMessageActionNoop, is DecryptedMessageActionResend -> Unit
+            is DecryptedMessageActionRequestKey -> requestKey(chat, action)
+            is DecryptedMessageActionAcceptKey -> acceptKey(chat, action)
+            is DecryptedMessageActionCommitKey -> commitKey(chat, action)
+            is DecryptedMessageActionAbortKey -> if (record.rekey?.exchangeId == action.exchangeId) endRekey(chat)
+            else -> Unit
         }
     }
 
     // re-keying, https://core.telegram.org/api/end-to-end/pfs
 
     /** starts re-keying chat [chatId] now unless one is already running; it also starts by itself after 100 messages or a week */
-    public suspend fun rekey(chatId: Int): Unit = locked {
-        val record = ready(chatId)
-        if (record.rekey == null) startRekey(record)
+    public suspend fun rekey(chatId: Int) {
+        val chat = ready(chatId)
+        chat.lock.withLock { if (checkReady(chat).rekey == null) startRekey(chat) }
     }
 
     /** re-keys once the key encrypted or decrypted more than 100 messages, or is a week old and was used */
-    private suspend fun rekeyIfDue(record: SecretChatRecord) {
+    private suspend fun rekeyIfDue(chat: Chat) {
+        val record = chat.record
         if (record.state != SecretChatState.Ready || record.rekey != null) return
         val old = now() - record.keySince >= REKEY_SECONDS
-        if (record.keyUses > REKEY_MESSAGES || (old && record.keyUses > 0)) startRekey(record)
+        if (record.keyUses > REKEY_MESSAGES || (old && record.keyUses > 0)) startRekey(chat)
     }
 
-    private suspend fun startRekey(record: SecretChatRecord) {
+    private suspend fun startRekey(chat: Chat) {
+        val record = chat.record
         val exchangeId = random.nextLong()
         val (a, gA) = SecretChatDh.newExponent(record.g, record.prime, ByteArray(0), random)
         record.rekey = Rekey(exchangeId, Rekey.REQUESTED, a, ByteArray(0), 0)
-        save(record)
-        sendServiceQuietly(record, DecryptedMessageActionRequestKey(exchangeId, gA))
+        save(chat)
+        sendServiceQuietly(chat, DecryptedMessageActionRequestKey(exchangeId, gA))
     }
 
-    private suspend fun requestKey(record: SecretChatRecord, action: DecryptedMessageActionRequestKey) {
+    private suspend fun requestKey(chat: Chat, action: DecryptedMessageActionRequestKey) {
+        val record = chat.record
         val current = record.rekey
         if (current != null) {
-            if (current.stage == Rekey.ACCEPTED) return sendServiceQuietly(record, DecryptedMessageActionAbortKey(action.exchangeId))
+            if (current.stage == Rekey.ACCEPTED) return sendServiceQuietly(chat, DecryptedMessageActionAbortKey(action.exchangeId))
             // both asked at once: the smaller exchange_id gives way, equal ones both end, nothing is sent for either
             when {
                 current.exchangeId > action.exchangeId -> return
-                current.exchangeId == action.exchangeId -> return endRekey(record)
-                else -> endRekey(record)
+                current.exchangeId == action.exchangeId -> return endRekey(chat)
+                else -> endRekey(chat)
             }
         }
         val (b, gB) = SecretChatDh.newExponent(record.g, record.prime, ByteArray(0), random)
@@ -865,50 +1053,53 @@ public class SecretChats(
             SecretChatDh.sharedKey(action.gA, b, record.prime)
         } catch (_: SecurityCheckException) {
             log("chat ${record.id}: re-keying g_a failed the checks")
-            return sendServiceQuietly(record, DecryptedMessageActionAbortKey(action.exchangeId))
+            return sendServiceQuietly(chat, DecryptedMessageActionAbortKey(action.exchangeId))
         } finally {
             b.fill(0)
         }
         val fingerprint = SecretChatCrypto.keyFingerprint(key)
         record.rekey = Rekey(action.exchangeId, Rekey.ACCEPTED, ByteArray(0), key, fingerprint)
-        save(record)
-        sendServiceQuietly(record, DecryptedMessageActionAcceptKey(action.exchangeId, gB, fingerprint))
+        save(chat)
+        sendServiceQuietly(chat, DecryptedMessageActionAcceptKey(action.exchangeId, gB, fingerprint))
     }
 
-    private suspend fun acceptKey(record: SecretChatRecord, action: DecryptedMessageActionAcceptKey) {
+    private suspend fun acceptKey(chat: Chat, action: DecryptedMessageActionAcceptKey) {
+        val record = chat.record
         val current = record.rekey
         if (current == null || current.stage != Rekey.REQUESTED || current.exchangeId != action.exchangeId) return
         val key = try {
             SecretChatDh.sharedKey(action.gB, current.exponent, record.prime)
         } catch (_: SecurityCheckException) {
             log("chat ${record.id}: re-keying g_b failed the checks")
-            endRekey(record)
-            return sendServiceQuietly(record, DecryptedMessageActionAbortKey(action.exchangeId))
+            endRekey(chat)
+            return sendServiceQuietly(chat, DecryptedMessageActionAbortKey(action.exchangeId))
         }
         val fingerprint = SecretChatCrypto.keyFingerprint(key)
         if (fingerprint != action.keyFingerprint) {
             key.fill(0)
             log("chat ${record.id}: re-keying fingerprint mismatch")
-            endRekey(record)
-            return sendServiceQuietly(record, DecryptedMessageActionAbortKey(action.exchangeId))
+            endRekey(chat)
+            return sendServiceQuietly(chat, DecryptedMessageActionAbortKey(action.exchangeId))
         }
-        // the commit is the last message under the old key, everything after it uses the new one
-        sendServiceQuietly(record, DecryptedMessageActionCommitKey(action.exchangeId, fingerprint))
-        switchKey(record, key)
+        // the commit is the last message under the old key (encrypted as it is queued), everything after it uses the new one
+        sendServiceQuietly(chat, DecryptedMessageActionCommitKey(action.exchangeId, fingerprint))
+        switchKey(chat, key)
     }
 
-    private suspend fun commitKey(record: SecretChatRecord, action: DecryptedMessageActionCommitKey) {
+    private suspend fun commitKey(chat: Chat, action: DecryptedMessageActionCommitKey) {
+        val record = chat.record
         val current = record.rekey
         if (current == null || current.stage != Rekey.ACCEPTED || current.exchangeId != action.exchangeId) return
-        if (current.fingerprint != action.keyFingerprint) return abort(record, "re-keying commit names another key")
-        switchKey(record, current.key)
+        if (current.fingerprint != action.keyFingerprint) return abort(chat, "re-keying commit names another key")
+        switchKey(chat, current.key)
         if (record.held.isEmpty()) forgetOldKey(record)
         // the other side drops the old key once something arrives under the new one
-        sendServiceQuietly(record, DecryptedMessageActionNoop)
+        sendServiceQuietly(chat, DecryptedMessageActionNoop)
     }
 
     /** the new [key] takes over, the old one stays until no message can need it */
-    private suspend fun switchKey(record: SecretChatRecord, key: ByteArray) {
+    private suspend fun switchKey(chat: Chat, key: ByteArray) {
+        val record = chat.record
         record.oldKey.fill(0)
         record.oldKey = record.key
         record.oldFingerprint = record.fingerprint
@@ -918,14 +1109,15 @@ public class SecretChats(
         record.keySince = now()
         record.rekey?.exponent?.fill(0)
         record.rekey = null
-        save(record)
+        save(chat)
         log("chat ${record.id}: re-keyed")
     }
 
-    private suspend fun endRekey(record: SecretChatRecord) {
+    private suspend fun endRekey(chat: Chat) {
+        val record = chat.record
         record.rekey?.let { it.exponent.fill(0); it.key.fill(0) }
         record.rekey = null
-        save(record)
+        save(chat)
     }
 
     private fun forgetOldKey(record: SecretChatRecord) {
@@ -948,8 +1140,35 @@ public class SecretChats(
         /** "or has been in use for more than one week" */
         const val REKEY_SECONDS = 7 * 24 * 3600L
 
-        /** a resend request for more messages than this is not answered */
-        const val MAX_RESEND = 1000
+        /** sent messages kept for resends; a resend request for more is not answered */
+        const val MAX_RESEND = 500
+
+        /** sent messages the other side has not confirmed that are kept, the oldest sent ones go first */
+        const val MAX_UNCONFIRMED = MAX_RESEND
+
+        /** bytes of those messages */
+        const val MAX_UNCONFIRMED_BYTES = 512 * 1024
+
+        /** resend requests a chat answers in [RESEND_WINDOW_MILLIS] */
+        const val MAX_RESENDS_PER_MINUTE = 5
+
+        /** the window of the resend limits; a range answered within it is not answered again */
+        const val RESEND_WINDOW_MILLIS = 60_000L
+
+        /** messages missing before a received one that are asked for; more abort the chat */
+        const val MAX_GAP = 1000
+
+        /** messages held after a gap; one more aborts the chat (telegram's android app aborts at 5) */
+        const val MAX_HELD = 32
+
+        /** bytes of those messages */
+        const val MAX_HELD_BYTES = 512 * 1024
+
+        /** requests of other users waiting for [accept]; more are dropped */
+        const val MAX_REQUESTED = 16
+
+        /** `g_a` is below the 2048-bit `p` */
+        const val MAX_G_A_BYTES = 256
 
         /** errors that say the chat is closed on the server */
         val CLOSED_ERRORS = setOf("ENCRYPTION_DECLINED", "ENCRYPTION_ALREADY_DECLINED", "ENCRYPTION_ALREADY_ACCEPTED", "CHAT_ID_INVALID")

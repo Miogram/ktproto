@@ -12,12 +12,9 @@ import cn.ellerotta.ktproto.session.SessionConfig
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -29,31 +26,37 @@ internal class Side(
     val client: TelegramClient,
     val userId: Long,
     var manager: UpdatesManager,
-    var chats: SecretChats,
     val storage: SecretChatStorage,
 ) {
     val events = Channel<SecretChatEvent>(Channel.UNLIMITED)
-    private var collector: Job? = null
+
+    /** runs before an event is recorded, as the app's storing would; it may throw or never return */
+    @Volatile var beforeEvent: suspend (SecretChatEvent) -> Unit = {}
+
+    var chats: SecretChats = newChats()
+
+    private fun newChats() = SecretChats(client, storage) { event ->
+        beforeEvent(event)
+        events.send(event)
+    }
 
     fun input(): InputUser = InputUser(userId, userId * 7)
 
-    suspend fun start(scope: CoroutineScope) {
-        collector = scope.launch(start = CoroutineStart.UNDISPATCHED) { chats.events.collect { events.send(it) } }
+    suspend fun start() {
         chats.start(manager)
         manager.start()
         withTimeout(10_000) { manager.state.first { it != null } }
     }
 
     /** a fresh [SecretChats] over the same storage, as after a restart of the app */
-    suspend fun restart(scope: CoroutineScope) {
+    suspend fun restart() {
         stop()
         manager = UpdatesManager(client, gapTimeoutMillis = 200)
-        chats = SecretChats(client, storage)
-        start(scope)
+        chats = newChats()
+        start()
     }
 
     suspend fun stop() {
-        collector?.cancel()
         manager.close()
         chats.close()
     }
@@ -96,8 +99,8 @@ internal suspend fun CoroutineScope.side(cluster: FakeCluster, phoneTail: String
     val phone = "99966$phoneTail"
     val sent = client.invoke(SendCode(phone, 12345, "hash", CodeSettings())) as SentCode
     client.invoke(SignIn(phoneNumber = phone, phoneCodeHash = sent.phoneCodeHash, phoneCode = "22222"))
-    val side = Side(cluster, client, phone.takeLast(4).toLong() + 1000, UpdatesManager(client, gapTimeoutMillis = 200), SecretChats(client, storage), storage)
-    side.start(this)
+    val side = Side(cluster, client, phone.takeLast(4).toLong() + 1000, UpdatesManager(client, gapTimeoutMillis = 200), storage)
+    side.start()
     return side
 }
 

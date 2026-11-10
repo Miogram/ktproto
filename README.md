@@ -129,8 +129,9 @@ watcher.close()                               // stop watching, e.g. on logout o
 secret chats (https://core.telegram.org/api/end-to-end) follow the same manager:
 
 ```kotlin
-val secret = SecretChats(client, androidSecretChatStorage(context))
-scope.launch { secret.events.collect { event -> println(event) } }   // NewMessage, ChatChanged, ...
+val secret = SecretChats(client, androidSecretChatStorage(context)) { event ->
+    store(event)                                                       // NewMessage, ChatChanged, ...; acknowledged once it returns
+}
 secret.start(updates)                                                 // before updates.start()
 val chat = secret.request(inputUser)                                  // Waiting until accepted
 secret.sendText(chat.id, "hello")                                     // once it is Ready

@@ -518,6 +518,14 @@ simulated peer
   decline, text, files and service actions both ways, re-keying started by either side
 - `SecretChatsEdgeTest`: older constructors normalized, media and entities for older layers, a bad
   dh prime, an unreadable stored chat, a typing action, a message after the end of a chat
+- `SecretChatsLimitsTest` (journal 0150): against a hostile `FakeSecretPeer` (`skip`, `confirms`)
+  and fake server (`sendDelayMillis`, `requestAnswerChatId`, `forgeRequest`): 33 messages held
+  after a gap nobody fills abort the chat with at most 32 ever stored, a gap over 1000 aborts at
+  once; ten resend requests for 40 kept messages answered once while the server takes 100 ms per
+  send and another chat goes on both ways within 3 s; 520 messages the peer never confirms leave
+  at most 500 kept; a `requestEncryption` answer naming a ready chat refused with the chat
+  unchanged; a message whose `onEvent` never returned comes again after a restart, one whose
+  `onEvent` threw comes with the next message; a 300 byte `g_a` and a 17th waiting request dropped
 - `SecretChatStorageTest`: the stored state round trips, wiping zeroes keys, file storage per
   chat, encrypted storage without keys in the clear, tampered, renamed and foreign files skipped
 
