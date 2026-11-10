@@ -35,7 +35,9 @@ internal fun candidates(known: List<DcAddress>, dcId: Int, media: Boolean): List
  * reaches open sessions, starting with the one that worked last. the attempts overlap like happy
  * eyeballs (https://www.rfc-editor.org/rfc/rfc8305#section-5): the next address starts when the
  * one before failed or did not connect within [attemptDelayMillis], the first connection wins and
- * the others are closed
+ * the others are closed. an address whose last connection never received a byte (a vpn or proxy
+ * that accepts any tcp connect and then resets it, a black hole behind it) is tried after the
+ * others, as telegram android moves on to the next address of a dc after a connection that failed
  */
 internal class Dialer(
     private val addresses: () -> List<DcAddress>,
@@ -45,6 +47,9 @@ internal class Dialer(
 ) {
     @Volatile private var last: DcAddress? = null
 
+    // the connection of the last dial, which shows whether [last] answered
+    @Volatile private var lastTransport: MtProtoTransport? = null
+
     /** the address of the last successful connection, before that the first candidate */
     val address: DcAddress get() = last ?: addresses().firstOrNull() ?: throw MtProtoException("no address")
 
@@ -53,7 +58,10 @@ internal class Dialer(
     suspend fun dial(): MtProtoTransport {
         val known = addresses()
         if (known.isEmpty()) throw MtProtoException("no address")
-        val start = known.indexOf(last).coerceAtLeast(0)
+        val previous = known.indexOf(last)
+        val silent = previous >= 0 && lastTransport?.bytesRead == 0L
+        if (silent) log("dc ${known[previous].id} ${known[previous].host}:${known[previous].port} sent nothing on the last connection, trying the next address first")
+        val start = if (previous < 0) 0 else if (silent) (previous + 1) % known.size else previous
         return coroutineScope { race(List(known.size) { known[(start + it) % known.size] }) }
     }
 
@@ -87,6 +95,7 @@ internal class Dialer(
             val transport = attempt.transport
             if (transport != null) {
                 last = attempt.address
+                lastTransport = transport
                 results.close()
                 while (true) {
                     val late = results.tryReceive().getOrNull() ?: break

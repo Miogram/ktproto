@@ -85,17 +85,24 @@ public data class SessionConfig(
 )
 
 /**
- * a bound temporary key with its salts, taken from a closed session ([MtProtoSession.boundKey]) so
- * the next session of the same permanent key goes on with it instead of a new key exchange
+ * a bound temporary key with its salts, taken from a session ([MtProtoSession.boundKey]) so the
+ * next session of the same permanent key goes on with it instead of a new key exchange, also after
+ * a restart when the client stores it (telegram android keeps its `authKeyTemp` the same way)
+ *
+ * @property handshakeDcId the dc id of `p_q_inner_data_temp_dc` it was made with: negative for media addresses
+ * @property expiresAtMillis local time at which the server forgets it
+ * @property renewAtMillis local time from which the next key is made ahead
+ * @property bindExpiresAt `expires_at` of its binding, server time in unix seconds
  */
 @InternalKtprotoApi
-public class BoundTemporaryKey internal constructor(
-    internal val key: AuthKey,
-    internal val expiresAtMillis: Long,
-    internal val renewAtMillis: Long,
-    internal val bindExpiresAt: Int,
-    internal val salt: Long,
-    internal val futureSalts: List<FutureSalt>,
+public class BoundTemporaryKey(
+    public val key: AuthKey,
+    public val handshakeDcId: Int,
+    public val expiresAtMillis: Long,
+    public val renewAtMillis: Long,
+    public val bindExpiresAt: Int,
+    public val salt: Long,
+    public val futureSalts: List<FutureSalt>,
 )
 
 /** receives one line per protocol event; used for the live log of the sample app */
@@ -130,6 +137,13 @@ public sealed interface SessionEvent {
 
     /** the salts of the auth key changed; stored with the key so a restored session skips `bad_server_salt` */
     public data class SaltsChanged(val salts: ServerSalts) : SessionEvent
+
+    /** the bound temporary key in use or its salts changed: a client that stores it skips the key exchange on its next start */
+    @InternalKtprotoApi
+    public class TemporaryKeyChanged(public val key: BoundTemporaryKey) : SessionEvent
+
+    /** the server no longer knows the temporary key [keyId] made for [handshakeDcId] or its binding (-404, `AUTH_KEY_PERM_EMPTY`): a stored copy must go */
+    public data class TemporaryKeyLost(val handshakeDcId: Int, val keyId: Long) : SessionEvent
 }
 
 /**
@@ -224,6 +238,10 @@ public class MtProtoSession(
 
     @Volatile
     private var temporaryExpiresAtMillis = 0L
+
+    // the handshake dc id the temporary key in use was made for, 0 before the first one
+    @Volatile
+    private var temporaryDcId = 0
     private var bound = temporaryKeys == null
     private var bindPending: Pending? = null
     private var bindExpiresAt = 0
@@ -264,12 +282,13 @@ public class MtProtoSession(
             bindExpiresAt = resumeKey.bindExpiresAt
             serverSalt = resumeKey.salt
             futureSalts = resumeKey.futureSalts
+            temporaryDcId = resumeKey.handshakeDcId
         }
     }
 
     // what boundKey hands on, refreshed by the actor after every batch of events
     @Volatile
-    private var handedKey: BoundTemporaryKey? = null
+    private var handedKey: BoundTemporaryKey? = resumeKey?.takeIf { temporaryKeys != null }
 
     /** the salt currently used for outgoing messages */
     public val currentSalt: Long get() = serverSalt
@@ -303,7 +322,7 @@ public class MtProtoSession(
     }
 
     // createdAtMillis: the session clock when the exchange started, which the server's expiry counts from
-    private class TemporaryKey(val result: AuthKeyResult, val expiresAt: Int, val createdAtMillis: Long)
+    private class TemporaryKey(val result: AuthKeyResult, val expiresAt: Int, val createdAtMillis: Long, val handshakeDcId: Int)
 
     private class NextKey(val transport: MtProtoTransport, val connection: Int, val key: TemporaryKey)
 
@@ -391,6 +410,17 @@ public class MtProtoSession(
         events.trySend(Event.Check)
     }
 
+    /**
+     * the network may be back, e.g. the default network gained internet again: a reconnect wait
+     * ends now, an open connection stays and the backoff goes on growing if the attempt fails
+     * (like telegram android's `setNetworkAvailable`, which connects only what waits). only a call
+     * during the failed attempt or the wait after it counts, and the attempt it starts comes at least
+     * [SessionConfig.reconnectDelayMillis] after the one before
+     */
+    public fun retryNow() {
+        retry.trySend(Unit)
+    }
+
     /** the bound temporary key in use with its salts, for the next session of the same permanent key; null without one */
     public fun boundKey(): BoundTemporaryKey? = handedKey
 
@@ -410,6 +440,9 @@ public class MtProtoSession(
             } else {
                 loopState(SessionState.Connecting)
                 id = connectionIds.incrementAndGet()
+                // only a network change during this attempt or the wait after it can cut that wait short
+                retry.tryReceive()
+                attemptStartedAt = System.nanoTime()
                 t = try {
                     dial() ?: continue
                 } catch (e: CancellationException) {
@@ -427,7 +460,7 @@ public class MtProtoSession(
                     continue
                 }
                 loopTransport = t
-                val temporary = if (temporaryKeys != null && (temporaryKeyNeeded || clock.nowMillis() >= temporaryExpiresAtMillis - forceRenewMillis)) {
+                val temporary = if (temporaryKeys != null && (temporaryKeyNeeded || clock.nowMillis() >= temporaryExpiresAtMillis - forceRenewMillis || madeForOtherAddress(temporaryKeys))) {
                     try {
                         createTemporaryKey(t, temporaryKeys).also { temporaryKeyNeeded = false }
                     } catch (e: CancellationException) {
@@ -466,6 +499,7 @@ public class MtProtoSession(
                 if (e.code == 404 && temporaryKeys != null) {
                     // temporary keys live in the server's ram and may vanish at any time
                     log("temporary key unknown to the server, creating a new one")
+                    handedKey?.let { eventFlow.tryEmit(SessionEvent.TemporaryKeyLost(it.handshakeDcId, it.key.id)) }
                     temporaryKeyNeeded = true
                 }
                 if (!report(Event.Disconnected(id, e))) return
@@ -478,6 +512,8 @@ public class MtProtoSession(
             // a frame alone proves nothing, anyone on the path can send one: the connection worked once a
             // message of it decrypted, which the actor knows after it took every frame read
             awaitDrained()
+            // callbacks while the connection was up say nothing about the network after it went down
+            retry.tryReceive()
             val worked = authenticatedConnection == id
             if (worked) backoff = config.reconnectDelayMillis
             // the actor closes the old connection only after handing over the next one
@@ -547,9 +583,24 @@ public class MtProtoSession(
         stateFlow.update { if (it == SessionState.Closed) it else state }
     }
 
-    /** waits [backoff] or until [reconnectNow]; returns the next backoff */
+    /**
+     * waits [backoff] or until [reconnectNow] or [retryNow]; returns the next backoff. an attempt a
+     * retry starts comes at least [SessionConfig.reconnectDelayMillis] after the one before, so
+     * network callbacks cannot make attempts faster than the first step of the backoff
+     */
     private suspend fun pause(backoff: Long): Long {
-        if (withTimeoutOrNull(backoff) { wake.receive() } != null) return config.reconnectDelayMillis
+        val woken = withTimeoutOrNull(backoff) {
+            select {
+                wake.onReceive { true }
+                retry.onReceive { false }
+            }
+        }
+        if (woken == true) return config.reconnectDelayMillis
+        if (woken == false) {
+            log("the network changed, connecting again")
+            val floor = config.reconnectDelayMillis - (System.nanoTime() - attemptStartedAt) / 1_000_000
+            if (floor > 0 && withTimeoutOrNull(floor) { wake.receive() } != null) return config.reconnectDelayMillis
+        }
         return minOf(backoff * 2, config.maxReconnectDelayMillis)
     }
 
@@ -558,13 +609,27 @@ public class MtProtoSession(
         val expiresIn = config.temporaryKeySeconds
         val startedAt = messageIds.localMillis()
         val createdAt = clock.nowMillis()
+        val dcId = keys.handshakeDcId()
         val result = AuthKeyExchange(
-            t, keys.serverKeys, keys.handshakeDcId(), random, messageIds, expiresIn = expiresIn,
+            t, keys.serverKeys, dcId, random, messageIds, expiresIn = expiresIn,
             listener = { log("temporary key: $it") },
         ).run()
         // expires_at counts from the request, in server time
         val expiresAt = (startedAt + messageIds.timeOffsetMillis) / 1000 + expiresIn
-        return TemporaryKey(result, expiresAt.toInt(), createdAt)
+        return TemporaryKey(result, expiresAt.toInt(), createdAt, dcId)
+    }
+
+    /**
+     * the key in use was made for the other kind of address (media or regular) than the one just
+     * dialed: telegram keeps the temporary keys of media addresses apart (`authKeyMediaTemp` in
+     * telegram android's `Datacenter`), so the address gets a key of its own
+     */
+    private fun madeForOtherAddress(keys: TemporaryKeys): Boolean {
+        val made = temporaryDcId
+        val dialed = keys.handshakeDcId()
+        if (made == 0 || made == dialed) return false
+        log("the temporary key is for dc $made, dialed dc $dialed: making one for it")
+        return true
     }
 
     private val connectionIds = AtomicInteger()
@@ -573,6 +638,11 @@ public class MtProtoSession(
     private val handoff = Channel<NextKey>(Channel.CONFLATED)
 
     private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val retry = Channel<Unit>(Channel.CONFLATED)
+
+    // System.nanoTime() when the connection loop last started to dial, for the floor of retries in [pause]
+    @Volatile
+    private var attemptStartedAt = 0L
 
     // bytes of the frames the reader handed to the actor and the actor has not taken yet ([admit])
     private val queuedBytes = AtomicLong()
@@ -769,7 +839,8 @@ public class MtProtoSession(
         }
         val current = handedKey
         if (current != null && current.key === key && current.salt == serverSalt && current.futureSalts === futureSalts && current.renewAtMillis == renewAtMillis) return
-        handedKey = BoundTemporaryKey(key, temporaryExpiresAtMillis, renewAtMillis, bindExpiresAt, serverSalt, futureSalts)
+        handedKey = BoundTemporaryKey(key, temporaryDcId, temporaryExpiresAtMillis, renewAtMillis, bindExpiresAt, serverSalt, futureSalts)
+            .also { eventFlow.tryEmit(SessionEvent.TemporaryKeyChanged(it)) }
     }
 
     private fun enqueuePing(first: Boolean = false) {
@@ -807,6 +878,7 @@ public class MtProtoSession(
         expectReady()
         // a key made ahead was made a while ago
         temporaryExpiresAtMillis = temporary.createdAtMillis + config.temporaryKeySeconds * 1000L
+        temporaryDcId = temporary.handshakeDcId
         // the next key is made well before the end, at a random point so sessions do not renew together
         renewAtMillis = temporaryExpiresAtMillis - renewAheadMillis - Math.floorMod(random.nextLong(), renewJitterMillis + 1)
         bindExpiresAt = temporary.expiresAt
@@ -1479,6 +1551,7 @@ public class MtProtoSession(
                 // the server no longer has the binding: bind a new temporary key and send again once
                 pending.retried = true
                 requeue(pending, sameId = false)
+                handedKey?.let { eventFlow.tryEmit(SessionEvent.TemporaryKeyLost(it.handshakeDcId, it.key.id)) }
                 renewTemporaryKey()
                 return
             }

@@ -112,26 +112,149 @@ class TelegramClientTest {
 
     @Test
     fun disconnectDuringConnectFailsItAndAWaitingCallGoesOutAfterTheNextConnect() = test { cluster ->
+        // a first connect without a stored config waits for help.getConfig, which the test holds up
         val client = TelegramClient(config(cluster))
-        // an expired config: the connect after a disconnect fetches it again, which the test holds up
-        cluster.dc(2).configSeconds = 1
-        client.connect()
         val gate = CompletableDeferred<Unit>()
         cluster.dc(2).rpc.on(GetConfig.CONSTRUCTOR_ID) {
             gate.await()
             FakeAnswer.Error(400, "LATE")
         }
-        client.disconnect()
-        delay(1_100)
-        val waiting = async { client.invoke(GetNearestDc) }
         val connecting = async { runCatching { client.connect() } }
-        withTimeout(10_000) { while (cluster.dc(2).executions[GetConfig.CONSTRUCTOR_ID] != 2) delay(20) }
+        withTimeout(10_000) { while (cluster.dc(2).executions[GetConfig.CONSTRUCTOR_ID] != 1) delay(20) }
         client.disconnect()
         assertIs<SessionClosedException>(withTimeout(10_000) { connecting.await() }.exceptionOrNull())
+        val waiting = async { client.invoke(GetNearestDc) }
+        delay(300)
         assertTrue(waiting.isActive, "a call waits while the client is offline")
         gate.complete(Unit)
         assertEquals("LATE", assertFailsWith<RpcException> { client.connect() }.errorMessage)
         assertEquals(2, withTimeout(10_000) { waiting.await() }.thisDc)
+        client.close()
+    }
+
+    @Test
+    fun theNextStartGoesOnWithTheStoredTemporaryKeyAndConfig() = test { cluster ->
+        val storage = InMemorySessionStorage(keepsTemporaryKeys = true)
+        val first = TelegramClient(config(cluster, storage))
+        first.connect()
+        val user = first.login("9996625555")
+        // the process dies without closing anything: only what the storage holds goes on
+        val home = cluster.dc(2)
+        val mark = home.events.size
+        val configs = home.executions.getValue(GetConfig.CONSTRUCTOR_ID)
+        val second = TelegramClient(config(cluster, storage))
+        second.connect()
+        assertEquals(configs, home.executions.getValue(GetConfig.CONSTRUCTOR_ID), "connect returned the stored config without asking")
+        assertEquals(user.id, (second.invoke(GetUsers(listOf(InputUserSelf))).single() as User).id)
+        // no round trip before the first call: no key exchange, no binding, no salt correction, no
+        // help.getConfig; initConnection goes along with the call (https://core.telegram.org/api/invoking)
+        val after = home.events.drop(mark)
+        assertTrue(after.none { it == "req_pq_multi" }, "no key exchange: $after")
+        assertTrue(after.none { it == "bound temporary key" }, "no binding: $after")
+        assertTrue(after.none { it == "bad_server_salt" }, "the stored salt is current: $after")
+        assertTrue(after.any { it.startsWith("initConnection") }, "the first call carries initConnection: $after")
+        assertEquals(configs, home.executions.getValue(GetConfig.CONSTRUCTOR_ID))
+        second.close()
+        first.close()
+    }
+
+    @Test
+    fun expiredAndOverlongTemporaryKeysAreNeitherUsedNorWritten() = test { cluster ->
+        val storage = InMemorySessionStorage(keepsTemporaryKeys = true)
+        val first = TelegramClient(config(cluster, storage))
+        first.connect()
+        first.login("9996625555")
+        first.close()
+        val saved = assertNotNull(storage.load())
+        val (dc, key) = saved.temporaryKeys.entries.single()
+        val now = System.currentTimeMillis()
+        fun expiring(at: Long) = StoredTemporaryKey(key.permanentKeyId, key.key, at, at - 3_600_000, key.bindExpiresAt, key.salts)
+        // made under a clock 10 days ahead, and one that expired
+        storage.save(saved.copy(temporaryKeys = mapOf(dc to expiring(now + 10L * 86_400_000), 99 to expiring(now - 1_000))))
+        val mark = cluster.dc(2).events.size
+        val second = TelegramClient(config(cluster, storage))
+        second.connect()
+        second.invoke(GetUsers(listOf(InputUserSelf)))
+        assertTrue(cluster.dc(2).events.drop(mark).any { it == "req_pq_multi" }, "the overlong key was not used")
+        withTimeout(5_000) { while (assertNotNull(storage.load()).temporaryKeys[dc]?.key?.contentEquals(key.key) != false) delay(20) }
+        val written = assertNotNull(storage.load()).temporaryKeys
+        assertNull(written[99], "the expired key left the storage")
+        assertTrue(written.values.all { it.expiresAtMillis - System.currentTimeMillis() <= 86_400_000L + 60_000 }, "only keys within their lifetime are written")
+        second.close()
+    }
+
+    @Test
+    fun aStorageThatDoesNotKeepTemporaryKeysGetsNone() = test { cluster ->
+        val saves = CopyOnWriteArrayList<StoredSession>()
+        val storage = object : SessionStorage {
+            @Volatile var session: StoredSession? = null
+
+            override suspend fun load(): StoredSession? = session
+
+            override suspend fun save(session: StoredSession) {
+                this.session = session
+                saves += session
+            }
+
+            override suspend fun clear() {
+                session = null
+            }
+        }
+        val client = TelegramClient(config(cluster, storage))
+        client.connect()
+        client.login("9996625555")
+        client.invoke(GetUsers(listOf(InputUserSelf)))
+        client.close()
+        assertTrue(saves.isNotEmpty())
+        assertTrue(saves.all { it.temporaryKeys.isEmpty() }, "a custom storage did not opt in")
+    }
+
+    @Test
+    fun aStoredTemporaryKeyTheServerLostIsReplaced() = test { cluster ->
+        val storage = InMemorySessionStorage(keepsTemporaryKeys = true)
+        val first = TelegramClient(config(cluster, storage))
+        first.connect()
+        val user = first.login("9996625555")
+        first.close()
+        val stored = assertNotNull(storage.load()).temporaryKeys.values.single()
+        // the server restarted: its temporary keys are gone (https://core.telegram.org/api/pfs)
+        cluster.dc(2).forgetTemporaryKeys()
+        val second = TelegramClient(config(cluster, storage))
+        second.connect()
+        assertEquals(user.id, (second.invoke(GetUsers(listOf(InputUserSelf))).single() as User).id)
+        assertEquals(user.id, second.userId, "a lost temporary key is no lost login")
+        withTimeout(5_000) { while (assertNotNull(storage.load()).temporaryKeys.values.singleOrNull()?.key?.contentEquals(stored.key) != false) delay(20) }
+        assertEquals(stored.permanentKeyId, assertNotNull(storage.load()).temporaryKeys.values.single().permanentKeyId)
+        second.invoke(LogOut)
+        assertTrue(assertNotNull(storage.load()).temporaryKeys.isEmpty(), "a logout takes the temporary keys along")
+        second.close()
+    }
+
+    @Test
+    fun aPlaintextFileKeepsNoTemporaryKey() = test { cluster ->
+        val file = Files.createTempFile("ktproto", ".session").toFile()
+        val storage = FileSessionStorage(file)
+        val client = TelegramClient(config(cluster, storage))
+        client.connect()
+        client.login("9996625555")
+        client.close()
+        val saved = assertNotNull(storage.load())
+        assertTrue(saved.authKeys.containsKey(2))
+        assertTrue(saved.temporaryKeys.isEmpty())
+        assertNotNull(saved.config, "the config is no secret and goes on")
+        file.delete()
+    }
+
+    @Test
+    fun aDeadFirstAddressDoesNotHoldUpTheConnection() = test { cluster ->
+        // 192.0.2.1 (test-net-1, rfc 5737) black-holes the syns where a route exists, or fails at once without one
+        val dead = cn.ellerotta.ktproto.session.DcAddress(2, "192.0.2.1", 443, test = true)
+        val client = TelegramClient(config(cluster).copy(dcs = listOf(dead) + cluster.servers.map { it.address }))
+        val started = System.nanoTime()
+        assertEquals(2, client.connect().thisDc)
+        val millis = (System.nanoTime() - started) / 1_000_000
+        // the connect timeout is 5 s: the next address starts after 250 ms (happy eyeballs, rfc 8305)
+        assertTrue(millis < 3_000, "connected after $millis ms")
         client.close()
     }
 

@@ -2,6 +2,7 @@ package cn.ellerotta.ktproto.client
 
 import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
+import cn.ellerotta.ktproto.api.functions.help.GetNearestDc
 import cn.ellerotta.ktproto.api.functions.users.GetUsers
 import cn.ellerotta.ktproto.api.types.CodeSettings
 import cn.ellerotta.ktproto.api.types.InputUserSelf
@@ -98,7 +99,9 @@ class StoredSaltTest {
         // the server moved on to another salt while the app was closed
         cluster.dc(2).behaviour.rotateSaltOnce = true
         val second = TelegramClient(config(cluster, FileSessionStorage(file)))
+        // connect returns the stored config once the connection is up, the call is the first message
         second.connect()
+        second.invoke(GetNearestDc)
         // every message sent with the stale salt before the answer came back is refused once
         val refused = badSalts(cluster)
         assertTrue(refused >= 1)
@@ -110,6 +113,7 @@ class StoredSaltTest {
 
         val third = TelegramClient(config(cluster, FileSessionStorage(file)))
         third.connect()
+        third.invoke(GetNearestDc)
         assertEquals(refused, badSalts(cluster), "the salt learned from bad_server_salt was stored")
         third.close()
     }

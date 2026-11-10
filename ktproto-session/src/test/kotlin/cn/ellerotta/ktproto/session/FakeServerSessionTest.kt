@@ -295,6 +295,58 @@ class FakeServerSessionTest {
     }
 
     @Test
+    fun retryNowEndsAReconnectWaitAndLeavesAnOpenConnection() = test { server ->
+        val down = AtomicBoolean(true)
+        val attempts = AtomicInteger()
+        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 500, maxReconnectDelayMillis = 60_000)
+        val session = openSession(server, config) { connect ->
+            {
+                attempts.incrementAndGet()
+                if (down.get()) throw TransportClosedException("network unreachable")
+                connect()
+            }
+        }
+        // after 0.5, 1 and 2 s of backoff the fourth attempt failed: the wait is 4 s now
+        withTimeout(10_000) { while (attempts.get() < 4 || session.state.value != SessionState.Disconnected) delay(20) }
+        val call = async { session.invoke(GetNearestDc) }
+        // the network is back, a network callback says so: the next attempt comes after the 0.5 s floor
+        down.set(false)
+        session.retryNow()
+        assertEquals(server.dcId, withTimeout(2_000) { call.await() }.thisDc)
+        assertEquals(5, attempts.get())
+        // a working connection stays
+        session.retryNow()
+        delay(300)
+        assertEquals(5, attempts.get())
+        assertEquals(1, server.openConnections())
+        session.close()
+    }
+
+    @Test
+    fun retryNowWhileConnectedLeavesTheNextWaitAlone() = test { server ->
+        val down = AtomicBoolean(false)
+        val attempts = AtomicInteger()
+        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 5_000, maxReconnectDelayMillis = 60_000)
+        val session = openSession(server, config) { connect ->
+            {
+                attempts.incrementAndGet()
+                if (down.get()) throw TransportClosedException("network unreachable")
+                connect()
+            }
+        }
+        session.invoke(GetNearestDc)
+        // network callbacks while the connection is up, which then goes down within a second
+        repeat(5) { session.retryNow() }
+        delay(100)
+        down.set(true)
+        server.dropConnections()
+        withTimeout(5_000) { session.state.first { it == SessionState.Disconnected } }
+        delay(1_000)
+        assertEquals(1, attempts.get(), "the 5 s wait after a connection that did not last goes on")
+        session.close()
+    }
+
+    @Test
     fun serverPushesReachTheUnhandledFlow() = test { server ->
         val session = openSession(server)
         session.invoke(GetNearestDc)

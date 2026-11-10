@@ -42,4 +42,22 @@ class NetworkChangesTest {
         val offline = NetworkChanges(current = null)
         assertTrue(offline.onCapabilities(mobile, internet = true))
     }
+
+    @Test
+    fun theSameNetworkRetriesOnlyWhenItComesBack() {
+        val vpnOverWifi = 0b10010L
+        val vpnAlone = 0b10000L
+        val changes = NetworkChanges(current = wifi)
+        // the first callback only tells the state, repeating it is no transition (signal strength, bandwidth)
+        assertFalse(changes.onState(wifi, validated = true, transports = vpnOverWifi))
+        repeat(3) { assertFalse(changes.onState(wifi, validated = true, transports = vpnOverWifi)) }
+        // wifi goes away under the vpn: nothing to retry on yet
+        assertFalse(changes.onState(wifi, validated = false, transports = vpnAlone))
+        // validated again: once
+        assertTrue(changes.onState(wifi, validated = true, transports = vpnOverWifi))
+        assertFalse(changes.onState(wifi, validated = true, transports = vpnOverWifi))
+        // the vpn stays validated while its underlying network changes
+        assertTrue(changes.onState(wifi, validated = true, transports = vpnAlone))
+        assertFalse(changes.onState(wifi, validated = true, transports = vpnAlone))
+    }
 }

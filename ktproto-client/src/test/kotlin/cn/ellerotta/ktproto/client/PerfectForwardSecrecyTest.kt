@@ -2,6 +2,7 @@ package cn.ellerotta.ktproto.client
 
 import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
+import cn.ellerotta.ktproto.api.functions.help.GetNearestDc
 import cn.ellerotta.ktproto.api.functions.users.GetUsers
 import cn.ellerotta.ktproto.api.types.CodeSettings
 import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
@@ -99,7 +100,9 @@ class PerfectForwardSecrecyTest {
         val dc2 = permanentKeyId(storage, 2)
         assertTrue(cluster.isAuthorized(dc2), "the imported authorization belongs to dc 2's permanent key")
         val bound = cluster.dc(2).boundKeys()
-        assertTrue(bound.size >= 2, "the main and the download session of dc 2 have their own temporary keys")
+        // dc 2 has no media address here: the download session goes on with the key its main session bound,
+        // as telegram android's connections of a dc share `authKeyTemp`
+        assertEquals(1, bound.size, "the main and the download session of dc 2 share one temporary key")
         assertEquals(setOf(dc2), bound.values.toSet())
         client.close()
     }
@@ -112,7 +115,8 @@ class PerfectForwardSecrecyTest {
         val user = first.login("9996625555")
         val key = permanentKeyId(storage, 2)
         first.close()
-        // restarted within 60 s of creating the key, on a server that has not seen it yet
+        // restarted within 60 s of creating the key, on a server that has not seen it yet and lost the stored temporary key
+        cluster.dc(2).forgetTemporaryKeys()
         cluster.dc(2).behaviour.rejectBindOnce = true
         val second = TelegramClient(config(cluster, storage))
         val reset = async(start = CoroutineStart.UNDISPATCHED) { runCatching { withTimeout(3_000) { second.events.first { it is ClientEvent.AuthKeyReset } } } }
@@ -143,6 +147,8 @@ class PerfectForwardSecrecyTest {
         assertEquals(ClientEvent.AuthKeyReset(2), withTimeout(5_000) { reset.await() })
         assertTrue(cluster.dc(2).events.contains("bind rejected: unknown permanent key"))
         assertNull(second.userId, "a new permanent key on the home dc means a new login")
+        // connect returned with the stored config once the connection was up: the next call makes the new key
+        assertEquals(2, second.invoke(GetNearestDc).thisDc)
         assertNotEquals(old, permanentKeyId(storage, 2))
         assertEquals(setOf(permanentKeyId(storage, 2)), cluster.dc(2).boundKeys().values.toSet())
         second.close()

@@ -34,6 +34,10 @@ import javax.crypto.spec.SecretKeySpec
  * @property authKeyCreatedAt when this client created the auth key of a dc (unix millis), for the
  *   60 s rule of https://core.telegram.org/api/pfs after a restart; absent for older keys
  * @property pushSecret the 256 byte key of encrypted pushes ([registerPushDevice]), dropped with the login
+ * @property temporaryKeys bound temporary keys by the handshake dc id they were made for (negative
+ *   for media addresses), so a restart goes on without a key exchange; only a storage with
+ *   [SessionStorage.keepsTemporaryKeys] gets them, within their lifetime
+ * @property config the last `help.getConfig` as tl bytes, which `connect` returns at once on the next start
  */
 public data class StoredSession(
     val homeDcId: Int,
@@ -45,6 +49,8 @@ public data class StoredSession(
     val salts: Map<Int, ServerSalts> = emptyMap(),
     val authKeyCreatedAt: Map<Int, Long> = emptyMap(),
     val pushSecret: ByteArray? = null,
+    val temporaryKeys: Map<Int, StoredTemporaryKey> = emptyMap(),
+    val config: ByteArray? = null,
 ) {
     /** binary form for storage */
     public fun encode(): ByteArray {
@@ -64,15 +70,21 @@ public data class StoredSession(
         }
         w.writeBareVector(salts.entries.toList()) { entry ->
             writeInt(entry.key)
-            writeLong(entry.value.current)
-            writeBareVector(entry.value.future) {
-                writeInt(it.validSince)
-                writeInt(it.validUntil)
-                writeLong(it.salt)
-            }
+            writeSalts(entry.value)
         }
         w.writeBareVector(authKeyCreatedAt.entries.toList()) { writeInt(it.key); writeLong(it.value) }
         w.writeBytes(pushSecret ?: ByteArray(0))
+        w.writeBareVector(temporaryKeys.entries.toList()) { entry ->
+            val key = entry.value
+            writeInt(entry.key)
+            writeLong(key.permanentKeyId)
+            writeBytes(key.key)
+            writeLong(key.expiresAtMillis)
+            writeLong(key.renewAtMillis)
+            writeInt(key.bindExpiresAt)
+            writeSalts(key.salts)
+        }
+        w.writeBytes(config ?: ByteArray(0))
         return w.toByteArray()
     }
 
@@ -81,9 +93,12 @@ public data class StoredSession(
     override fun hashCode(): Int = encode().contentHashCode()
 
     public companion object {
-        private const val VERSION = 4
+        private const val VERSION = 5
 
-        /** parses [bytes] written by [encode]; version 1 files load without salts, 1 and 2 without key creation times, 1 to 3 without a push secret */
+        /**
+         * parses [bytes] written by [encode]; version 1 files load without salts, 1 and 2 without key
+         * creation times, 1 to 3 without a push secret, 1 to 4 without temporary keys and config
+         */
         public fun decode(bytes: ByteArray): StoredSession {
             val r = TlReader(bytes)
             val version = r.readInt()
@@ -95,18 +110,64 @@ public data class StoredSession(
                 authorizedDcs = r.readBareVector { readInt() }.toSet(),
                 userId = r.readLong().takeIf { it != 0L },
                 dcs = r.readBareVector { DcAddress(readInt(), readString(), readInt(), readBool(), readBool()) },
-                salts = if (version == 1) emptyMap() else r.readBareVector {
-                    readInt() to ServerSalts(readLong(), readBareVector { FutureSalt(readInt(), readInt(), readLong()) })
-                }.toMap(),
+                salts = if (version == 1) emptyMap() else r.readBareVector { readInt() to readSalts() }.toMap(),
                 authKeyCreatedAt = if (version < 3) emptyMap() else r.readBareVector { readInt() to readLong() }.toMap(),
                 pushSecret = if (version < 4) null else r.readBytes().takeIf { it.isNotEmpty() },
+                temporaryKeys = if (version < 5) emptyMap() else r.readBareVector {
+                    readInt() to StoredTemporaryKey(readLong(), readBytes(), readLong(), readLong(), readInt(), readSalts())
+                }.toMap(),
+                config = if (version < 5) null else r.readBytes().takeIf { it.isNotEmpty() },
             )
         }
+
+        private fun TlWriter.writeSalts(salts: ServerSalts) {
+            writeLong(salts.current)
+            writeBareVector(salts.future) {
+                writeInt(it.validSince)
+                writeInt(it.validUntil)
+                writeLong(it.salt)
+            }
+        }
+
+        private fun TlReader.readSalts(): ServerSalts = ServerSalts(readLong(), readBareVector { FutureSalt(readInt(), readInt(), readLong()) })
     }
+}
+
+/**
+ * a temporary key bound to the permanent key [permanentKeyId] with its salts, see https://core.telegram.org/api/pfs
+ *
+ * @property key the 256 key bytes
+ * @property expiresAtMillis local time at which the server forgets it; a later load drops it
+ * @property renewAtMillis local time from which the next key is made ahead
+ * @property bindExpiresAt `expires_at` of its binding, server time in unix seconds
+ */
+public class StoredTemporaryKey(
+    public val permanentKeyId: Long,
+    public val key: ByteArray,
+    public val expiresAtMillis: Long,
+    public val renewAtMillis: Long,
+    public val bindExpiresAt: Int,
+    public val salts: ServerSalts,
+) {
+    override fun equals(other: Any?): Boolean = other is StoredTemporaryKey && permanentKeyId == other.permanentKeyId &&
+        key.contentEquals(other.key) && expiresAtMillis == other.expiresAtMillis && renewAtMillis == other.renewAtMillis &&
+        bindExpiresAt == other.bindExpiresAt && salts == other.salts
+
+    override fun hashCode(): Int = key.contentHashCode()
+
+    // the key bytes stay out of logs
+    override fun toString(): String = "StoredTemporaryKey(permanentKeyId=$permanentKeyId, bindExpiresAt=$bindExpiresAt)"
 }
 
 /** persists a [StoredSession]; implementations must be safe to call from any thread */
 public interface SessionStorage {
+    /**
+     * whether [save] may get bound temporary keys ([StoredSession.temporaryKeys]), which open the
+     * traffic they carried; false by default, so a storage that does not encrypt never sees them.
+     * [EncryptedSessionStorage] says yes
+     */
+    public val keepsTemporaryKeys: Boolean get() = false
+
     /** returns the stored session or null */
     public suspend fun load(): StoredSession?
 
@@ -117,8 +178,11 @@ public interface SessionStorage {
     public suspend fun clear()
 }
 
-/** keeps the session in memory only */
-public class InMemorySessionStorage(@Volatile private var session: StoredSession? = null) : SessionStorage {
+/** keeps the session in memory only; [keepsTemporaryKeys] lets a later client of the same process go on with them */
+public class InMemorySessionStorage(
+    @Volatile private var session: StoredSession? = null,
+    override val keepsTemporaryKeys: Boolean = false,
+) : SessionStorage {
     override suspend fun load(): StoredSession? = session
 
     override suspend fun save(session: StoredSession) {
@@ -163,6 +227,8 @@ public class EncryptedSessionStorage(
     private val migratePlaintext: Boolean = false,
     private val key: () -> SecretKey,
 ) : SessionStorage {
+    override val keepsTemporaryKeys: Boolean get() = true
+
     private val writer = AtomicFile(file)
     private val envelope = GcmEnvelope(file.name, key)
 

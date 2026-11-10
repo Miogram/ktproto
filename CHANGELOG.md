@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - client: downloads spread their parts over four download sessions of the dc, keep 8 parts in flight by default and ask for 512 kb parts once they arrive at 1 mb/s or more (128 kb below 256 kb/s); cdn parts use four sessions per cdn dc, and `upload.getCdnFileHashes`/`upload.reuploadCdnFile` go to the master dc's main session; a 70 mb file on a pixel 3a went from 2.8 to 12 mb/s (journal 0152)
+- connection: bound temporary keys and the last config are kept in the session (StoredSession version 5; older builds cannot read it, a downgrade logs out), only by a storage that opts in with SessionStorage.keepsTemporaryKeys (EncryptedSessionStorage), only with pfs and within each key's lifetime, so a restart and new file sessions send their first call without a key exchange, binding or help.getConfig (3a cold start: first answer 1977 → 257 ms median); an address that sent nothing goes last on the next dial; retryNow ends reconnect waits when the network comes back (validated again or other transports, also behind a vpn), never faster than reconnectDelayMillis (journal 0153)
 
 ### Security
 

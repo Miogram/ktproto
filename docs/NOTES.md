@@ -124,12 +124,19 @@ see [decisions/](decisions/) for ADRs
   the ping costs about 50 bytes per call, and only when none is waiting for its pong
 - the addresses of a dc are raced (happy eyeballs, rfc 8305: the next after 250 ms or a
   failure), ipv4 first, so an ipv6 address helps as soon as ipv4 hangs; an address that worked is
-  tried first on reconnects. a tcp connect gives up after 5 s
-- a closed session hands its bound temporary key to the next session of the same permanent key
-  (`MtProtoSession.boundKey`, `TelegramClient.disconnect`): telegram's own clients keep their
-  temporary keys across connections (tgnet even stores them), the key lives in the server's ram
-  until it expires, and a -404 still makes a new one. a `connect` after `disconnect` with an
-  unexpired config skips `help.getConfig`, the config timer fetches it when it expires
+  tried first on reconnects, unless its last connection never received a byte (a vpn or proxy that
+  accepts every tcp connect and resets it later): then the next address goes first, as tgnet moves
+  to the next address after a failed connection (journal 0153). a tcp connect gives up after 5 s
+- bound temporary keys are kept per handshake dc id (regular and media addresses apart, like
+  tgnet's `authKeyTemp` and `authKeyMediaTemp` in `Datacenter`) and stored with the session while
+  logged in (`StoredSession.temporaryKeys`, version 5, journal 0153): a new session of the dc, the
+  file sessions included, and the first one after a restart go on with the key and its salts,
+  without a key exchange and without `auth.bindTempAuthKey`. the key lives in the server's ram
+  until it expires; a -404 or `AUTH_KEY_PERM_EMPTY` drops the stored copy and makes a new one, a
+  key made for the other kind of address than the one dialed is not used there. the config is
+  stored too (`StoredSession.config`): the first `connect` of a process and one after `disconnect`
+  return the last config once the connection is up and renew it in the background when it
+  expired, as telegram's apps do not wait for `help.getConfig` at start either
 - downloads send `cdn_supported` by default (`downloadFile(cdn = false)` turns it off). any cdn
   failure (unreachable, handshake, `FILE_TOKEN_INVALID`, `REQUEST_TOKEN_INVALID`, a bad hash)
   moves the rest of that download to the master dc without `cdn_supported`, so a broken or
@@ -141,15 +148,16 @@ see [decisions/](decisions/) for ADRs
 - the salts of each auth key are stored with it: the current salt and the future salts with
   their validity. a restored key starts with a future salt valid now, otherwise the stored
   current one; a stale salt costs one `bad_server_salt`, after which the new one is stored. the
-  salts are saved when they change, never per message. with pfs they are not used: each
-  connection starts with the salt of its temporary key, which is never stored
+  salts are saved when they change, never per message. with pfs those of the permanent key are
+  not used: a session starts with the stored salts of its temporary key, or with the salt of a new one
 - future salts are asked for when fewer than two are valid (at most once a minute) and right
   after a `bad_server_salt`, so a long running session does not pay a `bad_server_salt` round
   trip at every salt change; a restored key with enough stored salts asks for none at start
-- perfect forward secrecy is on by default (ADR 0006): one temporary key per session and
-  connection, kept in memory only, 24 h lifetime. the next key is made about an hour before the
-  end on a second connection and taken over once the answers of the old key are in, so a renewal
-  neither drops the connection nor sends a call on two keys (journal 0068). the creation time
+- perfect forward secrecy is on by default (ADR 0006): temporary keys with a 24 h lifetime,
+  shared by the sessions of a dc and address kind and stored in the encrypted session file
+  (journal 0153). the next key is made about an hour before the end on a second connection and
+  taken over once the answers of the old key are in, so a renewal neither drops the connection
+  nor sends a call on two keys (journal 0068). the creation time
   of each permanent key is stored with it (journal 0069), so the 60 s rule holds after a
   restart; keys saved by versions before 3 have none and count as older than 60 s
 - a logout (own or from elsewhere) drops the keys of every dc but the home dc: their imported
@@ -519,6 +527,22 @@ there and writes its decision here
   an attacker on the path can force a new login. this is the cost of turning pfs off, documented on
   `ClientConfig.perfectForwardSecrecy`. it stays: a key telegram really lost is reported by
   nothing but -404, and a client that ignored it could never log in again
+- stored temporary keys (journal 0153): a bound temporary key and its salts are written into the
+  session file so a restart skips the key exchange and the binding (about 1 s on a phone), as
+  tgnet serializes `authKeyTemp` with its `Datacenter`. the cost: whoever gets the device's disk
+  and its keystore and has recorded the traffic can read it back to the start of that key, at most
+  24 h (`SessionConfig.temporaryKeySeconds`); before, a temporary key lived only while the
+  process ran. limits: only a storage that opts in with `SessionStorage.keepsTemporaryKeys`
+  (`EncryptedSessionStorage`; a custom or plaintext one gets none), only with pfs and while
+  logged in; each save, load and use takes only keys that have not expired and expire no
+  further ahead than their lifetime plus a minute (a clock that was ahead cannot make one last),
+  and a save is scheduled for the first expiry so an expired key leaves the disk then. they go
+  with a logout, with a dropped permanent key (`AUTH_KEY_*`, a rejected binding:
+  `ENCRYPTED_MESSAGE_INVALID`) and when the server lost one (-404, `AUTH_KEY_PERM_EMPTY`)
+- `retryNow` (journal 0153) cannot undo the reconnect backoff of review l5: only a call during
+  the failed attempt or the wait after it ends that wait, the attempt it starts comes at least
+  `reconnectDelayMillis` after the one before, and `watchNetwork` calls it only when the default
+  network turns validated or changes its transports, not on every capabilities callback
 - encrypted pushes (https://core.telegram.org/api/push-updates#notification-encryption) are
   checked like messages: the `auth_key_id` of the secret, `msg_key` recomputed with x = 8 and
   compared with `constantTimeEquals`, a ciphertext of whole 16 byte blocks, and a length prefix

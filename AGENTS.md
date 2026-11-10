@@ -188,10 +188,16 @@ every change updates, in the same commit:
   `ClientIT.loginMessagesAndFiles` is skipped for that reason. do not "fix" it by changing the
   code logic, it is a server side limit. logged-in paths are proven against `FakeCluster`
 - the salts of each key are stored with it (`StoredSession` version 2, journal 0040), since
-  version 3 its creation time (journal 0069), and since version 4 the push secret (journal 0073); a restored
-  key starts with its salts, but only without pfs: with pfs every connection starts with the salt of
-  a fresh temporary key. a `bad_server_salt` on start means the stored salts expired, not a bug.
-  `StoredSession.decode` must keep reading every older version
+  version 3 its creation time (journal 0069), since version 4 the push secret (journal 0073), and
+  since version 5 the bound temporary keys with their salts and the last config (journal 0153); a
+  restored permanent key starts with its salts only without pfs, with pfs a session starts with
+  the stored temporary key and its salts or with a new key. a `bad_server_salt` on start means the
+  stored salts expired, not a bug. `StoredSession.decode` must keep reading every older version
+- a restarted client in a fake server test goes on with the stored temporary key (with a storage
+  that keeps them: `InMemorySessionStorage(keepsTemporaryKeys = true)`, `EncryptedSessionStorage`)
+  and returns the stored config from `connect` once the connection is up, before any message went
+  out: a test that expects a key exchange, a binding or a `bad_server_salt` after a restart makes a
+  call first, and one that wants a binding must take the key away (`forgetTemporaryKeys`, journal 0153)
 - `SESSION_PASSWORD_NEEDED` and `AUTH_KEY_PERM_EMPTY` are 401 but not logouts; only the errors in
   `TelegramClient.LOGOUT_ERRORS` from the home dc end the login (journal 0038); a logout drops the keys of the other dcs, and
   after a logout 401 other than `AUTH_KEY_UNREGISTERED` the home key as well (journal 0062)
@@ -201,8 +207,8 @@ every change updates, in the same commit:
   keys); a lost permanent key shows as `ENCRYPTED_MESSAGE_INVALID` on binding, and a key
   created less than 60 s ago (the time is stored with it) is bound again instead of dropped, so
   such a test needs a stored key dated back (`authKeyCreatedAt`) or `perfectForwardSecrecy = false`
-- `initConnection` is added by the session (`ConnectionInit`) to the first api call after each
-  new or newly bound key; do not wrap calls in `TelegramClient` again
+- `initConnection` is added by the session (`ConnectionInit`) to the first api call of each session
+  and after each new or newly bound key; do not wrap calls in `TelegramClient` again
 - the protocol log prints request names and result constructors only; full bodies need
   `SessionConfig(logRequestBodies = true)` and must never be on by default (they contain the
   api hash, login codes, tokens, invite links and message texts)

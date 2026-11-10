@@ -160,16 +160,16 @@ implementation: `MtProtoSession` with `TemporaryKeys`, `BindingMessages`, `MtPro
 | step | implementation |
 |------|----------------|
 | permanent key | key exchange with `p_q_inner_data_dc`, stored per dc; never encrypts a message afterwards |
-| temporary key | on every connection that needs one: key exchange with `p_q_inner_data_temp_dc` and `expires_in` (`SessionConfig.temporaryKeySeconds`, 24 h); `expires_at` = local time at the start + server time offset + `expires_in` |
-| new session | random session_id, seq_no 0, the salt of the temporary key exchange; unanswered requests re-sent with new msg_ids after the binding |
+| temporary key | on every connection that needs one: key exchange with `p_q_inner_data_temp_dc` and `expires_in` (`SessionConfig.temporaryKeySeconds`, 24 h); `expires_at` = local time at the start + server time offset + `expires_in`. a bound one is kept per handshake dc id (regular and media addresses apart) and stored in the encrypted session file while logged in: new sessions of the dc and the first one after a restart go on with it and its salts, no exchange and no binding; a key made for the other kind of address than the one dialed is not used there |
+| new session | random session_id, seq_no 0, the salt of the temporary key exchange (or the stored salts of a kept key); unanswered requests re-sent with new msg_ids after the binding |
 | binding | `auth.bindTempAuthKey(perm_auth_key_id, nonce, expires_at, encrypted_message)` alone, before anything else on the temporary key, not wrapped |
 | encrypted_message | `bind_auth_key_inner(nonce, temp_auth_key_id, perm_auth_key_id, temp_session_id, expires_at)` after `random:int128`, the msg_id of the request, seq_no 0 and length 40; `msg_key` = SHA1(those 72 bytes)[4..20]; 8 random padding bytes; aes-ige with the mtproto 1.0 key and iv from the permanent key (x = 0); `perm_auth_key_id` and `msg_key` in front. built when the request gets its msg_id, rebuilt for a new one |
-| initConnection | wraps the first api call after each binding (and after the first use of a permanent key without pfs) |
+| initConnection | wraps the first api call of each session (a kept key too) and after each binding (and after the first use of a permanent key without pfs); it goes in the same message as the call, never as a round trip of its own |
 | renewal | from 1 h before the end (a quarter of shorter lifetimes) minus up to 10 min at random: the next key is made on a second connection while calls go on; then new messages wait until every message of the old key has its answer (at most 30 s, else the next key is dropped and tried again a minute later), the session moves to the new connection with a new session, binds, sends the waiting calls and closes the old connection. in the last minute without a next key: close, reconnect, new key, new binding (/api/pfs: "a new key can also be generated in advance") |
-| -404, `AUTH_KEY_PERM_EMPTY` | new temporary key; the request that got `AUTH_KEY_PERM_EMPTY` is sent once more |
+| -404, `AUTH_KEY_PERM_EMPTY` | new temporary key, the stored copy of the old one is dropped (`SessionEvent.TemporaryKeyLost`); the request that got `AUTH_KEY_PERM_EMPTY` is sent once more |
 | `TEMP_AUTH_KEY_EMPTY`, `TEMP_AUTH_KEY_ALREADY_BOUND`, `EXPIRES_AT_INVALID`, other binding errors | new temporary key |
 | `ENCRYPTED_MESSAGE_INVALID` | permanent key created by this client less than 60 s ago (the creation time is stored with the key, `StoredSession.authKeyCreatedAt`): bind again after 1 s; otherwise `AuthKeyUnknownException`, the client drops the permanent key (and on the home dc the login) and creates a new one |
-| salts | those of temporary keys are not stored (`SessionEvent.SaltsChanged` only without pfs) |
+| salts | those of a temporary key are stored with it (`SessionEvent.TemporaryKeyChanged`); `SessionEvent.SaltsChanged` is for the permanent key without pfs |
 
 ## service messages
 
@@ -220,12 +220,18 @@ source: https://core.telegram.org/mtproto/service_messages#deferred-connection-c
 - `TelegramClient.disconnect` closes every session but keeps the client and the bound temporary
   keys of the sessions; calls wait until `connect`, whose new home session is a gap the updates
   manager fills with `updates.getDifference` (https://core.telegram.org/api/updates#recovering-gaps).
-  while the last `help.getConfig` has not expired, that `connect` does not fetch it again: it
-  opens the home session, emits `ClientEvent.UpdatesGap` at once so the difference goes out with
-  the first message (the server's `new_session_created` of that session is then no second gap)
-  and returns the cached config once the connection is up. a new session of the same permanent
-  key goes on with the bound temporary key of the closed one while it is valid (no key exchange,
-  no `auth.bindTempAuthKey`; a -404 still makes a new one)
+  that `connect`, like the first one of a process with a config stored by an earlier start, does
+  not wait for `help.getConfig`: it opens the home session, emits `ClientEvent.UpdatesGap` at once
+  so the difference goes out with the first message (the server's `new_session_created` of that
+  session is then no second gap) and returns the last config once the connection is up; an
+  expired one is fetched again in the background. a new session of the same permanent key goes on
+  with its kept bound temporary key while it is valid (no key exchange, no
+  `auth.bindTempAuthKey`; a -404 still makes a new one)
+- `TelegramClient.reconnectNow` (a new default network) replaces every connection;
+  `TelegramClient.retryNow` (the same default network turned validated or runs over other
+  transports, e.g. wifi back under a vpn) only ends the reconnect waits: a call before the failed
+  attempt started does not count, the attempt comes at least `reconnectDelayMillis` after the one
+  before, open connections stay and the backoff keeps growing when the attempt fails
 - updates go only to "the last active connection" of the user, the one that last carried an api
   call (https://core.telegram.org/api/updates#subscribing-to-updates); pings, acks and re-sends
   do not move them. a session therefore reports every connection after its first with

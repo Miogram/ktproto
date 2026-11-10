@@ -23,12 +23,15 @@ class DialerTest {
     private val ipv4 = DcAddress(2, "149.154.167.51", 443)
     private val ipv6 = DcAddress(2, "2001:67c:4e8:f002::a", 443, ipv6 = true)
 
-    private class Line(val address: DcAddress) : Connection {
+    // answered: the server sent something on it, as telegram always does on a working connection
+    private class Line(val address: DcAddress, val answered: Boolean = true) : Connection {
         @Volatile var closed = false
 
         override suspend fun write(bytes: ByteArray) = Unit
 
         override suspend fun readExactly(count: Int): ByteArray = awaitCancellation()
+
+        override val bytesRead: Long get() = if (answered) 1L else 0L
 
         override fun close() {
             closed = true
@@ -37,7 +40,7 @@ class DialerTest {
 
     private val lines = CopyOnWriteArrayList<Line>()
 
-    private fun transport(address: DcAddress) = MtProtoTransport.wrap(Line(address).also { lines += it }, TransportCodec.Intermediate())
+    private fun transport(address: DcAddress, answered: Boolean = true) = MtProtoTransport.wrap(Line(address, answered).also { lines += it }, TransportCodec.Intermediate())
 
     @Test
     fun anAddressThatHangsDoesNotHoldUpTheNext() = runTest {
@@ -72,6 +75,26 @@ class DialerTest {
         tried.clear()
         dialer.dial()
         assertEquals(listOf(ipv6), tried, "the address that worked last is tried first")
+    }
+
+    @Test
+    fun anAddressThatConnectsButSendsNothingGoesLastOnTheNextDial() = runTest {
+        // a vpn accepts the tcp connect to ipv4 at once and resets it later without a byte from telegram
+        val tried = CopyOnWriteArrayList<DcAddress>()
+        val dialer = Dialer({ listOf(ipv4, ipv6) }, { address ->
+            tried += address
+            delay(if (address == ipv4) 1 else 10)
+            transport(address, answered = address != ipv4)
+        }, {})
+        dialer.dial().close()
+        assertSame(ipv4, dialer.address)
+        tried.clear()
+        dialer.dial()
+        assertEquals(ipv6, tried.first(), "the silent address is not tried first again")
+        assertSame(ipv6, dialer.address)
+        tried.clear()
+        dialer.dial()
+        assertEquals(ipv6, tried.first(), "an address that answered stays first")
     }
 
     @Test
