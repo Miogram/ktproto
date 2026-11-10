@@ -5,9 +5,13 @@ import cn.ellerotta.ktproto.session.SessionConfig
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
 import cn.ellerotta.ktproto.testing.FakeSocks5Proxy
+import cn.ellerotta.ktproto.transport.TransportClosedException
 import cn.ellerotta.ktproto.transport.TransportOptions
 import cn.ellerotta.ktproto.transport.TransportProxy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.net.InetAddress
@@ -15,6 +19,7 @@ import java.net.ServerSocket
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -75,5 +80,37 @@ class ProxyTest {
         client.invoke(GetConfig)
         assertEquals(1, proxy.connects.size)
         client.close()
+    }
+
+    @Test
+    fun pingProxyToATarpitFailsWithinItsTimeout() = test { cluster, _ ->
+        val client = TelegramClient(config(cluster))
+        client.connect()
+        val secret = "ee" + "00".repeat(16) + "example.com".toByteArray().joinToString("") { "%02x".format(it) }
+        for (proxy in listOf<(Int) -> TransportProxy>({ TransportProxy.Socks5("127.0.0.1", it) }, { TransportProxy.MtProxy("127.0.0.1", it, secret) })) {
+            val millis = tarpit { port ->
+                val started = System.nanoTime()
+                // a typed failure, no cancellation: the app's proxy list shows the proxy as unavailable
+                val error = assertFailsWith<TransportClosedException> { client.pingProxy(proxy(port), timeoutMillis = 1_000) }
+                assertTrue("within 1000 ms" in error.message.orEmpty(), error.message)
+                (System.nanoTime() - started) / 1_000_000
+            }
+            // the ping waited until the tarpit closed (10 s), its timeout could not fire
+            assertTrue(millis < 3_000, "$millis ms")
+        }
+        client.invoke(GetConfig)
+        client.close()
+    }
+
+    /** a proxy on loopback that accepts one connection and then neither sends nor reads for 10 s; [body] gets its port */
+    private suspend fun <T> tarpit(body: suspend (port: Int) -> T): T = coroutineScope {
+        ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { listener ->
+            val peer = launch(Dispatchers.IO) { runCatching { listener.accept() }.getOrNull()?.use { delay(10_000) } }
+            try {
+                body(listener.localPort)
+            } finally {
+                peer.cancel()
+            }
+        }
     }
 }

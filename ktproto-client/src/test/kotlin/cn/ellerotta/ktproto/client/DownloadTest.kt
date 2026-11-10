@@ -4,6 +4,7 @@ import cn.ellerotta.ktproto.api.functions.auth.ExportAuthorization
 import cn.ellerotta.ktproto.api.functions.auth.ImportAuthorization
 import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
+import cn.ellerotta.ktproto.api.functions.upload.GetCdnFile
 import cn.ellerotta.ktproto.api.functions.upload.GetCdnFileHashes
 import cn.ellerotta.ktproto.api.functions.help.GetConfig
 import cn.ellerotta.ktproto.api.functions.upload.GetFile
@@ -25,6 +26,7 @@ import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.toList
@@ -428,6 +430,21 @@ class DownloadTest {
             .toList()
         assertContentEquals(cluster.fileBytes, parts.joined())
         assertTrue(cluster.downloadedOffsets.isNotEmpty())
+    }
+
+    @Test
+    fun aCdnThatNeverAnswersMovesTheDownloadToTheMasterDc() = test { cluster, client ->
+        val cdn = cluster.enableCdn()
+        // the handshake works, upload.getCdnFile is never answered
+        cdn.server.rpc.on(GetCdnFile.CONSTRUCTOR_ID) { awaitCancellation() }
+        client.cdnConnections().callTimeoutMillis = 2_000
+        val size = cluster.fileBytes.size.toLong()
+        // without a deadline the download waited for the cdn for good
+        val parts = withTimeout(20_000) { client.downloadFile(location, dcId = 2, size = size).toList() }
+        assertContentEquals(cluster.fileBytes, parts.joined())
+        assertTrue((cdn.server.executions[GetCdnFile.CONSTRUCTOR_ID] ?: 0) > 0)
+        assertTrue(cdn.servedOffsets.isEmpty())
+        assertEquals(((size + DOWNLOAD_PART_SIZE - 1) / DOWNLOAD_PART_SIZE).toInt(), cluster.downloadedOffsets.distinct().size)
     }
 
     @Test

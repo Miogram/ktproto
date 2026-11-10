@@ -36,8 +36,9 @@ internal class FakeTlsConnection private constructor(private val inner: Connecti
         inner.write(out)
     }
 
+    // grows like readGrowing: the count comes from a frame header the proxy or the path can forge
     override suspend fun readExactly(count: Int): ByteArray {
-        val out = ByteArray(count)
+        var out = growingBuffer(count)
         var filled = 0
         while (filled < count) {
             if (position == record.size) {
@@ -46,7 +47,8 @@ internal class FakeTlsConnection private constructor(private val inner: Connecti
                 record = inner.readExactly(length(header, 3))
                 position = 0
             }
-            val take = minOf(count - filled, record.size - position)
+            if (filled == out.size) out = out.grownFor(count)
+            val take = minOf(out.size - filled, record.size - position)
             record.copyInto(out, filled, position, position + take)
             position += take
             filled += take

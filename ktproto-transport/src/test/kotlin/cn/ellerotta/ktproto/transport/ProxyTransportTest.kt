@@ -11,6 +11,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.lang.management.ManagementFactory
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.Base64
@@ -29,6 +30,7 @@ import kotlin.test.assertTrue
 /** socks5 and mtproxy (plain, `dd`, `ee` fake tls) connections over loopback, with the proxies' side played here */
 class ProxyTransportTest {
     private val random = SecureRandomSource()
+    private val threads = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
     private val key = ByteArray(16) { it.toByte() }
     private val keyHex = key.joinToString("") { "%02x".format(it) }
 
@@ -173,6 +175,47 @@ class ProxyTransportTest {
     }
 
     @Test
+    fun aStalledProxyHandshakeEndsAtTheDeadline() = runBlocking {
+        val domain = "example.com".toByteArray().joinToString("") { "%02x".format(it) }
+        val proxies = listOf<(Int) -> TransportProxy>(
+            { TransportProxy.Socks5("127.0.0.1", it) },
+            { TransportProxy.MtProxy("127.0.0.1", it, "ee$keyHex$domain") },
+        )
+        for (proxy in proxies) {
+            tarpit { port ->
+                val options = TransportOptions(proxy = proxy(port))
+                val started = System.nanoTime()
+                val error = assertFailsWith<TransportClosedException> {
+                    MtProtoTransport.connect("149.154.167.40", 443, options, TcpConnection.factory(), random, dcId = 2, handshakeTimeoutMillis = 500)
+                }
+                val millis = (System.nanoTime() - started) / 1_000_000
+                // the socks5 reply or the tls server hello was awaited until the proxy closed (10 s)
+                assertTrue("within 500 ms" in error.message.orEmpty(), error.message)
+                assertTrue(millis < 3_000, "${options.proxy}: $millis ms")
+            }
+        }
+    }
+
+    @Test
+    fun fakeTlsDoesNotAllocateTheLengthAFrameAnnounces() = runBlocking {
+        // an application data record of 4 bytes, then the stream ends
+        val record = byteArrayOf(0x17, 0x03, 0x03, 0x00, 0x04, 1, 2, 3, 4)
+        suspend fun allocatedByAShortFrame(): Long {
+            val wire = Scripted { hello -> serverAnswer(hello.copyOfRange(11, 43), signed = true) + record }
+            val tls = FakeTlsConnection.open(wire, key, "example.com", random, (System.currentTimeMillis() / 1000).toInt())
+            val before = threads.currentThreadAllocatedBytes
+            // the frame header in front, decrypted by the obfuscation, announced MAX_PACKET_SIZE
+            assertFailsWith<TransportClosedException> { tls.readExactly(MAX_PACKET_SIZE) }
+            return threads.currentThreadAllocatedBytes - before
+        }
+        // the first round loads the classes
+        allocatedByAShortFrame()
+        val allocated = allocatedByAShortFrame()
+        // 16 mib used to be allocated before the first record
+        assertTrue(allocated < 256 * 1024, "$allocated bytes for 4 bytes of a frame announced as 16 mib")
+    }
+
+    @Test
     fun clientHelloLooksLikeTelegramAndroidsWithTheDomainAndAValidLength() {
         val hello = FakeTlsConnection.clientHello("example.com", random)
         assertContentEquals(byteArrayOf(0x16, 0x03, 0x01), hello.copyOfRange(0, 3))
@@ -244,6 +287,26 @@ class ProxyTransportTest {
         override suspend fun readExactly(count: Int): ByteArray = inner.readExactly(count).also { if (first.size < 64) first += it }
 
         override fun close() = inner.close()
+    }
+
+    /** a connection in memory: the bytes to read come from [answer], called with what was written once the first read finds none */
+    private class Scripted(private val answer: (written: ByteArray) -> ByteArray) : Connection {
+        private var written = ByteArray(0)
+        private var input: ByteArray? = null
+        private var position = 0
+
+        override suspend fun write(bytes: ByteArray) {
+            written += bytes
+        }
+
+        override suspend fun readExactly(count: Int): ByteArray {
+            val bytes = input ?: answer(written).also { input = it }
+            if (bytes.size - position < count) throw TransportClosedException("${bytes.size - position} of $count bytes left")
+            position += count
+            return bytes.copyOfRange(position - count, position)
+        }
+
+        override fun close() = Unit
     }
 
     /** the proxy's side of fake tls after the hello: the client's change cipher spec dropped, application data records unwrapped and wrapped */

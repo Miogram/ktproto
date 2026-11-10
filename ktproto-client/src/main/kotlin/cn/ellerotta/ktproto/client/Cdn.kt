@@ -35,6 +35,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -144,8 +145,21 @@ internal class CdnConnections(private val client: TelegramClient) : AutoCloseabl
     private var addresses: List<DcAddress> = emptyList()
     private var keys: Map<Int, List<RsaPublicKey>> = emptyMap()
 
-    /** calls [function] on cdn dc [dcId]; a key the cdn forgot (-404) is replaced once */
-    suspend fun <R> invoke(dcId: Int, function: TlFunction<R>): R {
+    /** how long one call may take, its connect and key exchange included; tests shorten it */
+    @Volatile
+    internal var callTimeoutMillis: Long = CALL_TIMEOUT_MILLIS
+
+    /**
+     * calls [function] on cdn dc [dcId]; a key the cdn forgot (-404) is replaced once. a call that
+     * takes longer than [callTimeoutMillis] throws [MtProtoException], a cdn failure like any other
+     */
+    suspend fun <R : Any> invoke(dcId: Int, function: TlFunction<R>): R {
+        val timeout = callTimeoutMillis
+        return withTimeoutOrNull(timeout) { invokeNow(dcId, function) }
+            ?: throw MtProtoException("cdn dc $dcId did not answer within $timeout ms")
+    }
+
+    private suspend fun <R> invokeNow(dcId: Int, function: TlFunction<R>): R {
         var resets = 0
         while (true) {
             val session = session(dcId)
@@ -288,6 +302,9 @@ internal class CdnConnections(private val client: TelegramClient) : AutoCloseabl
     private companion object {
         const val CDN_PLACEHOLDER = "unknown"
         const val MIN_IDLE_CHECK_MILLIS = 100L
+
+        // a 128 kb part behind three others on a slow link, or a connect and key exchange; a cdn that takes longer is left for the master dc
+        const val CALL_TIMEOUT_MILLIS = 30_000L
     }
 }
 

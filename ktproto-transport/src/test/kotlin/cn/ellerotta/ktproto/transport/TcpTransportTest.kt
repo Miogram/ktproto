@@ -1,8 +1,13 @@
 package cn.ellerotta.ktproto.transport
 
 import cn.ellerotta.ktproto.crypto.SecureRandomSource
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -14,10 +19,50 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 
 /** exchanges frames over a real loopback TCP socket for every protocol, plain and obfuscated */
 class TcpTransportTest {
     private val random = SecureRandomSource()
+
+    @Test
+    fun aReadFromASilentPeerEndsWithItsCaller() = runBlocking {
+        tarpit { port ->
+            val client = TcpConnection.factory().connect("127.0.0.1", port)
+            val started = System.nanoTime()
+            assertFailsWith<TimeoutCancellationException> { withTimeout(300) { client.readExactly(4) } }
+            val millis = (System.nanoTime() - started) / 1_000_000
+            // the read blocked until the peer closed (10 s), the timeout could not fire
+            assertTrue(millis < 3_000, "$millis ms")
+            // the cancelled read closed the socket: nothing half read stays usable
+            assertFailsWith<TransportClosedException> { client.readExactly(4) }
+        }
+    }
+
+    @Test
+    fun aWriteToAPeerThatStopsReadingEndsAfterTheStall() = runBlocking {
+        tarpit { port ->
+            val client = TcpConnection.factory(writeStallMillis = 500).connect("127.0.0.1", port)
+            val chunk = ByteArray(1024 * 1024)
+            val started = System.nanoTime()
+            val error = assertFailsWith<TransportClosedException> { repeat(512) { client.write(chunk) } }
+            val millis = (System.nanoTime() - started) / 1_000_000
+            assertTrue("stalled" in error.message.orEmpty(), error.message)
+            assertTrue(millis < 8_000, "$millis ms")
+        }
+    }
+
+    @Test
+    fun aWriteToAPeerThatStopsReadingEndsWithItsCaller() = runBlocking {
+        tarpit { port ->
+            val client = TcpConnection.factory().connect("127.0.0.1", port)
+            val chunk = ByteArray(1024 * 1024)
+            val started = System.nanoTime()
+            assertFailsWith<TimeoutCancellationException> { withTimeout(1_000) { repeat(512) { client.write(chunk) } } }
+            val millis = (System.nanoTime() - started) / 1_000_000
+            assertTrue(millis < 4_000, "$millis ms")
+        }
+    }
 
     @Test
     fun loopbackExchange() = runBlocking {
@@ -69,6 +114,24 @@ class TcpTransportTest {
             accepted.await().close()
             assertFailsWith<TransportClosedException> { client.readExactly(4) }
             client.close()
+        }
+    }
+}
+
+/** how long a [tarpit] holds a connection before it closes it, which also ends a read that ignores its caller */
+private const val TARPIT_MILLIS = 10_000L
+
+/** a peer on loopback that accepts one connection and then neither sends nor reads; [body] gets its port (unit: tests must return void) */
+internal suspend fun tarpit(body: suspend CoroutineScope.(port: Int) -> Unit): Unit = coroutineScope {
+    ServerSocket(0, 50, InetAddress.getLoopbackAddress()).use { listener ->
+        val peer = launch(Dispatchers.IO) {
+            // closing the listener ends an accept nobody connected to
+            runCatching { listener.accept() }.getOrNull()?.use { delay(TARPIT_MILLIS) }
+        }
+        try {
+            body(listener.localPort)
+        } finally {
+            peer.cancel()
         }
     }
 }

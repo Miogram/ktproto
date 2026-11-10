@@ -439,6 +439,24 @@ there and writes its decision here
   that leaves 12 to 1024 bytes of padding. any failure throws `SecurityCheckException` and the
   push is not shown. whether telegram's push padding always stays in that range could not be
   checked against a real push (no fcm project here); the page asks for the mtproto checks
+- socket deadlines (journal 0147, review M1): a blocking socket read or write ignores
+  cancellation, so a `withTimeout` around one never fired, and a peer that accepts tcp and then
+  stays silent (a proxy, a `tg://proxy` link to a tarpit, the path) held a thread and a socket for
+  good. `TcpConnection` closes its socket when the caller of a read or write is cancelled, as the
+  connect already did; a write that sends nothing for 30 s (16 kib a step, so a slow link that
+  moves is not cut) closes it too, so a peer that stops reading cannot hold the session actor;
+  `MtProtoTransport.connect` gives the handshake after the tcp connect (socks5, fake tls) 10 s in
+  all; `pingProxy` ends within its timeout with `TransportClosedException`, not a
+  cancellation the app's catch would rethrow. reads keep no idle timeout: an idle connection is
+  the session's to judge (pings, `answerTimeoutMillis`). `soTimeout` was not taken: it covers no
+  write and ends a read only by polling
+- fake tls frames (journal 0147, review L3) grow as their records arrive, like plain frames since
+  journal 0131: the frame length inside an `ee` proxy's records is as forgeable (aes-ctr flips
+  bits) and used to allocate up to 16 mib at once
+- cdn calls (journal 0147, review L11) have 30 s each, the connect and the key exchange included;
+  a cdn that never answers `upload.getCdnFile` fails like any other cdn failure and the download
+  goes on at the master dc. 30 s covers a 128 kb part behind three others on a slow link; a cdn
+  slower than that only costs speed
 
 ## blockers
 

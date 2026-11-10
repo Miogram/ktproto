@@ -13,20 +13,22 @@ import cn.ellerotta.ktproto.tl.TlReader
 import cn.ellerotta.ktproto.tl.toByteArray
 import cn.ellerotta.ktproto.transport.MtProtoTransport
 import cn.ellerotta.ktproto.transport.TcpConnection
+import cn.ellerotta.ktproto.transport.TransportClosedException
 import cn.ellerotta.ktproto.transport.TransportPacket
 import cn.ellerotta.ktproto.transport.TransportProxy
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * checks [proxy] like telegram's proxy list does: a new connection through it to the home dc and
  * an unencrypted `req_pq_multi` (https://core.telegram.org/mtproto/auth_key), without touching the
  * client's own connections. returns the milliseconds from the connect to the answer; throws when
- * the proxy cannot be reached, does not answer within [timeoutMillis] or answers wrongly
+ * the proxy cannot be reached or answers wrongly, and [TransportClosedException] when it does not
+ * answer within [timeoutMillis] (a timeout is no cancellation of the caller)
  */
 public suspend fun TelegramClient.pingProxy(proxy: TransportProxy, timeoutMillis: Long = PROXY_PING_TIMEOUT_MILLIS): Long {
     val address = candidates(dcs, homeDcId, media = false).firstOrNull() ?: throw MtProtoException("no address known for dc $homeDcId")
     val random = SecureRandomSource()
-    return withTimeout(timeoutMillis) {
+    return withTimeoutOrNull(timeoutMillis) {
         val started = System.nanoTime()
         val connection = MtProtoTransport.connect(address.host, address.port, transport.copy(proxy = proxy), TcpConnection.factory(), random, address.handshakeDcId)
         try {
@@ -47,7 +49,7 @@ public suspend fun TelegramClient.pingProxy(proxy: TransportProxy, timeoutMillis
             connection.close()
         }
         (System.nanoTime() - started) / 1_000_000
-    }
+    } ?: throw TransportClosedException("the proxy ${proxy.host}:${proxy.port} did not answer within $timeoutMillis ms")
 }
 
 private const val PROXY_PING_TIMEOUT_MILLIS = 10_000L

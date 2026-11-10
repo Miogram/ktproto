@@ -4,6 +4,10 @@ import cn.ellerotta.ktproto.InternalKtprotoApi
 import cn.ellerotta.ktproto.crypto.RandomSource
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** how long the handshake after the tcp connect may take: a socks5 proxy's own connect to the dc and a fake tls answer fit */
+private const val HANDSHAKE_TIMEOUT_MILLIS = 10_000L
 
 /** settings of the transport layer; with a [proxy] every connection goes through it */
 public data class TransportOptions(
@@ -48,7 +52,9 @@ public class MtProtoTransport private constructor(
          * connects to [host]:[port] and performs the transport handshake (header or obfuscation payload).
          * through a socks5 [TransportOptions.proxy] the proxy connects to [host]:[port]; an mtproxy
          * connects to [dcId] itself (the handshake dc id: +10000 on test servers, negative for media)
-         * with its secret's obfuscation, its framing and, for `ee` secrets, fake tls
+         * with its secret's obfuscation, its framing and, for `ee` secrets, fake tls. the handshake
+         * after the tcp connect (socks5, fake tls) has [handshakeTimeoutMillis] in all, then the
+         * connection is closed and [TransportClosedException] thrown
          */
         public suspend fun connect(
             host: String,
@@ -57,24 +63,31 @@ public class MtProtoTransport private constructor(
             factory: ConnectionFactory,
             random: RandomSource,
             dcId: Int = 0,
+            handshakeTimeoutMillis: Long = HANDSHAKE_TIMEOUT_MILLIS,
         ): MtProtoTransport {
             val proxy = options.proxy
             val raw = if (proxy == null) factory.connect(host, port) else factory.connect(proxy.host, proxy.port)
             try {
-                if (proxy is TransportProxy.MtProxy) return throughMtProxy(raw, proxy, options, random, dcId)
-                if (proxy is TransportProxy.Socks5) socks5Handshake(raw, host, port, proxy.username, proxy.password)
-                val codec = TransportCodec.of(options.protocol, random)
-                val connection = if (options.obfuscated) {
-                    ObfuscatedConnection.open(raw, tagOf(codec), random)
-                } else {
-                    raw.write(codec.header)
-                    raw
-                }
-                return MtProtoTransport(connection, codec)
+                return withTimeoutOrNull(handshakeTimeoutMillis) { handshake(raw, host, port, options, random, dcId) }
+                    ?: throw TransportClosedException("no transport handshake with ${proxy?.let { "the proxy ${it.host}:${it.port}" } ?: "$host:$port"} within $handshakeTimeoutMillis ms")
             } catch (e: Throwable) {
                 raw.close()
                 throw e
             }
+        }
+
+        private suspend fun handshake(raw: Connection, host: String, port: Int, options: TransportOptions, random: RandomSource, dcId: Int): MtProtoTransport {
+            val proxy = options.proxy
+            if (proxy is TransportProxy.MtProxy) return throughMtProxy(raw, proxy, options, random, dcId)
+            if (proxy is TransportProxy.Socks5) socks5Handshake(raw, host, port, proxy.username, proxy.password)
+            val codec = TransportCodec.of(options.protocol, random)
+            val connection = if (options.obfuscated) {
+                ObfuscatedConnection.open(raw, tagOf(codec), random)
+            } else {
+                raw.write(codec.header)
+                raw
+            }
+            return MtProtoTransport(connection, codec)
         }
 
         // https://core.telegram.org/mtproto/mtproto-transports#transport-obfuscation: dd and ee secrets need padded intermediate

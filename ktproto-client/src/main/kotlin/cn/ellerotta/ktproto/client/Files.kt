@@ -68,8 +68,8 @@ public const val DOWNLOAD_PART_SIZE: Int = 128 * 1024
  *
  * with [cdn] the request allows `upload.fileCdnRedirect`: popular files then come from a cdn dc,
  * encrypted, and every part is checked against the sha-256 hashes of the master dc before it is
- * emitted. any cdn failure (unreachable, expired token, bad hash) moves the rest of the download
- * back to the master dc
+ * emitted. any cdn failure (unreachable, expired token, bad hash, no answer within 30 s) moves the
+ * rest of the download back to the master dc
  *
  * only a few files download at once from one dc, the rest wait for a slot while their flows are
  * collected: see [setDownloadQueueLimits]

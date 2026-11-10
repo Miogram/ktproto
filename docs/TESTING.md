@@ -167,10 +167,18 @@ exits with status 1 if anything failed
   oversized frame rejection, obfuscation init constraints and an obfuscated in-memory pipe in
   both directions with and without an MTProxy secret
 - `TcpTransportTest`: real loopback TCP exchange for every protocol, plain and obfuscated,
-  connect failure and peer close
+  connect failure and peer close; against a tarpit (accepts, then neither sends nor reads for
+  10 s): a read under `withTimeout(300)` and a write under `withTimeout(1000)` end with the
+  timeout within 3 and 4 s, the read leaving the socket closed, and a write with a 500 ms stall
+  limit ends with "write stalled" (journal 0147)
 - `ReadGrowingTest`: 100 bytes of a frame announced as 16 mib allocate less than 256 kib (the
   thread's allocation counter) before the end of the stream fails the read; lengths around the
   64 kib start and its doublings arrive whole from a stream giving 4093 bytes a read
+- `ProxyTransportTest`: socks5 through `FakeSocks5Proxy` (credentials, address forms), mtproxy
+  secrets (hex, base64url, `dd`, `ee`), fake tls signed with the key and a forged answer refused;
+  a socks5 and an `ee` proxy that stay silent end `MtProtoTransport.connect` at its 500 ms
+  handshake deadline with `TransportClosedException`; a fake tls frame announced as 16 mib with a
+  record of 4 bytes allocates less than 256 kib before the end of the stream (journal 0147)
 
 ### ktproto-session
 
@@ -393,8 +401,14 @@ simulated peer
   aes-256-ctr parts, master dc hashes and reuploads): a redirected download with and without a
   size, cdn turned off, a reupload, a tampered part rejected and fetched from the master dc, an
   expired file token, an idle cdn session closed and the next download reconnecting on the same
-  key (one `req_pq_multi`); with two small slots a third file waits until the first two are
-  collected, the queues kept per dc and size and made anew when a limit changes
+  key (one `req_pq_multi`), a cdn that never answers `upload.getCdnFile` left for the master dc
+  after the call deadline (2 s in the test, journal 0147); with two small slots a third file
+  waits until the first two are collected, the queues kept per dc and size and made anew when a
+  limit changes
+- `ProxyTest` over `FakeSocks5Proxy`: a proxy in the config, `useProxy` on and off while
+  connected, `pingProxy` through a working and a closed proxy, and through a socks5 and an `ee`
+  tarpit: `TransportClosedException` within its 1 s timeout, not after the tarpit's 10 s
+  (journal 0147)
 - `UpdatesManagerTest` against `FakeCluster.updates`: live updates once and in order (short,
   container, a repeated push dropped by pts and seq), a short message from a user never seen
   fetched by `updates.getDifference` with the user and the next one applied as it is,

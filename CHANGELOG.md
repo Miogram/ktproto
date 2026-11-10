@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - `docs/10-11-sec-audit.md`: the findings of the security review of 10 november 2026, each with its place, attack and fix and a box to tick: 4 medium (socket reads no timeout reaches, a vector count that allocates four times a frame before authentication, and two ways for the other side of a secret chat to stall or fill the client) and 15 low; nothing is fixed yet (journal 0146)
+- transport: socket reads and writes end when their caller is cancelled (the socket is closed), a write that sends nothing for 30 s closes the connection, and `MtProtoTransport.connect` gives the socks5 / fake tls handshake one 10 s deadline (`handshakeTimeoutMillis`); a silent proxy or peer no longer holds a thread, a socket or the session for good; `pingProxy` ends within its timeout with `TransportClosedException` instead of a cancellation (review M1, journal 0147)
+- transport: fake tls frames grow their buffer as records arrive instead of allocating the announced length, up to 16 mib, at once (review L3, journal 0147)
+- client: cdn calls have a 30 s deadline, connect and key exchange included; a cdn that never answers `upload.getCdnFile` fails like any cdn failure and the download continues on the master dc (review L11, journal 0147)
 
 ## [0.2.1] - 2026-11-09
 

@@ -5,7 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.EOFException
 import java.io.FilterInputStream
 import java.io.IOException
@@ -41,27 +41,39 @@ public fun interface ConnectionFactory {
 public class TransportClosedException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 /**
- * plain TCP connection over a blocking [Socket], used on [Dispatchers.IO]
+ * plain TCP connection over a blocking [Socket], used on [Dispatchers.IO]. cancelling a read or a
+ * write closes the socket, since a blocked socket call ignores cancellation, and a write that sends
+ * nothing for [writeStallMillis] closes it too: a peer that stops reading must not hold the writer
  * see https://core.telegram.org/mtproto/transports#tcp
  */
 @InternalKtprotoApi
-public class TcpConnection private constructor(private val socket: Socket) : Connection {
+public class TcpConnection private constructor(private val socket: Socket, private val writeStallMillis: Long) : Connection {
     private val counting = CountingInputStream(socket.getInputStream())
     private val input: InputStream = counting.buffered(READ_CHUNK)
     private val output: OutputStream = socket.getOutputStream()
 
     override suspend fun write(bytes: ByteArray) {
-        withContext(Dispatchers.IO) {
-            try {
-                output.write(bytes)
-                output.flush()
-            } catch (e: IOException) {
-                throw TransportClosedException("write failed: ${e.message}", e)
+        var from = 0
+        while (from < bytes.size) {
+            val at = from
+            val size = minOf(WRITE_CHUNK, bytes.size - at)
+            withTimeoutOrNull(writeStallMillis) {
+                blocking {
+                    try {
+                        output.write(bytes, at, size)
+                    } catch (e: IOException) {
+                        throw TransportClosedException("write failed: ${e.message}", e)
+                    }
+                }
+            } ?: run {
+                close()
+                throw TransportClosedException("write stalled: $size bytes not sent in $writeStallMillis ms")
             }
+            from += size
         }
     }
 
-    override suspend fun readExactly(count: Int): ByteArray = withContext(Dispatchers.IO) {
+    override suspend fun readExactly(count: Int): ByteArray = blocking {
         try {
             readGrowing(input, count)
         } catch (e: EOFException) {
@@ -80,12 +92,27 @@ public class TcpConnection private constructor(private val socket: Socket) : Con
         }
     }
 
+    /** runs the blocking [block] on [Dispatchers.IO]; cancelling the caller closes the socket, which ends the block at once */
+    private suspend inline fun <T> blocking(crossinline block: () -> T): T = coroutineScope {
+        // the block never fails the scope: a cancelled caller gets its cancellation, not the error of the closed socket
+        val running = async(Dispatchers.IO) { runCatching { block() } }
+        try {
+            running.await()
+        } catch (e: CancellationException) {
+            close()
+            throw e
+        }
+    }.getOrThrow()
+
     public companion object {
         /**
-         * [ConnectionFactory] that opens TCP connections with the given timeout; cancelling the
-         * caller gives up a connect under way at once (the socket is closed)
+         * [ConnectionFactory] that opens TCP connections with the given connect timeout and write
+         * stall limit; cancelling the caller gives up a connect under way at once (the socket is closed)
          */
-        public fun factory(connectTimeoutMillis: Int = CONNECT_TIMEOUT_MILLIS): ConnectionFactory = ConnectionFactory { host, port ->
+        public fun factory(
+            connectTimeoutMillis: Int = CONNECT_TIMEOUT_MILLIS,
+            writeStallMillis: Long = WRITE_STALL_MILLIS,
+        ): ConnectionFactory = ConnectionFactory { host, port ->
             val socket = Socket()
             try {
                 coroutineScope {
@@ -106,16 +133,22 @@ public class TcpConnection private constructor(private val socket: Socket) : Con
                 socket.close()
                 throw TransportClosedException("cannot connect to $host:$port: ${e.message}", e)
             }
-            TcpConnection(socket)
+            TcpConnection(socket, writeStallMillis)
         }
 
         /** wraps an already connected [socket] (used by the in-process test server) */
-        public fun wrap(socket: Socket): Connection = TcpConnection(socket)
+        public fun wrap(socket: Socket, writeStallMillis: Long = WRITE_STALL_MILLIS): Connection = TcpConnection(socket, writeStallMillis)
     }
 }
 
 /** how long a tcp connect may take: three syns (at 0, 1 and 3 s), then the caller tries again or another address */
 private const val CONNECT_TIMEOUT_MILLIS = 5_000
+
+/** how long a write may send nothing before the connection counts as dead: [WRITE_CHUNK] in that time is 0.5 kib/s */
+private const val WRITE_STALL_MILLIS = 30_000L
+
+/** a write goes out in pieces of this size, each with its own [WRITE_STALL_MILLIS], so a slow link that moves is not cut */
+private const val WRITE_CHUNK = 16 * 1024
 
 /** counts the bytes read through it; one reading thread writes, others read */
 private class CountingInputStream(input: InputStream) : FilterInputStream(input) {
@@ -134,13 +167,19 @@ private const val READ_CHUNK = 64 * 1024
  * arrive, so a frame announcing up to `MAX_PACKET_SIZE` costs memory only for what was sent
  */
 internal fun readGrowing(input: InputStream, count: Int): ByteArray {
-    var buffer = ByteArray(minOf(count, READ_CHUNK))
+    var buffer = growingBuffer(count)
     var filled = 0
     while (filled < count) {
-        if (filled == buffer.size) buffer = buffer.copyOf(if (buffer.size > count / 2) count else buffer.size * 2)
+        if (filled == buffer.size) buffer = buffer.grownFor(count)
         val read = input.read(buffer, filled, buffer.size - filled)
         if (read < 0) throw EOFException("$filled of $count bytes")
         filled += read
     }
     return buffer
 }
+
+/** the first buffer of a read of [count] bytes: the smaller of [count] and 64 kib */
+internal fun growingBuffer(count: Int): ByteArray = ByteArray(minOf(count, READ_CHUNK))
+
+/** a full buffer of a read of [count] bytes, doubled but never past [count] */
+internal fun ByteArray.grownFor(count: Int): ByteArray = copyOf(if (size > count / 2) count else size * 2)
