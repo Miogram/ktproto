@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- `docs/10-11-sec-audit.md`: the findings of the security review of 10 november 2026, each with its place, attack and fix and a box to tick: 4 medium (socket reads no timeout reaches, a vector count that allocates four times a frame before authentication, and two ways for the other side of a secret chat to stall or fill the client) and 15 low; nothing is fixed yet (journal 0146)
+- `docs/10-11-sec-audit.md`: the findings of the security review of 10 november 2026, each with its place, attack and fix and a box to tick: 4 medium (socket reads no timeout reaches, a vector count that allocates four times a frame before authentication, and two ways for the other side of a secret chat to stall or fill the client) and 15 low; every finding is fixed in journals 0147 to 0151 and its box ticked (journal 0146)
 - transport: socket reads and writes end when their caller is cancelled (the socket is closed), a write that sends nothing for 30 s closes the connection, and `MtProtoTransport.connect` gives the socks5 / fake tls handshake one 10 s deadline (`handshakeTimeoutMillis`); a silent proxy or peer no longer holds a thread, a socket or the session for good; `pingProxy` ends within its timeout with `TransportClosedException` instead of a cancellation (review M1, journal 0147)
 - transport: fake tls frames grow their buffer as records arrive instead of allocating the announced length, up to 16 mib, at once (review L3, journal 0147)
 - client: cdn calls have a 30 s deadline, connect and key exchange included; a cdn that never answers `upload.getCdnFile` fails like any cdn failure and the download continues on the master dc (review L11, journal 0147)
@@ -25,11 +25,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - session: the socket reader waits while 8 mib of frames are queued for the session actor instead of queueing without bound (review L6, journal 0149)
 - session: a bad_msg_notification 16 or 17 acts only when its bad_msg_id names a message still waiting for its answer (review L8, journal 0149)
 - session: the default request log follows only the wrapper functions by class name, so InvokeWebViewCustomMethod's json is not printed (review L14, journal 0149)
+- storage: EncryptedSessionStorage and androidSessionStorage no longer take a plaintext session file unless migratePlaintext is set (off by default); a planted file loads as no session (review L1, journal 0151)
+- client: a PHONE_, NETWORK_ or USER_MIGRATE and qr login's loginTokenMigrateTo move and store the home dc only after the new dc answered, so a dc without an address no longer breaks the session for good; the new dc's open session is followed for pushes at the switch (review L7, journal 0151)
+- storage: session, update state, peer and secret chat files are created owner-only (rw-------, folders rwx------), synced and replaced with one atomic move through a temporary file of their own per write; the delete-before-rename fallback is gone; saves of the client land in the order of their snapshots (review L15, journal 0151)
+- android: androidUpdateStateStorage is encrypted (EncryptedUpdateStateStorage, keystore key ktproto-updates-<name>), the plaintext file of earlier versions is migrated on the first load (review L15, journal 0151)
+- logs: generated toString also hides tmp_password, data, email_pattern, play_integrity_nonce and the secret chat fields caption, file_name, first_name, last_name, title, address, lat, long, venue_id, thumb, performer, waveform; ClientConfig, TransportProxy and TelegramLink hide the api hash, proxy secrets and passwords, login codes, tokens and invite hashes (review L14, journal 0151)
+- build: workflow actions pinned by commit sha with permissions: contents: read, the wrapper checks distributionSha256Sum, gradle/verification-metadata.xml verifies dependencies by sha-256 (review L16, journal 0151)
 - secret chats: a gap of more than 1000 messages, or a 33rd message (512 kib) held after a gap, aborts the chat instead of growing the stored record (review M3, journal 0150)
 - secret chats: a lock and a background sender per chat; resend requests answered at most 5 times and for 500 messages a minute per chat, never twice for a range within it; at most 500 unconfirmed sent messages kept (review M4, journal 0150)
 - secret chats: an answer to `requestEncryption` naming a known chat throws `SecurityCheckException` and leaves that chat's keys as they were (review L9, journal 0150)
 - secret chats: a received message stays in its stored chat until the app's `onEvent` returned, so a crash or a failing app gets it again instead of losing it (review L12, journal 0150)
 - secret chats: at most 16 requests wait to be accepted, a `g_a` over 256 bytes is dropped on arrival, no unbounded event queue (review L13, journal 0150)
+- build: AGENTS.md recipe for dependency bumps regenerates the verification metadata and the wrapper checksum (journal 0151)
 
 ## [0.2.1] - 2026-11-09
 

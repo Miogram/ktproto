@@ -8,6 +8,7 @@ import android.security.keystore.StrongBoxUnavailableException
 import cn.ellerotta.ktproto.client.ClientConfig
 import cn.ellerotta.ktproto.client.EncryptedPeerStorage
 import cn.ellerotta.ktproto.client.EncryptedSessionStorage
+import cn.ellerotta.ktproto.client.EncryptedUpdateStateStorage
 import cn.ellerotta.ktproto.client.FilePeerStorage
 import cn.ellerotta.ktproto.client.FileSessionStorage
 import cn.ellerotta.ktproto.client.FileUpdateStateStorage
@@ -32,22 +33,33 @@ public fun sessionFile(directory: File, name: String = "default"): File {
 /**
  * stores the session in the no-backup files directory, so auth keys are never part of backups.
  * [encrypted] sessions use aes-256-gcm with a key from [androidKeystoreKey] that never leaves the
- * keystore; an old plaintext file is encrypted on the first load
+ * keystore. a plaintext file loads as no session; [migratePlaintext] encrypts it on the first load
+ * instead, for an app that stored its sessions unencrypted before (see [EncryptedSessionStorage])
  */
-public fun androidSessionStorage(context: Context, name: String = "default", encrypted: Boolean = true): SessionStorage {
+public fun androidSessionStorage(
+    context: Context,
+    name: String = "default",
+    encrypted: Boolean = true,
+    migratePlaintext: Boolean = false,
+): SessionStorage {
     val file = sessionFile(context.noBackupFilesDir, name)
     if (!encrypted) return FileSessionStorage(file)
     val key by lazy { androidKeystoreKey("ktproto-session-$name") }
-    return EncryptedSessionStorage(file) { key }
+    return EncryptedSessionStorage(file, migratePlaintext) { key }
 }
 
 /**
  * update state file `ktproto/<name>.updates` next to the session, for
- * [cn.ellerotta.ktproto.client.UpdatesManager]; it holds counters and channel ids, no keys
+ * [cn.ellerotta.ktproto.client.UpdatesManager]. it holds the ids and access hashes of the
+ * account's channels, so [encrypted] files use aes-256-gcm under their own keystore key
+ * `ktproto-updates-<name>`; a plaintext file of an older version is encrypted on the first load
  */
-public fun androidUpdateStateStorage(context: Context, name: String = "default"): UpdateStateStorage {
+public fun androidUpdateStateStorage(context: Context, name: String = "default", encrypted: Boolean = true): UpdateStateStorage {
     val session = sessionFile(context.noBackupFilesDir, name)
-    return FileUpdateStateStorage(File(session.parentFile, "$name.updates"))
+    val file = File(session.parentFile, "$name.updates")
+    if (!encrypted) return FileUpdateStateStorage(file)
+    val key by lazy { androidKeystoreKey("ktproto-updates-$name") }
+    return EncryptedUpdateStateStorage(file, migratePlaintext = true) { key }
 }
 
 /**

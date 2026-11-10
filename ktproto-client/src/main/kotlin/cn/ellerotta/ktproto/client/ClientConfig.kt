@@ -51,4 +51,12 @@ public data class ClientConfig(
     val logger: ProtocolLogger? = null,
     val perfectForwardSecrecy: Boolean = true,
     val fileSessionIdleMillis: Long = 60_000,
-)
+) {
+    /** the generated form with the api hash hidden, so a config in a log or crash report does not carry it */
+    override fun toString(): String =
+        "ClientConfig(apiId=$apiId, apiHash=<hidden>, testMode=$testMode, dcs=$dcs, serverKeys=$serverKeys, " +
+            "defaultDcId=$defaultDcId, transport=$transport, storage=$storage, deviceModel=$deviceModel, " +
+            "systemVersion=$systemVersion, appVersion=$appVersion, systemLangCode=$systemLangCode, langPack=$langPack, " +
+            "langCode=$langCode, floodWaitThresholdSeconds=$floodWaitThresholdSeconds, session=$session, logger=$logger, " +
+            "perfectForwardSecrecy=$perfectForwardSecrecy, fileSessionIdleMillis=$fileSessionIdleMillis)"
+}

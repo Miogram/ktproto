@@ -93,7 +93,7 @@ cd ../ktproto-poc && ./gradlew :app:testSandboxDebugUnitTest :app:assembleSandbo
 | `ktproto-secret` | generated end-to-end schema of secret chats (`schema/secret.tl`, layer 144, package `cn.ellerotta.ktproto.secret`) |
 | `ktproto-session` | auth key exchange, the encrypted session actor (msg_id, seq_no, salts, acks, resends) |
 | `ktproto-client` | `TelegramClient`, `ClientConfig`, session storage (plain and encrypted), `updates()`, `UpdatesManager`, `PeerCache`, downloads, `checkPassword`, push (`registerPushDevice`, `PushNotification`), deep links (`parseTelegramLink`, `TelegramLink`), secret chats (`client.secret`: `SecretChats`, `SecretChatStorage`) |
-| `ktproto-android` | android library: `androidClientConfig`, keystore key, encrypted `androidSessionStorage`, `androidPeerStorage` and `androidSecretChatStorage`, `watchNetwork` |
+| `ktproto-android` | android library: `androidClientConfig`, keystore key, encrypted `androidSessionStorage`, `androidUpdateStateStorage`, `androidPeerStorage` and `androidSecretChatStorage`, `watchNetwork` |
 | `ktproto-testing` | `FakeCluster` (fake dcs on loopback), `FakeTelegramServer` (`rpc.on`, `push` to the last active connection, `dropConnections`), `FakeUpdates` (update boxes, dialogs, history, min group members), `FakePush` (registered devices, encrypted fcm data), `FakeSecretChats` (secret chats between accounts, qts boxes, `peer(userId)`: a simulated `FakeSecretPeer`), fixtures |
 | `integration-tests` | `AuthKeyExchangeIT`, `ClientIT` against the real test dcs |
 | `samples/r8-probe` | app calling one method, proves tree shaking |
@@ -155,6 +155,17 @@ input through the fake server and expects a discard or a typed exception, write 
 
 **add a decision record**: `docs/decisions/NNNN-title.md` with `## status`, `## context`,
 `## decision`, `## consequences`, for choices that constrain future changes
+
+**bump a dependency or plugin** (`gradle/libs.versions.toml`, the gradle wrapper)
+
+1. change the version; for the wrapper also `distributionSha256Sum` in
+   `gradle/wrapper/gradle-wrapper.properties`, from `https://services.gradle.org/distributions/gradle-<version>-bin.zip.sha256`
+2. regenerate `gradle/verification-metadata.xml`: `./gradlew --write-verification-metadata sha256 help`
+   (every resolvable configuration), then add by hand what detached configurations fetch while a
+   task runs: the `aapt2` platform jars (linux, osx, windows) of the new agp, each sha-256 computed
+   from its download on dl.google.com after its sha1 matched the published `.sha1` (journal 0151).
+   drop the components of the old version
+3. `scripts/check-all.sh --no-integration`: a verification failure names any artifact still missing
 
 ## documentation
 

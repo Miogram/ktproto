@@ -11,6 +11,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.PosixFilePermissions
 import java.security.GeneralSecurityException
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -145,12 +152,15 @@ public class FileSessionStorage(private val file: File) : SessionStorage {
  * stores the session in [file] encrypted with aes-256-gcm, for example under a non-exportable
  * android keystore [key] that wraps the file's own key. the file is `KTPE`, a format version, the
  * wrapped key, the 12 byte iv and the ciphertext with its tag; the file name is authenticated too. a file that fails to decrypt
- * (tampered, or the key is gone) loads as no session, so the user logs in again. a plaintext
- * file from [FileSessionStorage] is encrypted on the first load, a file of an older format
- * sealed again
+ * (tampered, or the key is gone) loads as no session, so the user logs in again; a file of an older
+ * format is sealed again. a plaintext file from [FileSessionStorage] loads as no session unless
+ * [migratePlaintext] is set: then it is encrypted on the first load. anyone who can write the file
+ * could otherwise plant auth keys, a user and dc addresses of their own, so only an app that really
+ * stored plaintext sessions before should turn it on, and only until its users have moved
  */
 public class EncryptedSessionStorage(
     private val file: File,
+    private val migratePlaintext: Boolean = false,
     private val key: () -> SecretKey,
 ) : SessionStorage {
     private val writer = AtomicFile(file)
@@ -159,6 +169,7 @@ public class EncryptedSessionStorage(
     override suspend fun load(): StoredSession? = withContext(Dispatchers.IO) {
         val bytes = writer.read() ?: return@withContext null
         if (!envelope.isSealed(bytes)) {
+            if (!migratePlaintext) return@withContext null
             val plain = try {
                 StoredSession.decode(bytes)
             } catch (_: TlDecodeException) {
@@ -294,27 +305,54 @@ internal class GcmEnvelope(private val fileName: String, private val key: () -> 
     }
 }
 
-/** whole-file reads and atomic replacement through a temporary file, one write at a time */
+/**
+ * whole-file reads and atomic replacement through a temporary file, one write at a time. where the
+ * file system has posix permissions the file, and the folders it creates, belong to the owner only;
+ * the bytes are on the disk (fsync) before one atomic rename replaces the old file, so a crash
+ * leaves the old file or the new one, never none or a part
+ */
 internal class AtomicFile(private val file: File) {
     private val lock = Mutex()
 
     fun read(): ByteArray? = if (file.exists()) file.readBytes() else null
 
     suspend fun write(bytes: ByteArray) {
-        lock.withLock {
-            withContext(Dispatchers.IO) {
-                file.parentFile?.mkdirs()
-                val temp = File(file.parentFile, file.name + ".tmp")
-                temp.writeBytes(bytes)
-                if (!temp.renameTo(file)) {
-                    file.delete()
-                    temp.renameTo(file)
-                }
+        lock.withLock { withContext(Dispatchers.IO) { replace(bytes) } }
+    }
+
+    private fun replace(bytes: ByteArray) {
+        val target = file.toPath().toAbsolutePath()
+        val directory = target.parent
+        val posix = "posix" in directory.fileSystem.supportedFileAttributeViews()
+        if (!Files.isDirectory(directory)) {
+            if (posix) Files.createDirectories(directory, OWNER_DIRECTORY) else Files.createDirectories(directory)
+        }
+        // the fixed name of earlier versions: a copy left by a crash, perhaps readable by others
+        Files.deleteIfExists(directory.resolve(file.name + ".tmp"))
+        // a fresh name per write, so two storages of one file never share it; created owner-only
+        val temp = if (posix) Files.createTempFile(directory, file.name + ".", ".tmp", OWNER_FILE) else Files.createTempFile(directory, file.name + ".", ".tmp")
+        try {
+            FileChannel.open(temp, StandardOpenOption.WRITE).use {
+                val buffer = ByteBuffer.wrap(bytes)
+                while (buffer.hasRemaining()) it.write(buffer)
+                it.force(true)
             }
+            try {
+                Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            Files.deleteIfExists(temp)
         }
     }
 
     suspend fun delete() {
         lock.withLock { withContext(Dispatchers.IO) { file.delete() } }
+    }
+
+    private companion object {
+        val OWNER_FILE = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
+        val OWNER_DIRECTORY = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))
     }
 }

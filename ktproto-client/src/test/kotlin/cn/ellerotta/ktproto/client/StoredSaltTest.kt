@@ -102,7 +102,9 @@ class StoredSaltTest {
         // every message sent with the stale salt before the answer came back is refused once
         val refused = badSalts(cluster)
         assertTrue(refused >= 1)
-        val fresh = storedSalts(file) { it.current != old.current && it.future.isNotEmpty() }
+        // the last of the saves: new_session_created stores the new salt with the old future salts, bad_server_salt
+        // none, get_future_salts the new ones; closing after the first left the old future salts on disk
+        val fresh = storedSalts(file) { it.current != old.current && it.future.isNotEmpty() && it.future != old.future }
         assertNotEquals(old.current, fresh.current)
         second.close()
 

@@ -8,7 +8,8 @@ import java.util.Base64
 /**
  * a telegram deep link (`tg:` uris, `t.me`, `telegram.me` and `telegram.dog` links), read by
  * [parseTelegramLink]. nothing here touches the network: usernames, hashes and slugs still have
- * to be resolved with the methods each link type names
+ * to be resolved with the methods each link type names. `toString` hides the bearer secrets (invite
+ * hashes and slugs, tokens, login codes, gift codes, proxy secrets and passwords), so a link in a log does not carry them
  *
  * see https://core.telegram.org/api/links
  */
@@ -46,13 +47,19 @@ public sealed interface TelegramLink {
     public data class PhoneNumber(val phone: String, val text: String? = null, val profile: Boolean = false) : TelegramLink
 
     /** a temporary profile token for `contacts.importContactToken`, see https://core.telegram.org/api/links#temporary-profile-links */
-    public data class ContactToken(val token: String) : TelegramLink
+    public data class ContactToken(val token: String) : TelegramLink {
+        override fun toString(): String = "ContactToken(token=<hidden>)"
+    }
 
     /** an invite hash for `messages.checkChatInvite`, see https://core.telegram.org/api/links#chat-invite-links */
-    public data class ChatInvite(val hash: String) : TelegramLink
+    public data class ChatInvite(val hash: String) : TelegramLink {
+        override fun toString(): String = "ChatInvite(hash=<hidden>)"
+    }
 
     /** a shared folder slug, see https://core.telegram.org/api/links#chat-folder-links */
-    public data class ChatFolder(val slug: String) : TelegramLink
+    public data class ChatFolder(val slug: String) : TelegramLink {
+        override fun toString(): String = "ChatFolder(slug=<hidden>)"
+    }
 
     /**
      * a message: [thread] for threads and forum topics, [comment] for a comment under a channel
@@ -78,10 +85,14 @@ public sealed interface TelegramLink {
     public data class BusinessChat(val slug: String) : TelegramLink
 
     /** a video chat or livestream, see https://core.telegram.org/api/links#video-chat-livestream-links */
-    public data class VideoChat(val username: String, val inviteHash: String? = null, val livestream: Boolean = false) : TelegramLink
+    public data class VideoChat(val username: String, val inviteHash: String? = null, val livestream: Boolean = false) : TelegramLink {
+        override fun toString(): String = "VideoChat(username=$username, inviteHash=${hidden(inviteHash)}, livestream=$livestream)"
+    }
 
     /** a conference call slug, see https://core.telegram.org/api/links#conference-links */
-    public data class Conference(val slug: String) : TelegramLink
+    public data class Conference(val slug: String) : TelegramLink {
+        override fun toString(): String = "Conference(slug=<hidden>)"
+    }
 
     /** a sticker set short name, see https://core.telegram.org/api/links#stickerset-links */
     public data class StickerSet(val slug: String) : TelegramLink
@@ -108,13 +119,19 @@ public sealed interface TelegramLink {
     public data class Boost(val chat: ChatRef) : TelegramLink
 
     /** an oauth request; [link] is the whole link, passed verbatim to `messages.requestUrlAuth`, see https://core.telegram.org/api/links#oauth-links */
-    public data class OAuth(val token: String, val link: String) : TelegramLink
+    public data class OAuth(val token: String, val link: String) : TelegramLink {
+        override fun toString(): String = "OAuth(token=<hidden>, link=<hidden>)"
+    }
 
     /** an mtproxy, see https://core.telegram.org/api/links#mtproxy-links */
-    public data class MtProxy(val server: String, val port: Int, val secret: String) : TelegramLink
+    public data class MtProxy(val server: String, val port: Int, val secret: String) : TelegramLink {
+        override fun toString(): String = "MtProxy(server=$server, port=$port, secret=<hidden>)"
+    }
 
     /** a socks5 proxy, see https://core.telegram.org/api/links#socks5-proxy-links */
-    public data class SocksProxy(val server: String, val port: Int, val user: String? = null, val password: String? = null) : TelegramLink
+    public data class SocksProxy(val server: String, val port: Int, val user: String? = null, val password: String? = null) : TelegramLink {
+        override fun toString(): String = "SocksProxy(server=$server, port=$port, user=$user, password=${hidden(password)})"
+    }
 
     /** a theme, see https://core.telegram.org/api/links#theme-links */
     public data class Theme(val slug: String) : TelegramLink
@@ -153,10 +170,14 @@ public sealed interface TelegramLink {
     public data class ChatList(val action: String) : TelegramLink
 
     /** a login code sent by telegram, see https://core.telegram.org/api/links#login-code-link */
-    public data class LoginCode(val code: String) : TelegramLink
+    public data class LoginCode(val code: String) : TelegramLink {
+        override fun toString(): String = "LoginCode(code=<hidden>)"
+    }
 
     /** a qr login token, base64url, see https://core.telegram.org/api/links#qr-code-login-links */
-    public data class QrLogin(val token: String) : TelegramLink
+    public data class QrLogin(val token: String) : TelegramLink {
+        override fun toString(): String = "QrLogin(token=<hidden>)"
+    }
 
     /** an invoice slug, see https://core.telegram.org/api/links#invoice-links */
     public data class Invoice(val slug: String) : TelegramLink
@@ -168,7 +189,9 @@ public sealed interface TelegramLink {
     public data class Passport(val parameters: Map<String, String>) : TelegramLink
 
     /** a phone ownership confirmation, see https://core.telegram.org/api/links#phone-confirmation-links */
-    public data class ConfirmPhone(val phone: String, val hash: String) : TelegramLink
+    public data class ConfirmPhone(val phone: String, val hash: String) : TelegramLink {
+        override fun toString(): String = "ConfirmPhone(phone=$phone, hash=<hidden>)"
+    }
 
     /** the premium gifting screen, see https://core.telegram.org/api/links#premium-multigift-links */
     public data class PremiumMultigift(val referrer: String? = null) : TelegramLink
@@ -177,7 +200,9 @@ public sealed interface TelegramLink {
     public data class PremiumOffer(val referrer: String? = null) : TelegramLink
 
     /** a premium gift code, see https://core.telegram.org/api/links#premium-giftcode-links */
-    public data class GiftCode(val slug: String) : TelegramLink
+    public data class GiftCode(val slug: String) : TelegramLink {
+        override fun toString(): String = "GiftCode(slug=<hidden>)"
+    }
 
     /** the main mini app of a bot, see https://core.telegram.org/api/links#main-mini-app-links */
     public data class MainWebApp(val bot: String, val startParameter: String? = null, val mode: String? = null) : TelegramLink
@@ -232,6 +257,9 @@ public fun parseTelegramLink(url: String): TelegramLink? {
         web(text, link)
     }
 }
+
+// what toString prints for a bearer secret of a link: invite hashes, tokens, codes, proxy keys
+private fun hidden(value: String?): String = if (value == null) "null" else "<hidden>"
 
 private val WEB_HOSTS = setOf("t.me", "telegram.me", "telegram.dog")
 

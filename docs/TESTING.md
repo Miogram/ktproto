@@ -125,6 +125,9 @@ exits with status 1 if anything failed
   `M1`, login, bot, fcm and logout tokens, the push secret, file bytes, exported authorizations,
   file references and access hashes, the 2fa hint and email patterns, invite links, urls, ips of
   sessions and message texts, and masks phone numbers
+- `HiddenFieldsTest.temporaryPasswordsPaymentDataEmailPatternsAndIntegrityNoncesAreHidden`
+  (journal 0151): `tmp_password`, `DataJSON.data`, `email_pattern` and `play_integrity_nonce`;
+  `first_name` and `last_name` of a contact hidden too
 - `NestingDepthTest`: `textBold` nested up to `MAX_TL_NESTING` decodes, one level more and a
   million levels (4 mb) fail with `TlDecodeException` instead of a `StackOverflowError`, two
   values near the limit side by side both decode, a nested `jsonArray` and a `pageBlockParagraph`
@@ -138,6 +141,9 @@ exits with status 1 if anything failed
 - `SecretSchemaTest`: layer 144, the bytes of `decryptedMessageActionNotifyLayer` and of the head of
   a `decryptedMessageLayer`, old service constructors still decode, file keys and ivs hidden in
   `toString`
+- `SecretHiddenFieldsTest` (journal 0151): captions, thumbnails, file names, audio titles,
+  performers and waveforms, contact names, coordinates, venue titles, addresses and ids hidden in
+  `toString`, the phone masked
 
 ### ktproto-crypto
 
@@ -366,6 +372,17 @@ simulated peer
   typed rpc errors, decoded updates, stored session encoding, updates reaching a logged in client
   without an `UpdatesManager` again after the server dropped its connection and after
   `reconnectNow`, with no call from the app (one `updates.getState` each)
+- `TelegramClientTest` home dc and saves (journal 0151): a `NETWORK_MIGRATE_999` fails the call
+  and leaves dc 2 home, in memory and in the storage, without `HomeDcChanged`; a migration whose
+  new dc answers with an rpc error moves the home dc; after a phone migration the client is ready
+  and a push of dc 1 reaches `updates()`; two saves whose first one is slow land in the order of
+  their snapshots
+- `AtomicFileTest` (journal 0151): session and secret chat files `rw-------`, a created folder
+  `rwx------`, a world readable old file and a stale temporary file of the old fixed name replaced by
+  an owner-only file, 20 concurrent writes through two writers of one file leave one whole file and
+  no temporary file
+- `EncryptedUpdateStateStorageTest` (journal 0151): no access hash in the clear, tampering, another
+  key and a renamed file load as no state, a plaintext file migrated only with `migratePlaintext`
 - `PerfectForwardSecrecyTest` against `FakeCluster`: the login belongs to the permanent key and
   survives lost temporary keys, a phone migration and a download on another dc bind keys to that
   dc's permanent key, an unknown permanent key is replaced (`AuthKeyReset`, new login), a key
@@ -376,7 +393,8 @@ simulated peer
   was closed costs `bad_server_salt` once per message sent with it and is saved, version 1 and
   version 2 session bytes still load, key creation times survive encoding (all without pfs)
 - `EncryptedSessionStorageTest`: no plaintext auth key on disk, fresh iv per save, tampering,
-  wrong key and a renamed file load as no session, plaintext migration, concurrent saves; format 2:
+  wrong key and a renamed file load as no session, a planted plaintext file loads as no session and
+  is migrated only with `migratePlaintext` (journal 0151), concurrent saves; format 2:
   the key provider called once for five saves and once for a new storage's load and save, a flipped
   bit in the wrapped key or an iv loads as no session, a format 1 file opens and is written in format 2
 - `PasswordTest`: 2fa login against `FakeCluster(password = ...)`, which verifies the srp proof
@@ -390,10 +408,16 @@ simulated peer
   `telegram.dog`, `<username>.t.me` and `tg:` spelling against its expected `TelegramLink`, unknown
   and malformed links (bad escapes, invalid utf-8, wrong hosts, reserved subdomains, bad ids, missing
   required parameters, links the page says to ignore) as null, and 20000 random strings without an exception
+- `SecretsInToStringTest` (journal 0151): `ClientConfig` hides the api hash, `TransportProxy` the
+  mtproxy secret and socks5 password, `TelegramLink` login codes, tokens, invite hashes and slugs,
+  gift codes, the phone confirmation hash and proxy secrets and passwords
 - `QrLoginTest` against `FakeCluster`, whose `acceptLoginToken` plays the scanning phone: a
   token accepted on the same dc, one for an account on another dc (home dc moves, the token is
   imported there), expired tokens replaced, and a cloud password checked after the scan on the
   new dc
+- `QrLoginTest.aTokenMovedToADcThatCannotBeReachedLeavesTheHomeDc` (journal 0151): a token
+  accepted for an account on a dc without an address fails the flow and leaves dc 2 home and stored;
+  `anAccountOnAnotherDcMovesTheHomeDc` also has a push of dc 1 reach `updates()` after the scan
 - `UploadTest` against `FakeCluster`, which checks part numbers, sizes, the big file part count
   and the authorization like the server: a 3 part file with its md5, a 21 part big file in 6
   parallel workers with equal parts, parts failing once with `500 INTERNAL` retried, a file read

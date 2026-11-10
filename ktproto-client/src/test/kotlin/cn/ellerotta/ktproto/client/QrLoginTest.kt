@@ -2,7 +2,9 @@ package cn.ellerotta.ktproto.client
 
 import cn.ellerotta.ktproto.api.functions.users.GetUsers
 import cn.ellerotta.ktproto.api.types.InputUserSelf
+import cn.ellerotta.ktproto.api.types.UpdatesTooLong
 import cn.ellerotta.ktproto.api.types.User
+import cn.ellerotta.ktproto.session.MtProtoException
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.SessionConfig
 import cn.ellerotta.ktproto.testing.FakeCluster
@@ -10,12 +12,14 @@ import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.util.Base64
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -71,6 +75,22 @@ class QrLoginTest {
         assertEquals(ClientEvent.HomeDcChanged(1), changed.await())
         assertEquals(1, client.homeDcId)
         assertEquals(5002L, client.self())
+        // dc 1's session was opened before it became home: its pushes reach the client all the same
+        val update = async { client.updates().first() }
+        delay(200)
+        cluster.dc(1).push(UpdatesTooLong)
+        assertEquals(UpdatesTooLong, withTimeout(10_000) { update.await() })
+    }
+
+    @Test
+    fun aTokenMovedToADcThatCannotBeReachedLeavesTheHomeDc() = test { cluster, client ->
+        val events = Channel<QrLogin>(Channel.UNLIMITED)
+        val login = async { runCatching { client.qrLogin().collect { events.send(it) } } }
+        val token = assertIs<QrLogin.Token>(events.receive())
+        cluster.acceptLoginToken(token.token, userId = 5004, userDc = 9)
+        assertContains(assertIs<MtProtoException>(login.await().exceptionOrNull()).message.orEmpty(), "9")
+        assertEquals(2, client.homeDcId)
+        assertEquals(2, client.config.storage.load()?.homeDcId)
     }
 
     @Test

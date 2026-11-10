@@ -17,6 +17,7 @@ import cn.ellerotta.ktproto.api.types.User
 import cn.ellerotta.ktproto.api.types.auth.SentCode
 import cn.ellerotta.ktproto.session.AuthKeyExchangeException
 import cn.ellerotta.ktproto.session.FloodWaitException
+import cn.ellerotta.ktproto.session.MtProtoException
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.SessionClosedException
 import cn.ellerotta.ktproto.testing.FakeAnswer
@@ -38,6 +39,7 @@ import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -145,6 +147,76 @@ class TelegramClientTest {
         // calls now go to dc 1 where the key is logged in
         val users = client.invoke(GetUsers(listOf(InputUserSelf)))
         assertEquals(user.id, (users.single() as User).id)
+        // dc 1's session was opened before it became home: its pushes and state are the client's all the same
+        assertEquals(ClientState.Ready, client.state.value)
+        val update = async { client.updates().first() }
+        delay(200)
+        cluster.dc(1).push(UpdatesTooLong)
+        assertEquals(UpdatesTooLong, withTimeout(10_000) { update.await() })
+        client.close()
+    }
+
+    @Test
+    fun aMigrationToADcThatCannotBeReachedLeavesTheHomeDc() = test { cluster ->
+        // a server naming a dc without an address used to leave the session there, also after a restart
+        val storage = InMemorySessionStorage()
+        val client = TelegramClient(config(cluster, storage))
+        client.connect()
+        val changes = CopyOnWriteArrayList<ClientEvent>()
+        val watcher = launch(start = CoroutineStart.UNDISPATCHED) { client.events.collect { if (it is ClientEvent.HomeDcChanged) changes += it } }
+        cluster.dc(2).rpc.on(GetNearestDc.CONSTRUCTOR_ID) { FakeAnswer.Error(303, "NETWORK_MIGRATE_999") }
+        assertContains(assertFailsWith<MtProtoException> { client.invoke(GetNearestDc) }.message.orEmpty(), "999")
+        assertEquals(2, client.homeDcId)
+        assertEquals(2, storage.load()?.homeDcId)
+        cluster.dc(2).rpc.on(GetNearestDc.CONSTRUCTOR_ID) { FakeAnswer.Result(NearestDc("NL", 2, 2)) }
+        assertEquals(2, client.invoke(GetNearestDc).thisDc)
+        assertEquals(emptyList(), changes)
+        watcher.cancel()
+        client.close()
+    }
+
+    @Test
+    fun aMigrationMovesTheHomeDcOnceTheNewDcAnswered() = test { cluster ->
+        val storage = InMemorySessionStorage()
+        val client = TelegramClient(config(cluster, storage))
+        client.connect()
+        cluster.dc(2).rpc.on(GetNearestDc.CONSTRUCTOR_ID) { FakeAnswer.Error(303, "NETWORK_MIGRATE_1") }
+        cluster.dc(1).rpc.on(GetNearestDc.CONSTRUCTOR_ID) { FakeAnswer.Error(400, "SOMETHING_INVALID") }
+        // an error of the new dc proves it as well (SESSION_PASSWORD_NEEDED after USER_MIGRATE must go on there)
+        assertEquals("SOMETHING_INVALID", assertFailsWith<RpcException> { client.invoke(GetNearestDc) }.errorMessage)
+        assertEquals(1, client.homeDcId)
+        assertEquals(1, storage.load()?.homeDcId)
+        client.close()
+    }
+
+    @Test
+    fun twoSavesLandInTheOrderOfTheirSnapshots() = runBlocking {
+        val saving = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val saved = CopyOnWriteArrayList<Long?>()
+        val storage = object : SessionStorage {
+            override suspend fun load(): StoredSession? = null
+
+            override suspend fun save(session: StoredSession) {
+                // the first save is slow, e.g. a keystore operation
+                if (session.userId == 1L) {
+                    saving.complete(Unit)
+                    gate.await()
+                }
+                saved += session.userId
+            }
+
+            override suspend fun clear() {}
+        }
+        val client = TelegramClient(ClientConfig(apiId = 1, apiHash = "hash", testMode = true, storage = storage))
+        val first = launch { client.amendSession { it.copy(userId = 1) } }
+        saving.await()
+        val second = launch { client.amendSession { it.copy(userId = 2) } }
+        delay(300)
+        gate.complete(Unit)
+        withTimeout(10_000) { listOf(first, second).forEach { it.join() } }
+        // the older snapshot used to land last and put the old state back on disk
+        assertEquals(listOf<Long?>(1, 2), saved)
         client.close()
     }
 

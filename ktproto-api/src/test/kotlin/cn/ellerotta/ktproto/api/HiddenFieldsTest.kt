@@ -9,8 +9,10 @@ import cn.ellerotta.ktproto.api.functions.auth.SignIn
 import cn.ellerotta.ktproto.api.types.Authorization
 import cn.ellerotta.ktproto.api.types.ChatInviteExported
 import cn.ellerotta.ktproto.api.types.CodeSettings
+import cn.ellerotta.ktproto.api.types.DataJSON
 import cn.ellerotta.ktproto.api.types.InputCheckPasswordSRP
 import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
+import cn.ellerotta.ktproto.api.types.InputPaymentCredentials
 import cn.ellerotta.ktproto.api.types.InputPhoneContact
 import cn.ellerotta.ktproto.api.types.Message
 import cn.ellerotta.ktproto.api.types.PasswordKdfAlgoUnknown
@@ -18,9 +20,12 @@ import cn.ellerotta.ktproto.api.types.PeerUser
 import cn.ellerotta.ktproto.api.types.SecurePasswordKdfAlgoUnknown
 import cn.ellerotta.ktproto.api.types.WebPageEmpty
 import cn.ellerotta.ktproto.api.types.account.Password
+import cn.ellerotta.ktproto.api.types.account.TmpPassword
 import cn.ellerotta.ktproto.api.types.auth.ExportedAuthorization
 import cn.ellerotta.ktproto.api.types.auth.LoginToken
 import cn.ellerotta.ktproto.api.types.auth.SentCode
+import cn.ellerotta.ktproto.api.types.auth.SentCodeTypeEmailCode
+import cn.ellerotta.ktproto.api.types.auth.SentCodeTypeFirebaseSms
 import cn.ellerotta.ktproto.api.types.auth.SentCodeTypeSms
 import cn.ellerotta.ktproto.api.types.storage.FileJpeg
 import cn.ellerotta.ktproto.api.types.upload.File
@@ -73,7 +78,7 @@ class HiddenFieldsTest {
             InputDocumentFileLocation(1, 2, bytes, "").toString(),
         )
         assertEquals(
-            "InputPhoneContact(clientId=1, phone=+7999 *** ** 67, firstName=a, lastName=b, note=null)",
+            "InputPhoneContact(clientId=1, phone=+7999 *** ** 67, firstName=<hidden>, lastName=<hidden>, note=null)",
             InputPhoneContact(1, "+7 999 123-45-67", "a", "b").toString(),
         )
     }
@@ -97,6 +102,21 @@ class HiddenFieldsTest {
         assertContains(message, "message=<hidden>")
         for (text in listOf(password, invite, session, message)) {
             for (secret in listOf("my cat", "@b.c", "@y.z", "AbCdEf", "203.0.113.7", "private words")) assertFalse(secret in text, text)
+        }
+    }
+
+    @Test
+    fun temporaryPasswordsPaymentDataEmailPatternsAndIntegrityNoncesAreHidden() {
+        assertEquals("TmpPassword(tmpPassword=<hidden>, validUntil=9)", TmpPassword(bytes, 9).toString())
+        val credentials = InputPaymentCredentials(data = DataJSON("{\"card\":\"4242\"}")).toString()
+        assertEquals("InputPaymentCredentials(save=false, data=<hidden>)", credentials)
+        assertEquals("DataJSON(data=<hidden>)", DataJSON("{\"card\":\"4242\"}").toString())
+        val email = SentCodeTypeEmailCode(emailPattern = "a***@b.c", length = 6).toString()
+        assertContains(email, "emailPattern=<hidden>")
+        val firebase = SentCodeTypeFirebaseSms(playIntegrityProjectId = 1, playIntegrityNonce = bytes, length = 5).toString()
+        assertContains(firebase, "playIntegrityNonce=<hidden>")
+        for (text in listOf(credentials, email, firebase)) {
+            for (secret in listOf("4242", "@b.c", "01020304")) assertFalse(secret in text, text)
         }
     }
 }

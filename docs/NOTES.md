@@ -430,6 +430,53 @@ there and writes its decision here
   id, and `AuthKey.toString` neither (journal 0116). msg ids, session ids and peer ids stay: they
   are what a protocol log is read for and are useless without the key or the account. Miogram's
   `LogRedaction` hides the same field names in its own log lines
+- since journal 0151 the names hidden by generated `toString` also cover `tmp_password`, `data`
+  (`DataJSON` holds payment credentials), `email_pattern`, `play_integrity_nonce`, and what a
+  secret chat message carries besides its text: `caption`, `file_name`, `first_name`,
+  `last_name`, `title`, `address`, `lat`, `long`, `venue_id`, `thumb`, `performer` and `waveform`.
+  by name and in every schema, so an api `User` prints `firstName=<hidden>` too. hiding every
+  string and bytes field not known safe was rejected: usernames, error texts, type names, mime
+  types, lang codes and device fields would go with it and the body log would no longer show what
+  was sent; the cost is that a secret field under a new name needs its name added. hand-written
+  classes hide theirs in `toString` as well: `ClientConfig.apiHash`, the mtproxy secret and socks5
+  password of `TransportProxy`, and the bearer secrets of `TelegramLink` (login codes, qr, contact
+  and oauth tokens, invite hashes and slugs of chats, folders, conferences and video chats, gift
+  codes, the phone confirmation hash, proxy secrets and passwords)
+- the home dc is stored only after a call on it worked (journal 0151): a `PHONE_`, `NETWORK_` or
+  `USER_MIGRATE_X` and qr login's `auth.loginTokenMigrateTo` used to store the named dc before the
+  dial, so a dc without an address (`NETWORK_MIGRATE_999`) left a session that failed every call,
+  also after a restart. now the call goes there and the home dc moves once that dc answered with
+  a result or an rpc error of its own (`SESSION_PASSWORD_NEEDED` after `USER_MIGRATE` or a qr
+  token must leave the password check there); a dial or transport failure leaves the old one. the
+  new dc's main session, opened before the switch, becomes the followed home session at the
+  switch (its pushes and state are the client's)
+- plaintext sessions (journal 0151): `EncryptedSessionStorage` used to take a file without the
+  `KTPE` magic as a plaintext session and seal it, so whoever could write one file into the
+  app's directory planted auth keys, a user and dc addresses of their own. it is now
+  `migratePlaintext`, off by default (also in `androidSessionStorage`): such a file loads as no
+  session and the next save replaces it. the update state is migrated from plaintext
+  (`EncryptedUpdateStateStorage`, `migratePlaintext = true` in `androidUpdateStateStorage`): it
+  holds no key and no login, a planted one costs a catch-up from a wrong point at most
+- files (journal 0151): `AtomicFile`, behind every session, update state, peer and secret chat
+  file, creates them `rw-------` and the folders it creates `rwx------` where the file system has
+  posix permissions (a jvm desktop left auth keys and chat keys readable by other users), writes
+  a temporary file of its own random name per write (the one fixed name of earlier versions was
+  shared by two storages of one file and could keep looser permissions; a leftover is deleted),
+  `fsync`s it and replaces the file with one `ATOMIC_MOVE`, so a crash leaves the old file or the
+  new one; the old fallback deleted the file before renaming. the folder is not synced: after a crash the old file may
+  come back, which is no worse than a save that did not happen. `TelegramClient` takes the
+  snapshot of a save inside its save lock, so of two saves the newer state lands last (an older
+  snapshot written last could put a logged out login back on disk). on android the update state
+  is encrypted like the peer cache, under keystore key `ktproto-updates-<name>`: it holds the ids
+  and access hashes of the joined channels
+- supply chain (journal 0151): the workflows take their actions by commit sha (the tag in a
+  comment) with `permissions: contents: read`, the wrapper checks the distribution's
+  `distributionSha256Sum`, and `gradle/verification-metadata.xml` holds sha-256 sums of every
+  dependency of a resolvable configuration, and of the platform jars of `aapt2`, which a detached
+  configuration fetches while a task runs (added by hand, journal 0151). a version bump has to
+  regenerate it (`./gradlew --write-verification-metadata sha256 help`, plus the task that
+  resolves a detached configuration if one is reported missing); in the composite build of
+  Miogram the root build's file applies instead
 - the session file lives in `noBackupFilesDir` and is written through a temp file, one write at
   a time (two concurrent saves used to share the temp file)
 - on android the session file is encrypted with aes-256-gcm under a non-exportable keystore key

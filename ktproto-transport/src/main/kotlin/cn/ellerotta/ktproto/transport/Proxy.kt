@@ -14,7 +14,10 @@ public sealed interface TransportProxy {
      * an mtproto proxy with its [secret] as a link carries it (hex or base64url): 16 bytes, `dd` and
      * 16 bytes (padded intermediate) or `ee`, 16 bytes and a domain (fake tls), see [MtProxySecret]
      */
-    public data class MtProxy(override val host: String, override val port: Int, val secret: String) : TransportProxy
+    public data class MtProxy(override val host: String, override val port: Int, val secret: String) : TransportProxy {
+        /** the secret is the proxy's key: hidden, so a proxy in a log does not carry it */
+        override fun toString(): String = "MtProxy(host=$host, port=$port, secret=<hidden>)"
+    }
 
     /** a socks5 proxy, with a [username] and [password] when it asks for them (https://www.rfc-editor.org/rfc/rfc1929) */
     public data class Socks5(
@@ -22,7 +25,10 @@ public sealed interface TransportProxy {
         override val port: Int,
         val username: String? = null,
         val password: String? = null,
-    ) : TransportProxy
+    ) : TransportProxy {
+        /** the password hidden, null when there is none */
+        override fun toString(): String = "Socks5(host=$host, port=$port, username=$username, password=${if (password == null) "null" else "<hidden>"})"
+    }
 }
 
 /**

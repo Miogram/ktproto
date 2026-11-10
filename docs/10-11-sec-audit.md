@@ -36,7 +36,7 @@ its fix is a few lines
 
 ## medium
 
-- [ ] **M1 - socket reads and writes ignore every timeout** `[run]`
+- [x] **M1 - socket reads and writes ignore every timeout** (fixed, journal 0147) `[run]`
   `ktproto-transport/.../Connection.kt:53-72`: `write` and `readExactly` block inside
   `withContext(Dispatchers.IO)`, the socket has no `soTimeout`, and `withContext` returns only
   when its block does, so a `withTimeout` around it cannot fire. reached from
@@ -53,7 +53,7 @@ its fix is a few lines
   watchdog `[once]`
   fix: close the socket when the caller is cancelled, as the connect already does (or set
   `soTimeout`), and give `MtProtoTransport.connect` one deadline over the proxy handshakes
-- [ ] **M2 - a vector's count is bounded by bytes, not by elements** `[run]`
+- [x] **M2 - a vector's count is bounded by bytes, not by elements** (fixed, journal 0148) `[run]`
   `ktproto-core/.../tl/TlReader.kt:153-156` and `:173-176`: `count > remaining` is the only
   bound, then `ArrayList<T>(count)`: 4 bytes of array per input byte before the first element
   is read. reached without authentication in `AuthKeyExchange.kt:210-212` (a plain answer of up
@@ -66,7 +66,7 @@ its fix is a few lines
   exchange runs on nearly every connection, so it repeats
   fix: `ArrayList(minOf(count, remaining / 4, 4096))` in both places; refuse a handshake answer
   longer than a few kib in `AuthKeyExchange.receive`
-- [ ] **M3 - secret chats: the messages held after a gap have no limit** `[read]`
+- [x] **M3 - secret chats: the messages held after a gap have no limit** (fixed, journal 0150) `[read]`
   `ktproto-client/.../secret/SecretChats.kt:759-763`: a message ahead of `inSeq` is appended to
   `record.held` and the whole record is encoded, sealed and written again. `:750` only drops an
   equal seq, `askForGap` (`:778-787`) only limits the resend requests
@@ -75,7 +75,7 @@ its fix is a few lines
   secret chats, until memory or the disk ends; the record is stored, so a restart does not help.
   a server that drops one message for good gets the same from honest traffic
   fix: a limit on the gap and on the held messages and bytes (a few dozen), abort the chat past it
-- [ ] **M4 - secret chats: one resend request sends up to 1000 messages under the lock of all chats** `[read]`
+- [x] **M4 - secret chats: one resend request sends up to 1000 messages under the lock of all chats** (fixed, journal 0150) `[read]`
   `SecretChats.kt:674-683`, called from `:754-757` before the gap check. `MAX_RESEND` bounds one
   request, nothing bounds how often a range is asked for. `in_seq_no` may stand still (`:793`
   only refuses a decrease), so `record.outgoing` is never trimmed (`:797`), and a `requestKey`
@@ -92,34 +92,34 @@ its fix is a few lines
 
 ### handshake, transport, session
 
-- [ ] **L2 - the handshake reports a hostile answer badly** `[read]`
+- [x] **L2 - the handshake reports a hostile answer badly** (fixed, journal 0148) `[read]`
   (`AuthKeyExchange.kt:98`, `:126-128`). the server's fingerprint list goes whole into the
   exception text (megabytes with M2's frame); an `encrypted_answer` of 16 bytes makes
   `TlReader(answerWithHash, 20)` throw `IllegalArgumentException`, which `run()` (`:71-77`)
   does not turn into `AuthKeyExchangeException`. print the count, refuse an answer under 48 bytes
-- [ ] **L3 - fake tls allocates the announced length at once** `[once]` (`FakeTls.kt:39-40`,
+- [x] **L3 - fake tls allocates the announced length at once** (fixed, journal 0147) `[once]` (`FakeTls.kt:39-40`,
   `ByteArray(count)`), up to 16 mib a frame header through an `ee` proxy; aes-ctr is malleable,
   so a flipped length bit is enough. journal 0131 fixed this for `TcpConnection` only. grow the
   buffer as `readGrowing` does
-- [ ] **L4 - a replayed packet counts as a sign of life** `[once]` (`MtProtoSession.kt:1200-1206`,
+- [x] **L4 - a replayed packet counts as a sign of life** (fixed, journal 0149) `[once]` (`MtProtoSession.kt:1200-1206`,
   `:1213-1214`, `:1280-1283`). `notFoundAgainIsFatal`, `probeSentAt` and `lastReceivedAt` are set
   before the time window and the replay check, and the replay is acknowledged again. someone who
   black-holes the connection and replays one captured packet keeps it `Connected` with calls
   hanging. touch that state only for a message that is in the window and new
-- [ ] **L5 - an unauthenticated frame resets the reconnect backoff** `[once]`
+- [x] **L5 - an unauthenticated frame resets the reconnect backoff** (fixed, journal 0149) `[once]`
   (`MtProtoSession.kt:451-454`, `:465-468`, `:480-485`). a junk frame and then `-404` on every
   connection force a temporary key exchange about every second instead of backing off to 30 s.
   reset the backoff only after a message decrypted
-- [ ] **L6 - nothing slows the socket reader down for the actor** `[once]`
+- [x] **L6 - nothing slows the socket reader down for the actor** (fixed, journal 0149) `[once]`
   (`MtProtoSession.kt:164`, `:454`): `Channel.UNLIMITED` and `trySend`. large valid frames
   replayed faster than the actor decrypts them queue without bound. not measured. a bounded
   channel, and a close after a few replays
-- [ ] **L8 - a withheld `bad_msg_notification` 16 or 17 sets the clock back** `[once]`
+- [x] **L8 - a withheld `bad_msg_notification` 16 or 17 sets the clock back** (fixed, journal 0149) `[once]`
   (`MtProtoSession.kt:1207-1211`, `:1478-1493`, `:1607`). it is exempt from the 300 s window
   (journal 0126) and acts also when `bad_msg_id` names nothing outstanding; 17 starts a new
   session. whether telegram can be made to send one was not checked. act only when the targets
   are not empty
-- [ ] **L11 - cdn calls have no deadline** `[once]` (`Cdn.kt:71`, `:153`, `:264`,
+- [x] **L11 - cdn calls have no deadline** (fixed, journal 0147) `[once]` (`Cdn.kt:71`, `:153`, `:264`,
   `Files.kt:249-257`). the fallback to the master dc runs on an exception only, so a cdn that
   completes the handshake and never answers `upload.getCdnFile` hangs the download. against
   NOTES "a broken or hostile cdn costs speed, not the file". a `withTimeout` around the call,
@@ -127,19 +127,19 @@ its fix is a few lines
 
 ### client
 
-- [ ] **L1 - the encrypted session storage takes a plaintext file** `[read]`
+- [x] **L1 - the encrypted session storage takes a plaintext file** (fixed, journal 0151) `[read]`
   (`SessionStorage.kt:161-168`). a file without the `KTPE` magic is decoded as a `StoredSession`
   and sealed under the keystore key. whoever can write one file into the app's directory (a
   path traversal elsewhere in the app, a restored data directory) plants auth keys, user id and
   dc addresses of their own: the app then runs inside the attacker's account, and without pfs
   against the attacker's server. `EncryptedPeerStorage` has no such path. make the migration a
   constructor flag, off by default
-- [ ] **L7 - the home dc is stored before it is checked** `[read]` (`TelegramClient.kt:365`,
+- [x] **L7 - the home dc is stored before it is checked** (fixed, journal 0151) `[read]` (`TelegramClient.kt:365`,
   `:515-517`, `:590`; `QrLogin.kt:60-61` `[once]`). `setHomeDc(e.dcId)` persists the id of a
   `PHONE_`, `NETWORK_` or `USER_MIGRATE_X`; only the dial after it finds no address. a server
   answering `NETWORK_MIGRATE_999` leaves a session that fails every call, also after a restart,
   until the storage is cleared `[once]`. switch and store after a call on the new dc worked
-- [ ] **L15 - files on the jvm and the order of saves** `[once]`
+- [x] **L15 - files on the jvm and the order of saves** (fixed, journal 0151) `[once]`
   - `AtomicFile` (`SessionStorage.kt:306-312`, lines `[read]`) writes with the default
     permissions, so `FileSessionStorage` and `FileSecretChatStorage` leave auth keys and chat
     keys readable by other users of a desktop; no fsync before the rename, and the fallback
@@ -152,25 +152,25 @@ its fix is a few lines
 
 ### secret chats
 
-- [ ] **L9 - `request()` replaces a chat the server names again** `[read]`
+- [x] **L9 - `request()` replaces a chat the server names again** (fixed, journal 0150) `[read]`
   (`SecretChats.kt:238-248`). `records[record.id] = record` without the `containsKey` check the
   incoming path has (`:532`): a server answering `encryptedChatWaiting` with the id of a ready
   chat replaces its keys without `wipe()` and without `ChatDiscarded`. refuse the answer and
   discard the new chat
-- [ ] **L12 - a message is acknowledged before the app can have stored it** `[once]`
+- [x] **L12 - a message is acknowledged before the app can have stored it** (fixed, journal 0150) `[once]`
   (`SecretChats.kt:773`, `:220`, `:803`). `inSeq` is saved and `messages.receivedQueue` sent
   while the message is only in a `SharedFlow` without replay: a process that dies in between,
   or an app not collecting yet, loses it for good (the server deleted it, a resend is dropped as
   repeated at `:750`). keep undelivered events in the record, or hand them to a suspending sink
   of the app before the save
-- [ ] **L13 - state that grows with what the server or the other side sends** `[once]`
+- [x] **L13 - state that grows with what the server or the other side sends** (fixed, journal 0150) `[once]`
   (`SecretChats.kt:531-538`, `:133-138`). every `encryptedChatRequested` becomes a record and a
   file, its `g_a` unchecked and of any length until `accept`; the event queue is
   `Channel.UNLIMITED`. a limit on pending requests, `g_a` of at most 256 bytes, a bounded queue
 
 ### logs
 
-- [ ] **L14 - data leakage through `toString`** `[once]`
+- [x] **L14 - data leakage through `toString`** (fixed, journal 0149, 0151) `[once]`
   - the generator hides fields by name (`KotlinGenerator.kt:447-460`) and misses `tmp_password`
     (`schema/api.tl:1032,1037`), `DataJSON.data` (payment credentials, `:993,1033-1034`),
     `email_pattern`, `play_integrity_nonce`, and of the secret schema `caption`, `file_name`,
@@ -187,7 +187,7 @@ its fix is a few lines
 
 ### build
 
-- [ ] **L16 - supply chain** `[read]`. `.github/workflows/ci.yml` and `schema.yml` take their
+- [x] **L16 - supply chain** (fixed, journal 0151) `[read]`. `.github/workflows/ci.yml` and `schema.yml` take their
   actions by tag (`actions/checkout@v4`, `gradle/actions/setup-gradle@v4`) and have no
   `permissions:` block; `gradle/wrapper/gradle-wrapper.properties` has no
   `distributionSha256Sum`; there is no `gradle/verification-metadata.xml`. the integration job

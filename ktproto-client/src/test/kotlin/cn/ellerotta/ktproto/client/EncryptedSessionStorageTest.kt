@@ -65,9 +65,21 @@ class EncryptedSessionStorageTest {
     }
 
     @Test
-    fun plaintextSessionIsMigrated() = runTest {
-        FileSessionStorage(file).save(session)
+    fun aPlantedPlaintextSessionLoadsAsNoSession() = runTest {
+        // someone who can write the app's files plants a session of their own account
+        val planted = session.copy(userId = 666, authKeys = mapOf(2 to ByteArray(256) { 6 }))
+        FileSessionStorage(file).save(planted)
         val storage = EncryptedSessionStorage(file) { key }
+        assertNull(storage.load())
+        assertEquals(planted, FileSessionStorage(file).load(), "the file is not sealed under the key")
+        storage.save(session)
+        assertEquals(session, storage.load())
+    }
+
+    @Test
+    fun plaintextSessionIsMigratedOnlyWhenAsked() = runTest {
+        FileSessionStorage(file).save(session)
+        val storage = EncryptedSessionStorage(file, migratePlaintext = true) { key }
         assertEquals(session, storage.load())
         assertEquals("KTPE", file.readBytes().copyOf(4).decodeToString())
         assertEquals(session, storage.load())

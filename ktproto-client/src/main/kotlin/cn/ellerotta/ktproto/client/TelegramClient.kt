@@ -101,7 +101,7 @@ public sealed interface ClientEvent {
  *
  * every call goes through [invoke]: the first call of each session is wrapped in
  * `invokeWithLayer(initConnection(...))`, `*_MIGRATE_X` errors move the call (and for phone, network
- * and user migrations the home dc) to the right dc, flood waits are waited out (and hold back the
+ * and user migrations, once the new dc answered, the home dc) to the right dc, flood waits are waited out (and hold back the
  * other calls of the same method meanwhile, see [ClientConfig.floodWaitThresholdSeconds]), and auth
  * keys are created per dc on demand. a logout error (`401`, e.g. `SESSION_REVOKED`) from the home
  * dc means the session was ended elsewhere: the client forgets the user and emits
@@ -113,6 +113,9 @@ public class TelegramClient(public val config: ClientConfig) {
     private val lock = Mutex()
     private val dcLocks = HashMap<Int, Mutex>()
     private val importLocks = HashMap<Int, Mutex>()
+
+    // one storage save at a time, taken before [lock]
+    private val persistLock = Mutex()
     private val sessions = HashMap<Pair<Int, Kind>, DcSession>()
     @Volatile
     private var stored = StoredSession(homeDcId = config.defaultDcId, testMode = config.testMode, dcs = config.dcs)
@@ -325,6 +328,8 @@ public class TelegramClient(public val config: ClientConfig) {
         var floodWaited = 0
         var keyResets = 0
         var reimports = 0
+        // the dc of a PHONE_, NETWORK_ or USER_MIGRATE: the home dc once it answered a call
+        var newHome: Int? = null
         while (true) {
             if (offline.value) {
                 if (!waitWhileOffline) throw SessionClosedException("disconnected")
@@ -350,8 +355,15 @@ public class TelegramClient(public val config: ClientConfig) {
                 val session = sessionFor(target, kind)
                 used = session
                 try {
-                    if (target != homeDcId && stored.userId != null && target !in stored.authorizedDcs) importAuthorization(target, session)
-                    val result = session.call(function)
+                    if (target != homeDcId && target != newHome && stored.userId != null && target !in stored.authorizedDcs) importAuthorization(target, session)
+                    val result = try {
+                        session.call(function)
+                    } catch (e: RpcException) {
+                        // an error of the dc itself, e.g. SESSION_PASSWORD_NEEDED after USER_MIGRATE, proves it as well
+                        if (target == newHome && e !is MigrateException) setHomeDc(target)
+                        throw e
+                    }
+                    if (target == newHome) setHomeDc(target)
                     afterCall(target, function, result)
                     if (kind == Kind.Main && target == homeDcId) resultListeners.forEach { it(function, result) }
                     return result
@@ -362,7 +374,8 @@ public class TelegramClient(public val config: ClientConfig) {
                 // downloads follow FILE_MIGRATE themselves so every part goes to the file's dc
                 if (kind == Kind.Download || ++migrations > MAX_MIGRATIONS) throw e
                 log("${e.errorMessage}: moving to dc ${e.dcId}")
-                if (follow && e.kind in setOf("PHONE", "NETWORK", "USER")) setHomeDc(e.dcId)
+                // stored only after the dc answered: a server naming a dc that cannot be reached must not leave the session there
+                newHome = if (follow && e.kind in setOf("PHONE", "NETWORK", "USER")) e.dcId else null
                 target = e.dcId
             } catch (e: FloodWaitException) {
                 // SLOWMODE_WAIT_X belongs to a chat and goes to the caller, like the other 420 waits that are no flood wait
@@ -464,6 +477,7 @@ public class TelegramClient(public val config: ClientConfig) {
             stored = stored.copy(userId = id, authorizedDcs = setOf(dcId), homeDcId = dcId)
             moved
         }
+        if (moved) followNewHome(dcId)
         persist()
         if (moved) eventFlow.tryEmit(ClientEvent.HomeDcChanged(dcId))
         eventFlow.tryEmit(ClientEvent.AuthorizationChanged(id))
@@ -485,8 +499,9 @@ public class TelegramClient(public val config: ClientConfig) {
         return userId
     }
 
+    // the snapshot is taken inside the storage's turn, so of two saves the newer one lands last
     private suspend fun persist() {
-        config.storage.save(lock.withLock { stored })
+        persistLock.withLock { config.storage.save(lock.withLock { stored }) }
     }
 
     /** changes the stored session with [change] and saves it, loading it from the storage first */
@@ -513,7 +528,9 @@ public class TelegramClient(public val config: ClientConfig) {
     }
 
     internal suspend fun setHomeDc(dcId: Int) {
-        lock.withLock { stored = stored.copy(homeDcId = dcId) }
+        val moved = lock.withLock { (stored.homeDcId != dcId).also { if (it) stored = stored.copy(homeDcId = dcId) } }
+        if (!moved) return
+        followNewHome(dcId)
         persist()
         eventFlow.tryEmit(ClientEvent.HomeDcChanged(dcId))
     }
@@ -705,7 +722,6 @@ public class TelegramClient(public val config: ClientConfig) {
     }
 
     private fun watch(dcSession: DcSession) {
-        val isHome = dcSession.kind == Kind.Main && dcSession.dcId == homeDcId
         dcSession.watcher = scope.launch {
             dcSession.session.sessionEvents.collect { event ->
                 when (event) {
@@ -717,21 +733,30 @@ public class TelegramClient(public val config: ClientConfig) {
                 }
             }
         }
-        if (isHome && dcSession.kind == Kind.Main) {
-            homeJob?.cancel()
-            homeJob = scope.launch {
-                launch { dcSession.session.unhandled.collect { updatesFlow.tryEmit(it) } }
-                dcSession.session.state.collect { s ->
-                    if (stateFlow.value == ClientState.Closed) return@collect
-                    stateFlow.value = when (s) {
-                        SessionState.Connected -> ClientState.Ready
-                        SessionState.Connecting -> ClientState.Connecting
-                        SessionState.Disconnected -> ClientState.Disconnected
-                        SessionState.Closed -> ClientState.Disconnected
-                    }
+        if (dcSession.kind == Kind.Main && dcSession.dcId == homeDcId) followHome(dcSession)
+    }
+
+    /** the pushes and the state of [dcSession], the main session of the home dc, become the client's */
+    @Synchronized
+    private fun followHome(dcSession: DcSession) {
+        homeJob?.cancel()
+        homeJob = scope.launch {
+            launch { dcSession.session.unhandled.collect { updatesFlow.tryEmit(it) } }
+            dcSession.session.state.collect { s ->
+                if (stateFlow.value == ClientState.Closed) return@collect
+                stateFlow.value = when (s) {
+                    SessionState.Connected -> ClientState.Ready
+                    SessionState.Connecting -> ClientState.Connecting
+                    SessionState.Disconnected -> ClientState.Disconnected
+                    SessionState.Closed -> ClientState.Disconnected
                 }
             }
         }
+    }
+
+    /** after the home dc moved to [dcId]: its main session, opened while it was not home yet, is followed now */
+    private suspend fun followNewHome(dcId: Int) {
+        lock.withLock { sessions[dcId to Kind.Main] }?.let { followHome(it) }
     }
 
     /**
