@@ -148,5 +148,6 @@ a complete compose app using the library lives in the separate Miogram repositor
 - [AGENTS.md](AGENTS.md): rules and next steps for contributors
 - [docs/PLAN.md](docs/PLAN.md), [docs/PROGRESS.md](docs/PROGRESS.md)
 - [docs/TESTING.md](docs/TESTING.md), [docs/NOTES.md](docs/NOTES.md)
+- [docs/10-11-sec-audit.md](docs/10-11-sec-audit.md): open findings of the security review of 10 november 2026
 - [docs/decisions](docs/decisions), [docs/journal](docs/journal)
 - [CHANGELOG.md](CHANGELOG.md)

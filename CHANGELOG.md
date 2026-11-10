@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `docs/10-11-sec-audit.md`: the findings of the security review of 10 november 2026, each with its place, attack and fix and a box to tick: 4 medium (socket reads no timeout reaches, a vector count that allocates four times a frame before authentication, and two ways for the other side of a secret chat to stall or fill the client) and 15 low; nothing is fixed yet (journal 0146)
+
 ## [0.2.1] - 2026-11-09
 
 ### Added

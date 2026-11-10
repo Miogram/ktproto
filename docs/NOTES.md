@@ -317,7 +317,9 @@ see [decisions/](decisions/) for ADRs
 
 ## security review
 
-done for every module before the first release
+done for every module before the first release. the review of 10 november 2026 and its open
+findings (4 medium, 15 low) are in [10-11-sec-audit.md](10-11-sec-audit.md); a fix ticks its box
+there and writes its decision here
 
 - key exchange: nonce, server_nonce and new_nonce hashes compared in constant time, answer
   hash and padding of `encrypted_answer` checked, dh_prime, g, g_a and g_b checked as in the

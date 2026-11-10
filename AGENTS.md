@@ -99,7 +99,7 @@ cd ../ktproto-poc && ./gradlew :app:testSandboxDebugUnitTest :app:assembleSandbo
 | `samples/r8-probe` | app calling one method, proves tree shaking |
 | `build-logic` | convention plugins (`ktproto.version` generates `KtprotoVersion` from `gradle.properties` and git) and the tl parser and generator (`cn/ellerotta/ktproto/build/tl`) |
 | `schema/` | the tl schemas, updated by `scripts/update-schema.py`; `source.txt` pins the api schema url while a layer is not on core.telegram.org |
-| `docs/` | `PLAN.md`, `PROGRESS.md`, `ARCHITECTURE.md`, `PROTOCOL.md`, `TESTING.md`, `NOTES.md`, `decisions/`, `journal/` |
+| `docs/` | `PLAN.md`, `PROGRESS.md`, `ARCHITECTURE.md`, `PROTOCOL.md`, `TESTING.md`, `NOTES.md`, `10-11-sec-audit.md` (open findings of the security review of 10 november 2026), `decisions/`, `journal/` |
 
 ## how the client works, in one paragraph
 
