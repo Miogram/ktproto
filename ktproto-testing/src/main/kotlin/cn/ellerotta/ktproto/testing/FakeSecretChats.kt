@@ -168,14 +168,14 @@ public class FakeSecretChats internal constructor(
 
     override fun qts(authKeyId: Long): Int = account(authKeyId)?.let { qtsOf(it) } ?: 0
 
-    override fun since(authKeyId: Long, qts: Int): Pair<List<TypeEncryptedMessage>, List<TypeUpdate>> {
-        val user = account(authKeyId) ?: return emptyList<TypeEncryptedMessage>() to emptyList()
+    override fun since(authKeyId: Long, qts: Int): Triple<List<TypeEncryptedMessage>, List<TypeUpdate>, Int> {
+        val user = account(authKeyId) ?: return Triple(emptyList(), emptyList(), 0)
         return synchronized(lock) {
             val box = boxes.getOrPut(user) { Box() }
             box.messages.removeAll { it.first <= qts }
             val missed = box.missed.toList()
             box.missed.clear()
-            box.messages.map { it.second } to missed
+            Triple(box.messages.map { it.second }, missed, box.qts)
         }
     }
 

@@ -179,6 +179,50 @@ not come back); ktproto-client 229, 0 failed; ktproto-android 8 (testDebugUnitTe
 the 3a numbers above were taken before this addendum; it changes nothing on a working
 connection (the keys are within their lifetime, the app's storage keeps them)
 
+## addendum 2: connect waits for the first answered call (0.4.1)
+
+the app's `:data:ktproto` tests after 0.4.0 failed twice: `OutgoingQueueTest.aColdStartWhoseClientReadsItsSessionLateStillSends`
+(`UnknownPeerException: unknown dialog u5242` for the own chat right after `connect`) and
+`SecretChatsRepositoryTest.aRestartKeepsTheChatAndItsMessages` (90 s timeout after a restart). the first comes from this change: a
+`connect` with a known config returned as soon as the tcp connection was up, before the new connection had carried a call, and
+the peer cache learns the account from the first result (before, `help.getConfig`), so it had no owner yet and answered nothing.
+the same window could lose a push (telegram sends updates to the connection that last carried a call), which was the suspicion
+for the second; the fix below did not make it pass. a bisect in one run (a temporary copy of the test with the stored config and
+temporary keys cleared before the restart, and a 20 s limit per step) settled it: the old path passed in 0.5 s, the stored one
+stuck at "after the restart" although the client received alice's push while its catch-up `updates.getDifference` was in flight.
+the fake server was at fault: `FakeUpdates.difference` took the encrypted messages (`QtsBox.since`) and the state's qts in two
+steps under the secret chats' lock, so a message relayed in between was counted in the qts but not sent, and the client
+rightly dropped the push as already seen. telegram's difference is one snapshot; `QtsBox.since` now returns the messages, the
+missed updates and the qts together. 0153 only exposed it: a `connect` that no longer waits for `help.getConfig` lets the test's
+push overlap the catch-up
+
+`connect` with a known config, while logged in, now returns once the home dc answered (a result or an rpc error) the catch-up's
+call on the new connection, at most `answerTimeoutMillis` (7 s); the answer goes through the result listeners first, so the peer
+cache knows the account. without a login it still returns when the connection is up. a cold start still skips the key exchange,
+the binding and the `help.getConfig` round trip; what the app waits for is now the first answer (257 ms median on the 3a above)
+instead of the tcp connect. the 3a table was measured before this addendum: the first answer does not move, the first
+`messages.Dialogs` may come up to one round trip later, not measured again
+
+```
+/tmp/miogram-gradle.sh --continue :data:ktproto:testDebugUnitTest --tests '*OutgoingQueueTest' --tests '*SecretChatsRepositoryTest'
+  :ktproto:ktproto-client:test --tests '*TelegramClientTest' --tests '*UpdatesManagerTest' --tests '*PerfectForwardSecrecyTest' --tests '*StoredSaltTest'
+ktproto-client: TelegramClientTest 32, UpdatesManagerTest 33, PerfectForwardSecrecyTest 4, StoredSaltTest 6, 0 failed
+app OutgoingQueueTest 12, 0 failed (aColdStartWhoseClientReadsItsSessionLateStillSends passes)
+app SecretChatsRepositoryTest 8, 1 failed: aRestartKeepsTheChatAndItsMessages, 90 s timeout as before
+  the connect fix alone; the fake server's difference was the cause (above)
+
+bisect, with the temporary test copy:
+/tmp/miogram-gradle.sh --continue :data:ktproto:testDebugUnitTest --tests 'app.miogram.SecretChatsRepositoryTest.aRestartKeepsTheChatAndItsMessages*'
+aRestartKeepsTheChatAndItsMessages: failed, "stuck at after the restart"; aRestartKeepsTheChatAndItsMessagesOldPath: passed, 0.5 s
+
+after the fake fix (two runs before it failed to compile while QtsBox.since got its return type):
+/tmp/miogram-gradle.sh --continue :data:ktproto:testDebugUnitTest --tests 'app.miogram.SecretChatsRepositoryTest'
+  :ktproto:ktproto-client:test --tests '*SecretChat*' --tests '*UpdatesManagerTest'
+app SecretChatsRepositoryTest 9 (with the temporary copy), 0 failed: aRestartKeepsTheChatAndItsMessages 1.8 s, the old path 1.3 s
+ktproto-client SecretChatsTest 10, SecretChatsLimitsTest 8, SecretChatsEdgeTest 5, SecretChatStorageTest 5, UpdatesManagerTest 33, 0 failed
+the temporary copy and its step prints are removed again
+```
+
 ## left
 
 - the server time offset is not stored: a phone whose clock is off by more than telegram's

@@ -441,8 +441,12 @@ public class FakeUpdates internal constructor(
     private fun difference(request: GetDifference, authKeyId: Long) = synchronized(lock) {
         differenceRequests += request.pts
         val missing = events.filter { it.pts > request.pts }
-        // the qts passed acknowledges the encrypted messages up to it, https://core.telegram.org/api/end-to-end#working-with-an-update-box
-        val (encrypted, secretUpdates) = qtsBox?.since(authKeyId, request.qts) ?: (emptyList<TypeEncryptedMessage>() to emptyList())
+        // the qts passed acknowledges the encrypted messages up to it, https://core.telegram.org/api/end-to-end#working-with-an-update-box;
+        // the state's qts comes from the same snapshot, else a message relayed in between would be counted but not sent
+        val box = qtsBox?.since(authKeyId, request.qts)
+        val encrypted = box?.first.orEmpty()
+        val secretUpdates = box?.second.orEmpty()
+        val qtsNow = box?.third ?: qts
         when {
             missing.isEmpty() && tooLongChannels.isEmpty() && encrypted.isEmpty() && secretUpdates.isEmpty() -> DifferenceEmpty(date = now(), seq = seq)
             pts - request.pts > tooLongAfter -> DifferenceTooLong(pts)
@@ -455,9 +459,9 @@ public class FakeUpdates internal constructor(
                     val tooLong = tooLongChannels.toList()
                     tooLongChannels.clear()
                     val chats = tooLong.mapNotNull { channels[it.channelId] }.map(::channelOf)
-                    Difference(messages, encrypted, others + tooLong + secretUpdates, chats, users, state(authKeyId))
+                    Difference(messages, encrypted, others + tooLong + secretUpdates, chats, users, State(pts = pts, qts = qtsNow, date = now(), seq = seq, unreadCount = 0))
                 } else {
-                    val intermediate = State(pts = slice.last().pts, qts = qtsOf(authKeyId), date = now(), seq = seq, unreadCount = 0)
+                    val intermediate = State(pts = slice.last().pts, qts = qtsNow, date = now(), seq = seq, unreadCount = 0)
                     DifferenceSlice(messages, encrypted, others + secretUpdates, emptyList(), users, intermediate)
                 }
             }
@@ -510,8 +514,9 @@ internal interface QtsBox {
     fun qts(authKeyId: Long): Int
 
     /**
-     * the encrypted messages after [qts] and the secret chat updates no push reached, for
-     * `updates.getDifference`; the messages up to [qts] count as acknowledged
+     * the encrypted messages after [qts], the secret chat updates no push reached and the box's qts
+     * they lead to, taken in one step for `updates.getDifference` (a message relayed meanwhile is in
+     * both or in neither); the messages up to [qts] count as acknowledged
      */
-    fun since(authKeyId: Long, qts: Int): Pair<List<TypeEncryptedMessage>, List<TypeUpdate>>
+    fun since(authKeyId: Long, qts: Int): Triple<List<TypeEncryptedMessage>, List<TypeUpdate>, Int>
 }

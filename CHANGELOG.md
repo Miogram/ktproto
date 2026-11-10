@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- client: a connect with a stored config, while logged in, returns once the home dc answered the catch-up call on the new connection (at most answerTimeoutMillis), so the peer cache knows the account and updates go to the new connection; 0.4.0 returned when tcp was up and the app's first send to its own chat failed with an unknown peer (journal 0153)
+- testing: FakeUpdates builds updates.getDifference from one snapshot of the qts box, so an encrypted message relayed during a difference is no longer counted in its qts without being sent (journal 0153)
+
 ## [0.4.0] - 2026-11-10
 
 ### Changed
