@@ -33,6 +33,10 @@ public class FakeCall internal constructor(
     /** the msg_id of the request, for answers that name it */
     public var messageId: Long = 0L
         internal set
+
+    /** the session_id of the calling session */
+    public var sessionId: Long = 0L
+        internal set
 }
 
 /** api methods of the fake server, keyed by constructor number */

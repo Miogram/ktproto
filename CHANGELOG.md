@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- client: downloads spread their parts over four download sessions of the dc, keep 8 parts in flight by default and ask for 512 kb parts once they arrive at 1 mb/s or more (128 kb below 256 kb/s); cdn parts use four sessions per cdn dc, and `upload.getCdnFileHashes`/`upload.reuploadCdnFile` go to the master dc's main session; a 70 mb file on a pixel 3a went from 2.8 to 12 mb/s (journal 0152)
+
+### Security
+
+- client: a cdn `request_token` over 512 bytes is refused and the parts of a file share one cdn reupload at a time; each cdn session has its own msg_id generator; a file part longer than asked for, or short before the known size, fails the download (journal 0152)
+
 ## [0.3.0] - 2026-11-10
 
 ### Changed

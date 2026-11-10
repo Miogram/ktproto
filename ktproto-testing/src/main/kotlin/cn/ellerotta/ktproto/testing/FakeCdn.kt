@@ -41,8 +41,11 @@ public class FakeCdn internal constructor(private val file: ByteArray) : AutoClo
         FileHash(offset = start.toLong(), limit = end - start, hash = sha256(file.copyOfRange(start, end)))
     }
 
-    /** offsets of hash ranges the cdn does not have; parts touching them get `upload.cdnFileReuploadNeeded` */
+    /** offsets of hash ranges the cdn does not have; parts touching them get `upload.cdnFileReuploadNeeded`, a reupload brings back the whole file */
     public val missingRanges: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+
+    /** the size of the `request_token`s the cdn hands out with `upload.cdnFileReuploadNeeded` */
+    @Volatile public var requestTokenSize: Int = 16
 
     /** part offsets the cdn answers with one flipped byte */
     public val tamperedOffsets: MutableSet<Long> = ConcurrentHashMap.newKeySet()
@@ -64,7 +67,7 @@ public class FakeCdn internal constructor(private val file: ByteArray) : AutoClo
             val start = minOf(call.offset, file.size.toLong()).toInt()
             val end = minOf(start + call.limit, file.size)
             if (missingRanges.any { it < end && it + HASH_RANGE > start }) {
-                val token = Random.nextBytes(16)
+                val token = Random.nextBytes(requestTokenSize)
                 requestTokens[token.toHex()] = start.toLong() until end.toLong()
                 return@on FakeAnswer.Result(CdnFileReuploadNeeded(token))
             }
@@ -86,7 +89,7 @@ public class FakeCdn internal constructor(private val file: ByteArray) : AutoClo
     internal fun reupload(token: ByteArray, requestToken: ByteArray): FakeAnswer {
         if (!token.contentEquals(fileToken)) return FakeAnswer.Error(400, "FILE_TOKEN_INVALID")
         val range = requestTokens.remove(requestToken.toHex()) ?: return FakeAnswer.Error(400, "REQUEST_TOKEN_INVALID")
-        missingRanges.removeIf { it <= range.last && it + HASH_RANGE > range.first }
+        missingRanges.clear()
         reuploads.incrementAndGet()
         return vector(hashes.filter { it.offset <= range.last && it.offset + it.limit > range.first })
     }

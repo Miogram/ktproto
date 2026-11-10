@@ -46,7 +46,10 @@ internal class CdnCheckException(message: String) : MtProtoException(message)
 /**
  * the parts of one file redirected to a cdn dc by `upload.fileCdnRedirect`: fetched with
  * `upload.getCdnFile`, decrypted with aes-256-ctr and checked against the sha-256 hashes from
- * the master dc [masterDc] before they are returned
+ * the master dc [masterDc] before they are returned. the hashes and reuploads are asked for on the
+ * master dc's main session, as telegram android does (`FileLoadOperation.requestFileOffsets`,
+ * `ConnectionTypeGeneric`): on the download sessions telegram answered every
+ * `upload.getCdnFileHashes` with `VOLUME_LOC_NOT_FOUND`
  *
  * see https://core.telegram.org/cdn
  */
@@ -57,6 +60,11 @@ internal class CdnDownload(
 ) {
     private val hashes = ConcurrentHashMap<Long, FileHash>()
 
+    // one reupload at a time: the parts that met a missing file meanwhile ask the cdn again after it
+    private val reuploadLock = Mutex()
+
+    @Volatile private var reuploadsDone = 0
+
     init {
         add(redirect.fileHashes)
     }
@@ -65,11 +73,15 @@ internal class CdnDownload(
         more.forEach { hashes[it.offset] = it }
     }
 
-    /** the checked plaintext of [limit] bytes at [offset]; a short part ends the file of [size] (null if unknown) */
-    suspend fun part(offset: Long, limit: Int, size: Long?): ByteArray {
+    /** whether [other] sends the same file to the same cdn dc as this download's redirect */
+    fun follows(other: FileCdnRedirect): Boolean = other.dcId == redirect.dcId && other.fileToken.contentEquals(redirect.fileToken)
+
+    /** the checked plaintext of [limit] bytes at [offset], asked for on cdn session [lane]; a short part ends the file of [size] (null if unknown) */
+    suspend fun part(offset: Long, limit: Int, size: Long?, lane: Int): ByteArray {
         var reuploads = 0
         while (true) {
-            when (val answer = client.cdnConnections().invoke(redirect.dcId, GetCdnFile(redirect.fileToken, offset, limit))) {
+            val done = reuploadsDone
+            when (val answer = client.cdnConnections().invoke(redirect.dcId, GetCdnFile(redirect.fileToken, offset, limit), lane)) {
                 is CdnFile -> {
                     if (answer.bytes.size > limit) throw CdnCheckException("cdn part at $offset is longer than $limit bytes")
                     val plain = decrypt(answer.bytes, offset)
@@ -77,8 +89,16 @@ internal class CdnDownload(
                     return plain
                 }
                 is CdnFileReuploadNeeded -> {
+                    // the token goes to the master dc's main session: a cdn must not fill it
+                    if (answer.requestToken.size > MAX_REQUEST_TOKEN_BYTES) throw CdnCheckException("cdn request token of ${answer.requestToken.size} bytes")
                     if (++reuploads > MAX_REUPLOADS) throw CdnCheckException("cdn part at $offset still missing after a reupload")
-                    add(client.invokeOn(masterDc, ReuploadCdnFile(redirect.fileToken, answer.requestToken), TelegramClient.Kind.Download))
+                    reuploadLock.withLock {
+                        // a reupload that ended since this part asked brought the file back to the cdn
+                        if (reuploadsDone == done) {
+                            add(client.invokeOn(masterDc, ReuploadCdnFile(redirect.fileToken, answer.requestToken), TelegramClient.Kind.Main))
+                            reuploadsDone++
+                        }
+                    }
                 }
             }
         }
@@ -121,25 +141,30 @@ internal class CdnDownload(
     }
 
     private suspend fun hashesFrom(position: Long): List<FileHash> =
-        client.invokeOn(masterDc, GetCdnFileHashes(redirect.fileToken, position), TelegramClient.Kind.Download).filter { it.offset >= position }
+        client.invokeOn(masterDc, GetCdnFileHashes(redirect.fileToken, position), TelegramClient.Kind.Main).filter { it.offset >= position }
 
-    private companion object {
+    companion object {
         const val MAX_REUPLOADS = 3
+
+        // a bound of our own: the token is opaque, and it goes to the main session of the master dc
+        const val MAX_REQUEST_TOKEN_BYTES = 512
     }
 }
 
 /**
  * cdn dc connections of a client: their own keys (checked against `help.getCdnConfig`), no user
- * data, no updates. a session without a call for [ClientConfig.fileSessionIdleMillis] is closed
- * like a download session; its key stays in memory, so the next call only reconnects
+ * data, no updates. like the download sessions of a dc, a cdn dc has several sessions (lanes) on
+ * one key that the parts of a file take turns on. a session without a call for
+ * [ClientConfig.fileSessionIdleMillis] is closed like a download session; its key stays in
+ * memory, so the next call only reconnects
  */
 internal class CdnConnections(private val client: TelegramClient) : AutoCloseable {
     private val random = SecureRandomSource()
     private val lock = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    // changed under lock, read without it by close
-    private val sessions = ConcurrentHashMap<Int, CdnSession>()
+    // changed under lock, read without it by close; keyed by cdn dc and lane
+    private val sessions = ConcurrentHashMap<Pair<Int, Int>, CdnSession>()
     private val authKeys = ConcurrentHashMap<Int, CdnAuthKey>()
     private var reaper: Job? = null
     private var addresses: List<DcAddress> = emptyList()
@@ -150,58 +175,62 @@ internal class CdnConnections(private val client: TelegramClient) : AutoCloseabl
     internal var callTimeoutMillis: Long = CALL_TIMEOUT_MILLIS
 
     /**
-     * calls [function] on cdn dc [dcId]; a key the cdn forgot (-404) is replaced once. a call that
+     * calls [function] on session [lane] of cdn dc [dcId]; a key the cdn forgot (-404) is replaced once. a call that
      * takes longer than [callTimeoutMillis] throws [MtProtoException], a cdn failure like any other
      */
-    suspend fun <R : Any> invoke(dcId: Int, function: TlFunction<R>): R {
+    suspend fun <R : Any> invoke(dcId: Int, function: TlFunction<R>, lane: Int = 0): R {
         val timeout = callTimeoutMillis
-        return withTimeoutOrNull(timeout) { invokeNow(dcId, function) }
+        return withTimeoutOrNull(timeout) { invokeNow(dcId to lane, function) }
             ?: throw MtProtoException("cdn dc $dcId did not answer within $timeout ms")
     }
 
-    private suspend fun <R> invokeNow(dcId: Int, function: TlFunction<R>): R {
+    private suspend fun <R> invokeNow(lane: Pair<Int, Int>, function: TlFunction<R>): R {
         var resets = 0
         while (true) {
-            val session = session(dcId)
+            val session = session(lane)
             try {
                 return session.call(function)
             } catch (e: TransportErrorException) {
                 if (e.code != 404 || ++resets > 1) throw e
-                drop(dcId, session, forgetKey = true)
+                drop(lane, session, forgetKey = true)
             } catch (e: SessionClosedException) {
                 if (++resets > 1) throw e
-                drop(dcId, session, forgetKey = false)
+                drop(lane, session, forgetKey = false)
             } finally {
                 session.release()
             }
         }
     }
 
-    private suspend fun drop(dcId: Int, session: CdnSession, forgetKey: Boolean) {
+    private suspend fun drop(lane: Pair<Int, Int>, session: CdnSession, forgetKey: Boolean) {
         val removed = lock.withLock {
-            if (forgetKey) authKeys.remove(dcId, session.key)
-            sessions.remove(dcId, session)
+            if (forgetKey) authKeys.remove(lane.first, session.key)
+            sessions.remove(lane, session)
         }
         if (removed) session.session.close()
     }
 
     // the returned session counts the call; CdnSession.release ends it
-    private suspend fun session(dcId: Int): CdnSession = lock.withLock {
-        sessions[dcId]?.let {
+    private suspend fun session(lane: Pair<Int, Int>): CdnSession = lock.withLock {
+        sessions[lane]?.let {
             it.calls.incrementAndGet()
             return@withLock it
         }
+        val dcId = lane.first
         val config = client.config
         val addresses = cdnAddresses(dcId)
         val dialer = Dialer({ client.viaProxy(addresses) }, { client.connectTo(it) }, log = { config.logger?.log(it) })
         val key = authKeys[dcId] ?: newAuthKey(dcId, dialer).also { authKeys[dcId] = it }
-        val session = MtProtoSession(key.authKey, key.serverSalt, key.messageIds, random, dialer::dial, config.session, config.logger, connectionInit = connectionInit)
+        // each lane counts its own msg_ids (a new session of one lane resets them), synced to the server time of the key
+        // exchange: an id of the key's generator carries that time, and a synced generator keeps the replay window
+        val messageIds = MessageIdGenerator().apply { syncWithServerMessageId(key.messageIds.next()) }
+        val session = MtProtoSession(key.authKey, key.serverSalt, messageIds, random, dialer::dial, config.session, config.logger, connectionInit = connectionInit)
         session.start()
         val idle = config.fileSessionIdleMillis
         if (reaper == null && idle > 0) reaper = scope.launch { closeIdle(idle) }
         CdnSession(session, key).also {
             it.calls.incrementAndGet()
-            sessions[dcId] = it
+            sessions[lane] = it
         }
     }
 
@@ -224,11 +253,11 @@ internal class CdnConnections(private val client: TelegramClient) : AutoCloseabl
             delay(maxOf(idle / 4, MIN_IDLE_CHECK_MILLIS))
             val now = System.currentTimeMillis()
             val closed = lock.withLock {
-                val idleDcs = sessions.filterValues { it.calls.get() == 0 && now - it.idleSince >= idle }.keys
-                idleDcs.associateWith { sessions.remove(it) }
+                val idleLanes = sessions.filterValues { it.calls.get() == 0 && now - it.idleSince >= idle }.keys
+                idleLanes.associateWith { sessions.remove(it) }
             }
-            closed.forEach { (dcId, session) ->
-                client.config.logger?.log("closing the idle session of cdn dc $dcId")
+            closed.forEach { (lane, session) ->
+                client.config.logger?.log("closing the idle session ${lane.second} of cdn dc ${lane.first}")
                 session?.session?.close()
             }
         }

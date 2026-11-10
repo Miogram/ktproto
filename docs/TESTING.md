@@ -449,7 +449,17 @@ simulated peer
   key (one `req_pq_multi`), a cdn that never answers `upload.getCdnFile` left for the master dc
   after the call deadline (2 s in the test, journal 0147); with two small slots a third file
   waits until the first two are collected, the queues kept per dc and size and made anew when a
-  limit changes
+  limit changes. a 12 mb file of odd size whose parts take 150 ms each on the server
+  (`FakeCluster.downloadPartDelayMillis`) comes byte for byte, in 128 kb parts first and 512 kb
+  parts at 512 kb offsets once they arrive at 1 mb/s, the parts tiling the file once, from four
+  sessions (`FakeCluster.downloadSessions`) answered at the same time (`maxActiveDownloads`); the
+  same file with a 500, a -503 then `FLOOD_WAIT_1`, a dropped connection and an expired file
+  reference on the way still assembles byte for byte; `DownloadPace` on a fake clock turns fast
+  at 1.25 mb/s, stays fast at 512 kb/s and slows at 128 kb/s (journal 0152); the whole file
+  missing on the cdn costs one reupload for all parts in flight (`FakeCdn.reupload` brings the
+  whole file back), a 513 byte `request_token` (`FakeCdn.requestTokenSize`) is refused and the
+  part comes from the master dc, and a master dc part longer than its limit or short before the
+  known size fails the download (journal 0152)
 - `ProxyTest` over `FakeSocks5Proxy`: a proxy in the config, `useProxy` on and off while
   connected, `pingProxy` through a working and a closed proxy, and through a socks5 and an `ee`
   tarpit: `TransportClosedException` within its 1 s timeout, not after the tarpit's 10 s

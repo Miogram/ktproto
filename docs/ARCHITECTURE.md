@@ -220,10 +220,11 @@ and saved at most once a second and on `close`
 ```
 downloadFile --parts in order--> FilePart flow
    | up to 8 parts in flight (async in a supervisor scope, a semaphore, awaited in order)
+   | 128 kb parts, 512 kb ones while DownloadPace measures 1 mb/s or more over the last 2 s
    +--> Download: shared dc (FILE_MIGRATE), location (refresh), cdn state
-          +--> invokeOn(dc, upload.getFile, Kind.Download) --> download session (media address first)
-          +--> CdnDownload --> CdnConnections (client extension) --> cdn session (own keys, no user)
-                  hashes, reuploads --> invokeOn(master dc, ...)
+          +--> invokeOn(dc, upload.getFile, Kind.Download..Download4) --> four download sessions, part i on session i % 4 (media address first)
+          +--> CdnDownload --> CdnConnections (client extension) --> four cdn sessions on one key (own keys, no user)
+                  hashes, reuploads --> invokeOn(master dc, ..., Kind.Main)
 ```
 
 every session dials its dc through a `Dialer` over the candidate addresses (ipv4 before ipv6,

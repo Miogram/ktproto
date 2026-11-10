@@ -43,9 +43,11 @@ import cn.ellerotta.ktproto.crypto.constantTimeEquals
 import cn.ellerotta.ktproto.crypto.toFixedBytes
 import cn.ellerotta.ktproto.crypto.unsignedBigInteger
 import cn.ellerotta.ktproto.tl.TlWriter
+import kotlinx.coroutines.delay
 import java.math.BigInteger
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 
 /**
@@ -97,6 +99,20 @@ public class FakeCluster(
 
     /** offsets of the `upload.getFile` calls that returned data, in the order they were answered */
     public val downloadedOffsets: MutableList<Long> = java.util.concurrent.CopyOnWriteArrayList()
+
+    /** limits of the `upload.getFile` calls that returned data, in the order they were answered */
+    public val downloadedLimits: MutableList<Int> = java.util.concurrent.CopyOnWriteArrayList()
+
+    /** the session_ids that `upload.getFile` calls of the fake document came from */
+    public val downloadSessions: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+
+    /** how long each `upload.getFile` of the fake document takes before it is answered, like a file server reading a part */
+    @Volatile public var downloadPartDelayMillis: Long = 0
+
+    private val activeDownloads = AtomicInteger()
+
+    /** the most `upload.getFile` calls of the fake document that were being answered at once */
+    public val maxActiveDownloads: AtomicInteger = AtomicInteger()
 
     /** the valid `file_reference` of the fake document, empty until [expireFileReference] */
     @Volatile public var fileReference: ByteArray = ByteArray(0)
@@ -340,20 +356,29 @@ public class FakeCluster(
             (call.location as? InputEncryptedFileLocation)?.let { return@on with(secretChats) { download(it, call.offset, call.limit, call.precise) } }
             val location = call.location as? InputDocumentFileLocation ?: return@on FakeAnswer.Error(400, "LOCATION_INVALID")
             if (location.id != FILE_ID) return@on FakeAnswer.Error(400, "FILE_ID_INVALID")
-            if (server.dcId != fileDcId) return@on FakeAnswer.Error(303, "FILE_MIGRATE_$fileDcId")
-            if (!location.fileReference.contentEquals(fileReference)) {
-                val expired = expiredReferences.any { it.contentEquals(location.fileReference) }
-                return@on FakeAnswer.Error(400, if (expired) "FILE_REFERENCE_EXPIRED" else "FILE_REFERENCE_INVALID")
+            downloadSessions += sessionId
+            val active = activeDownloads.incrementAndGet()
+            maxActiveDownloads.accumulateAndGet(active) { a, b -> maxOf(a, b) }
+            try {
+                if (downloadPartDelayMillis > 0) delay(downloadPartDelayMillis)
+                if (server.dcId != fileDcId) return@on FakeAnswer.Error(303, "FILE_MIGRATE_$fileDcId")
+                if (!location.fileReference.contentEquals(fileReference)) {
+                    val expired = expiredReferences.any { it.contentEquals(location.fileReference) }
+                    return@on FakeAnswer.Error(400, if (expired) "FILE_REFERENCE_EXPIRED" else "FILE_REFERENCE_INVALID")
+                }
+                fileRangeError(call.offset, call.limit, call.precise)?.let { return@on FakeAnswer.Error(400, it) }
+                if (failDownloadOffsetsOnce.remove(call.offset)) return@on FakeAnswer.Error(500, "INTERNAL")
+                downloadPartErrors[call.offset]?.poll()?.let { return@on it }
+                val cdn = cdn
+                if (call.cdnSupported && cdn != null) return@on FakeAnswer.Result(cdn.redirect())
+                val start = minOf(call.offset, fileBytes.size.toLong()).toInt()
+                val end = minOf(start + call.limit, fileBytes.size)
+                downloadedOffsets += call.offset
+                downloadedLimits += call.limit
+                FakeAnswer.Result(File(type = FilePartial, mtime = 0, bytes = fileBytes.copyOfRange(start, end)))
+            } finally {
+                activeDownloads.decrementAndGet()
             }
-            fileRangeError(call.offset, call.limit, call.precise)?.let { return@on FakeAnswer.Error(400, it) }
-            if (failDownloadOffsetsOnce.remove(call.offset)) return@on FakeAnswer.Error(500, "INTERNAL")
-            downloadPartErrors[call.offset]?.poll()?.let { return@on it }
-            val cdn = cdn
-            if (call.cdnSupported && cdn != null) return@on FakeAnswer.Result(cdn.redirect())
-            val start = minOf(call.offset, fileBytes.size.toLong()).toInt()
-            val end = minOf(start + call.limit, fileBytes.size)
-            downloadedOffsets += call.offset
-            FakeAnswer.Result(File(type = FilePartial, mtime = 0, bytes = fileBytes.copyOfRange(start, end)))
         }
         rpc.on(GetCdnConfig.CONSTRUCTOR_ID) {
             val keys = cdn?.let { listOf(CdnPublicKey(FakeCdn.DC_ID, it.serverKey.pem())) }.orEmpty()

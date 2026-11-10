@@ -41,19 +41,38 @@ public class FilePart(public val offset: Long, public val bytes: ByteArray, publ
 }
 
 /**
- * download part size: 128 kb, telegram android's part of a big file (`FileLoadOperation.downloadChunkSizeBig`).
- * it divides 1 mb, so every aligned part stays inside one 1 mb chunk, and it is the range of a cdn file hash.
- * on a slow link a part lands every few seconds instead of every 10 to 40 s with 512 kb parts, which is how
- * often a download's progress can move
+ * download part size while a download is slow: 128 kb, telegram android's part of a big file
+ * (`FileLoadOperation.downloadChunkSizeBig`). it divides 1 mb, so every aligned part stays inside one
+ * 1 mb chunk, and it is the range of a cdn file hash. on a slow link a part lands every few seconds
+ * instead of every 10 to 40 s with 512 kb parts, which is how often a download's progress can move
  */
 public const val DOWNLOAD_PART_SIZE: Int = 128 * 1024
 
 /**
- * downloads a file with `upload.getFile` in [DOWNLOAD_PART_SIZE] parts on a separate download
- * session, following `FILE_MIGRATE_X` to the dc that stores the file
+ * part size of a download whose parts arrive at [FAST_DOWNLOAD_BYTES_PER_SECOND] or more: 512 kb, telegram
+ * android's `downloadChunkSizeBig` with its experimental parameters (`FileLoadOperation.updateParams`)
+ */
+internal const val LARGE_DOWNLOAD_PART_SIZE: Int = 512 * 1024
+
+/** a download whose parts arrived this fast over the last [PACE_WINDOW_NANOS] asks for [LARGE_DOWNLOAD_PART_SIZE] parts: 1 mb/s */
+internal const val FAST_DOWNLOAD_BYTES_PER_SECOND: Long = 1024L * 1024
+
+/** a download of large parts that slowed below this goes back to [DOWNLOAD_PART_SIZE] parts: 256 kb/s */
+internal const val SLOW_DOWNLOAD_BYTES_PER_SECOND: Long = 256L * 1024
+
+/**
+ * downloads a file with `upload.getFile` on the download sessions of its dc, following
+ * `FILE_MIGRATE_X` to the dc that stores the file
  *
- * with a known [size] up to [parallel] parts are in flight; without it parts are fetched one by
- * one until a short part. parts are emitted in file order either way. the download starts at
+ * with a known [size] up to [parallel] parts are in flight, taking turns on the four download
+ * sessions (connections) of the dc, as telegram android spreads them over its download
+ * connections (`FileLoadOperation`: `ConnectionTypeDownload | (requestsCount % downloadConnectionsCount) << 16`).
+ * parts are [DOWNLOAD_PART_SIZE] at first; once they arrive at 1 mb/s or more the download asks
+ * for 512 kb parts from the next 512 kb boundary on, and for small ones again below 256 kb/s,
+ * so a fast link carries 4 mb in flight while a slow one still sees its progress move every few
+ * seconds. without [size] parts are fetched one by one until a short part; with it a short part
+ * before [size], like a part longer than asked for, fails the download with [MtProtoException].
+ * parts are emitted in file order either way, so at most [parallel] parts are held in memory. the download starts at
  * [offset] (to resume or seek): requests start at the [DOWNLOAD_PART_SIZE] boundary below it and
  * the first part is cut to begin exactly at [offset]. a part that fails with a server error
  * (-503 `Timeout`, 5xx) or a transport error is asked for again with a growing delay (up to
@@ -82,7 +101,7 @@ public fun TelegramClient.downloadFile(
     dcId: Int? = null,
     size: Long? = null,
     offset: Long = 0,
-    parallel: Int = 4,
+    parallel: Int = MAX_PARALLEL_DOWNLOADS,
     retries: Int = Int.MAX_VALUE,
     refresh: (suspend () -> TypeInputFileLocation)? = null,
     cdn: Boolean = true,
@@ -92,33 +111,34 @@ public fun TelegramClient.downloadFile(
     require(parallel in 1..MAX_PARALLEL_DOWNLOADS) { "parallel must be 1..$MAX_PARALLEL_DOWNLOADS" }
     if (size != null && offset >= size) return@flow
     val download = Download(this@downloadFile, location, dcId ?: homeDcId, size, retries, refresh, cdn)
-    val first = offset - offset % DOWNLOAD_PART_SIZE
     val queue = downloadQueues.slots(dcId ?: homeDcId, large = size != null && size > LARGE_DOWNLOAD_SIZE)
     queue.withPermit {
         coroutineScope {
             // a failed part surfaces only when its turn to be emitted comes, after every earlier part
             val workers = CoroutineScope(coroutineContext + SupervisorJob(coroutineContext.job))
             val slots = Semaphore(if (size == null) 1 else parallel)
-            val parts = Channel<Deferred<ByteArray>>(Channel.UNLIMITED)
+            val parts = Channel<RequestedPart>(Channel.UNLIMITED)
+            val pace = DownloadPace()
             workers.launch {
-                var next = first
+                var next = offset - offset % DOWNLOAD_PART_SIZE
+                var requests = 0
                 while (size == null || next < size) {
                     slots.acquire()
                     val partOffset = next
-                    parts.send(workers.async { download.part(partOffset) })
-                    next += DOWNLOAD_PART_SIZE
+                    val limit = if (size != null && pace.fast && partOffset % LARGE_DOWNLOAD_PART_SIZE == 0L) LARGE_DOWNLOAD_PART_SIZE else DOWNLOAD_PART_SIZE
+                    val session = downloadSessions[requests++ % downloadSessions.size]
+                    parts.send(RequestedPart(partOffset, limit, workers.async { download.part(partOffset, limit, session).also { pace.arrived(it.size) } }))
+                    next += limit
                 }
                 parts.close()
             }
             try {
-                var partOffset = first
-                for (pending in parts) {
-                    val bytes = pending.await()
-                    val skip = (offset - partOffset).coerceIn(0L, bytes.size.toLong()).toInt()
-                    if (bytes.size > skip) emit(FilePart(partOffset + skip, if (skip == 0) bytes else bytes.copyOfRange(skip, bytes.size), size))
-                    if (bytes.size < DOWNLOAD_PART_SIZE) break
+                for (part in parts) {
+                    val bytes = part.bytes.await()
+                    val skip = (offset - part.offset).coerceIn(0L, bytes.size.toLong()).toInt()
+                    if (bytes.size > skip) emit(FilePart(part.offset + skip, if (skip == 0) bytes else bytes.copyOfRange(skip, bytes.size), size))
+                    if (bytes.size < part.limit) break
                     slots.release()
-                    partOffset += DOWNLOAD_PART_SIZE
                 }
             } finally {
                 workers.coroutineContext.job.cancel()
@@ -126,6 +146,49 @@ public fun TelegramClient.downloadFile(
         }
     }
 }
+
+/** a part asked for: [limit] bytes at [offset], arriving as [bytes] */
+private class RequestedPart(val offset: Long, val limit: Int, val bytes: Deferred<ByteArray>)
+
+/** the download sessions of a dc that the parts of a file take turns on */
+private val downloadSessions = TelegramClient.Kind.entries.filter { it.download }
+
+/**
+ * how fast the parts of one download arrive, over the arrivals of about the last [PACE_WINDOW_NANOS]:
+ * [fast] from [FAST_DOWNLOAD_BYTES_PER_SECOND] until it falls below [SLOW_DOWNLOAD_BYTES_PER_SECOND]
+ */
+internal class DownloadPace(private val now: () -> Long = System::nanoTime) {
+    private val times = ArrayDeque<Long>()
+    private val sizes = ArrayDeque<Int>()
+    private var bytes = 0L
+
+    /** whether the download asks for large parts */
+    @Volatile var fast: Boolean = false
+        private set
+
+    /** a part of [size] bytes arrived */
+    @Synchronized fun arrived(size: Int) {
+        val at = now()
+        times.addLast(at)
+        sizes.addLast(size)
+        bytes += size
+        while (at - times.first() > PACE_WINDOW_NANOS) {
+            times.removeFirst()
+            bytes -= sizes.removeFirst()
+        }
+        val span = at - times.first()
+        if (span < MIN_PACE_SPAN_NANOS) return
+        // the bytes that arrived after the first arrival of the window, over the time since it
+        val rate = (bytes - sizes.first()) * 1_000_000_000L / span
+        fast = rate >= if (fast) SLOW_DOWNLOAD_BYTES_PER_SECOND else FAST_DOWNLOAD_BYTES_PER_SECOND
+    }
+}
+
+/** the arrivals a [DownloadPace] measures over: the last 2 s */
+internal const val PACE_WINDOW_NANOS: Long = 2_000_000_000L
+
+/** a [DownloadPace] judges only arrivals spread over at least 0.5 s */
+internal const val MIN_PACE_SPAN_NANOS: Long = 500_000_000L
 
 /**
  * sets how many files [downloadFile] downloads at once from one dc: [small] files up to
@@ -171,7 +234,7 @@ internal class DownloadQueues {
 public fun TelegramClient.downloadProfilePhoto(peer: TypeInputPeer, photoId: Long, dcId: Int, big: Boolean = false): Flow<FilePart> =
     downloadFile(InputPeerPhotoFileLocation(big = big, peer = peer, photoId = photoId), dcId)
 
-/** at most this many parts of one file are in flight */
+/** at most this many parts of one file are in flight, and as many by default: telegram android's `maxDownloadRequestsBig` with its experimental parameters */
 public const val MAX_PARALLEL_DOWNLOADS: Int = 8
 
 /** state shared by the parts of one download: the dc that has the file, the current location, the cdn */
@@ -193,25 +256,34 @@ private class Download(
     @Volatile private var cdnDownload: CdnDownload? = null
     private val premium = PremiumWaitNotice(upload = false)
 
-    suspend fun part(offset: Long): ByteArray {
+    /** the [limit] bytes at [offset], asked for on the download [session] of the file's dc (or of the cdn) */
+    suspend fun part(offset: Long, limit: Int, session: TelegramClient.Kind): ByteArray {
         var failures = 0
         var migrations = 0
         var refreshes = 0
         var clusterRefreshes = 0
         while (true) {
-            cdnDownload?.let { redirected -> fromCdn(redirected, offset)?.let { return it } }
+            cdnDownload?.let { redirected -> fromCdn(redirected, offset, limit, session)?.let { return it } }
             val used = reference
             val target = dc
             val generation = client.configGeneration
             try {
-                val request = GetFile(cdnSupported = cdnAllowed, location = used.location, offset = offset, limit = DOWNLOAD_PART_SIZE)
-                when (val result = client.invokeOn(target, request, TelegramClient.Kind.Download)) {
-                    is File -> return result.bytes
+                val request = GetFile(cdnSupported = cdnAllowed, location = used.location, offset = offset, limit = limit)
+                when (val result = client.invokeOn(target, request, session)) {
+                    is File -> {
+                        val bytes = result.bytes
+                        // a longer part would overlap the next one, a short one before the known size would cut the file
+                        if (bytes.size > limit) throw MtProtoException("file part at $offset is longer than $limit bytes")
+                        if (bytes.size < limit && size != null && offset + bytes.size < size) throw MtProtoException("file part at $offset ends before the file's $size bytes")
+                        return bytes
+                    }
                     is FileCdnRedirect -> {
                         if (!request.cdnSupported) throw MtProtoException("cdn redirect without cdn_supported")
-                        val redirected = CdnDownload(client, result, target)
-                        if (cdnAllowed) cdnDownload = redirected
-                        fromCdn(redirected, offset)?.let { return it }
+                        // the parts in flight that got the same redirect share its hashes and its one reupload at a time
+                        val redirected = synchronized(this) {
+                            cdnDownload?.takeIf { it.follows(result) } ?: CdnDownload(client, result, target).also { if (cdnAllowed) cdnDownload = it }
+                        }
+                        fromCdn(redirected, offset, limit, session)?.let { return it }
                     }
                 }
             } catch (e: MigrateException) {
@@ -246,8 +318,8 @@ private class Download(
     }
 
     /** the part from the cdn, or null after a cdn failure, which sends this and every later part to the master dc */
-    private suspend fun fromCdn(redirected: CdnDownload, offset: Long): ByteArray? = try {
-        redirected.part(offset, DOWNLOAD_PART_SIZE, size)
+    private suspend fun fromCdn(redirected: CdnDownload, offset: Long, limit: Int, session: TelegramClient.Kind): ByteArray? = try {
+        redirected.part(offset, limit, size, lane = downloadSessions.indexOf(session))
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {

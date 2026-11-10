@@ -541,8 +541,8 @@ there and writes its decision here
   bits) and used to allocate up to 16 mib at once
 - cdn calls (journal 0147, review L11) have 30 s each, the connect and the key exchange included;
   a cdn that never answers `upload.getCdnFile` fails like any other cdn failure and the download
-  goes on at the master dc. 30 s covers a 128 kb part behind three others on a slow link; a cdn
-  slower than that only costs speed
+  goes on at the master dc. 30 s covers two 512 kb parts on one of four cdn sessions at 256 kb/s,
+  below which a download goes back to 128 kb parts (journal 0152); a cdn slower than that only costs speed
 
 ## blockers
 

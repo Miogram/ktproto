@@ -219,7 +219,13 @@ public class TelegramClient(public val config: ClientConfig) {
     /** the files downloading from each dc, see [setDownloadQueueLimits] */
     internal val downloadQueues = DownloadQueues()
 
-    internal enum class Kind { Main, Download, Upload }
+    /** the sessions of a dc: the main one, four the parts of downloads take turns on, one for uploads */
+    internal enum class Kind {
+        Main, Download, Download2, Download3, Download4, Upload;
+
+        /** one of the download sessions */
+        val download: Boolean get() = this != Main && this != Upload
+    }
 
     private inner class DcSession(val dcId: Int, val kind: Kind, val session: MtProtoSession, val authKeyId: Long) {
         // calls between sessionFor and their end; counted up under the client lock
@@ -372,7 +378,7 @@ public class TelegramClient(public val config: ClientConfig) {
                 }
             } catch (e: MigrateException) {
                 // downloads follow FILE_MIGRATE themselves so every part goes to the file's dc
-                if (kind == Kind.Download || ++migrations > MAX_MIGRATIONS) throw e
+                if (kind.download || ++migrations > MAX_MIGRATIONS) throw e
                 log("${e.errorMessage}: moving to dc ${e.dcId}")
                 // stored only after the dc answered: a server naming a dc that cannot be reached must not leave the session there
                 newHome = if (follow && e.kind in setOf("PHONE", "NETWORK", "USER")) e.dcId else null

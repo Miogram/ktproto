@@ -9,14 +9,18 @@ import cn.ellerotta.ktproto.api.functions.upload.GetCdnFileHashes
 import cn.ellerotta.ktproto.api.functions.help.GetConfig
 import cn.ellerotta.ktproto.api.functions.upload.GetFile
 import cn.ellerotta.ktproto.api.functions.upload.GetWebFile
+import cn.ellerotta.ktproto.api.functions.upload.ReuploadCdnFile
 import cn.ellerotta.ktproto.api.types.CodeSettings
 import cn.ellerotta.ktproto.api.types.DcOption
 import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
 import cn.ellerotta.ktproto.api.types.InputGeoPoint
 import cn.ellerotta.ktproto.api.types.InputWebFileGeoPointLocation
 import cn.ellerotta.ktproto.api.types.auth.SentCode
+import cn.ellerotta.ktproto.api.types.storage.FilePartial
 import cn.ellerotta.ktproto.api.types.storage.FilePng
+import cn.ellerotta.ktproto.api.types.upload.File as UploadFile
 import cn.ellerotta.ktproto.api.types.upload.WebFile
+import cn.ellerotta.ktproto.session.MtProtoException
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.SessionConfig
 import cn.ellerotta.ktproto.testing.FakeAnswer
@@ -101,7 +105,8 @@ class DownloadTest {
         assertEquals(List(parts.size) { it.toLong() * DOWNLOAD_PART_SIZE }, parts.map { it.offset })
         assertEquals(size, parts.last().downloaded)
         // parts 1-3 were answered before the retried part 0, and nothing after them: 4 in flight at most
-        assertEquals(listOf(1L, 2L, 3L, 0L).map { it * DOWNLOAD_PART_SIZE }, cluster.downloadedOffsets.take(4))
+        assertEquals(listOf(1L, 2L, 3L).map { it * DOWNLOAD_PART_SIZE }.toSet(), cluster.downloadedOffsets.take(3).toSet())
+        assertEquals(0L, cluster.downloadedOffsets[3])
         assertEquals(parts.size, cluster.downloadedOffsets.size)
     }
 
@@ -203,8 +208,8 @@ class DownloadTest {
         assertTrue("media connection" !in dc.events)
         val parts = client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).toList()
         assertContentEquals(cluster.fileBytes, parts.joined())
-        // only the download session went to the media address
-        assertEquals(1, dc.events.count { it == "media connection" })
+        // only the download sessions went to the media address, one per download session the parts took turns on
+        assertEquals(4, dc.events.count { it == "media connection" })
     }
 
     @Test
@@ -244,12 +249,12 @@ class DownloadTest {
         client.connect()
         val size = cluster.fileBytes.size.toLong()
         assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size).toList().joined())
-        assertEquals(1, dc.openMediaConnections())
+        assertEquals(4, dc.openMediaConnections())
         // half a second without calls closes the download session; the main session stays
         withTimeout(5_000) { while (dc.openMediaConnections() > 0) delay(50) }
         assertEquals(1, dc.openConnections())
         assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size).toList().joined())
-        assertEquals(2, dc.events.count { it == "media connection" })
+        assertEquals(8, dc.events.count { it == "media connection" })
     }
 
     @Test
@@ -384,7 +389,7 @@ class DownloadTest {
         val cdn = cluster.enableCdn()
         val size = cluster.fileBytes.size.toLong()
         assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size).toList().joined())
-        assertEquals(1, cdn.server.openConnections())
+        assertEquals(4, cdn.server.openConnections())
         // half a second without calls closes the cdn session too
         withTimeout(5_000) { while (cdn.server.openConnections() > 0) delay(50) }
         // the next download connects again on the key it made before
@@ -402,6 +407,56 @@ class DownloadTest {
         assertContentEquals(cluster.fileBytes, parts.joined())
         assertEquals(1, cdn.reuploads.get())
         assertTrue(cluster.downloadedOffsets.isEmpty())
+    }
+
+    @Test
+    fun partsMissingOnTheCdnTogetherShareOneReupload() = test { cluster, client ->
+        val cdn = cluster.enableCdn()
+        // the cdn lost the whole file: every part in flight meets upload.cdnFileReuploadNeeded
+        cdn.missingRanges += (0 until cluster.fileBytes.size step FakeCdn.HASH_RANGE).map { it.toLong() }
+        val parts = client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).toList()
+        assertContentEquals(cluster.fileBytes, parts.joined())
+        // one reupload on the master's main session brought the file back for all of them
+        assertEquals(1, cdn.reuploads.get())
+        assertTrue(cluster.downloadedOffsets.isEmpty())
+    }
+
+    @Test
+    fun anOversizedCdnRequestTokenIsRefused() = test { cluster, client ->
+        val cdn = cluster.enableCdn()
+        cdn.missingRanges += 0L
+        cdn.requestTokenSize = CdnDownload.MAX_REQUEST_TOKEN_BYTES + 1
+        val parts = client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).toList()
+        // the token never went to the master dc's main session; the download went on there instead
+        assertContentEquals(cluster.fileBytes, parts.joined())
+        assertEquals(0, cdn.reuploads.get())
+        assertEquals(null, cluster.dc(2).executions[ReuploadCdnFile.CONSTRUCTOR_ID])
+        assertTrue(0L in cluster.downloadedOffsets)
+    }
+
+    @Test
+    fun aPartLongerThanAskedForOrShortBeforeTheEndIsRefused() = test { cluster, client ->
+        val size = cluster.fileBytes.size.toLong()
+        var longAt = 2L * DOWNLOAD_PART_SIZE
+        var shortAt = -1L
+        cluster.dc(2).rpc.on(GetFile.CONSTRUCTOR_ID) { request ->
+            val call = GetFile.decode(request)
+            val start = call.offset.toInt()
+            val extra = when (call.offset) {
+                longAt -> 4096
+                shortAt -> -4096
+                else -> 0
+            }
+            FakeAnswer.Result(UploadFile(FilePartial, 0, cluster.fileBytes.copyOfRange(start, minOf(start + call.limit + extra, size.toInt()))))
+        }
+        val long = assertFailsWith<MtProtoException> { client.downloadFile(location, dcId = 2, size = size).toList() }
+        assertTrue("longer than" in long.message.orEmpty(), long.message)
+        longAt = -1L
+        shortAt = 3L * DOWNLOAD_PART_SIZE
+        val short = assertFailsWith<MtProtoException> { client.downloadFile(location, dcId = 2, size = size).toList() }
+        assertTrue("ends before" in short.message.orEmpty(), short.message)
+        // without a size a short part is the end of the file, as before
+        assertEquals(shortAt + DOWNLOAD_PART_SIZE - 4096, client.downloadFile(location, dcId = 2).toList().last().downloaded)
     }
 
     @Test
@@ -459,5 +514,100 @@ class DownloadTest {
         assertEquals(1024, client.invokeOn(2, GetFile(precise = true, location = location, offset = 1024, limit = 1024)).let {
             (it as cn.ellerotta.ktproto.api.types.upload.File).bytes.size
         })
+    }
+
+    private fun List<FilePart>.assembled(): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        var at = first().offset
+        forEach { part ->
+            assertEquals(at, part.offset, "parts follow each other without a gap or an overlap")
+            out.write(part.bytes)
+            at += part.bytes.size
+        }
+        return out.toByteArray()
+    }
+
+    @Test
+    fun aBigFileComesInLargePartsOverFourSessionsAtOnce() = test(fileSize = BIG_FILE) { cluster, client ->
+        // each part takes a while on the server, as on telegram's file servers: the parts in flight overlap
+        cluster.downloadPartDelayMillis = 150
+        val size = cluster.fileBytes.size.toLong()
+        val parts = client.downloadFile(location, dcId = 2, size = size).toList()
+        assertContentEquals(cluster.fileBytes, parts.assembled())
+        assertEquals(size, parts.last().downloaded)
+        // small parts first; once they came at more than 1 mb/s, 512 kb parts from a 512 kb boundary on
+        assertEquals(DOWNLOAD_PART_SIZE, cluster.downloadedLimits.first())
+        val large = cluster.downloadedOffsets.zip(cluster.downloadedLimits).filter { it.second == LARGE_DOWNLOAD_PART_SIZE }
+        assertTrue(large.size >= 8, "large parts: ${large.size}")
+        assertTrue(large.all { it.first % LARGE_DOWNLOAD_PART_SIZE == 0L })
+        // the parts took turns on the four download sessions of the dc, which the server answered at the same time
+        assertEquals(4, cluster.downloadSessions.size)
+        assertTrue(cluster.maxActiveDownloads.get() >= 4, "parts answered at once: ${cluster.maxActiveDownloads.get()}")
+        // every byte was asked for once: the parts asked for tile the file
+        var end = 0L
+        cluster.downloadedOffsets.zip(cluster.downloadedLimits).sortedBy { it.first }.forEach { (offset, limit) ->
+            assertEquals(end, offset)
+            end = offset + limit
+        }
+        assertTrue(end in size until size + LARGE_DOWNLOAD_PART_SIZE)
+    }
+
+    @Test
+    fun aBigDownloadThatFailsOnTheWayStillAssemblesTheFile() = test(fileSize = BIG_FILE) { cluster, client ->
+        cluster.downloadPartDelayMillis = 60
+        val mb = 1024L * 1024
+        cluster.failDownloadOffsetsOnce += 4 * mb
+        cluster.downloadPartErrors[6 * mb] = ConcurrentLinkedQueue(listOf(FakeAnswer.Error(-503, "Timeout"), FakeAnswer.Error(420, "FLOOD_WAIT_1")))
+        cluster.downloadPartErrors[9 * mb] = ConcurrentLinkedQueue(listOf(FakeAnswer.Error(500, "INTERNAL")))
+        val size = cluster.fileBytes.size.toLong()
+        var dropped = false
+        val parts = client.downloadFile(location, dcId = 2, size = size, refresh = {
+            InputDocumentFileLocation(FakeCluster.FILE_ID, 1, cluster.fileReference, "")
+        }).onEach { part ->
+            // the connections break in the middle of the download, and later the file reference expires
+            if (!dropped && part.offset >= 2 * mb) {
+                dropped = true
+                cluster.dc(2).dropConnections()
+            }
+            if (part.offset == 8 * mb) cluster.expireFileReference()
+        }.toList()
+        assertContentEquals(cluster.fileBytes, parts.assembled())
+        assertTrue(cluster.failDownloadOffsetsOnce.isEmpty())
+        assertTrue(cluster.downloadPartErrors.values.all { it.isEmpty() })
+    }
+
+    @Test
+    fun theDownloadPaceTurnsFastAtOneMegabyteASecondAndSlowBelowAQuarter() {
+        var now = 0L
+        val pace = DownloadPace { now }
+        val ms = 1_000_000L
+        // 128 kb every 200 ms is 640 kb/s: not fast
+        repeat(5) {
+            pace.arrived(DOWNLOAD_PART_SIZE)
+            now += 200 * ms
+        }
+        assertTrue(!pace.fast)
+        // 128 kb every 100 ms is 1.25 mb/s, fast once the window holds only them
+        repeat(25) {
+            pace.arrived(DOWNLOAD_PART_SIZE)
+            now += 100 * ms
+        }
+        assertTrue(pace.fast)
+        // 512 kb every second is 512 kb/s: still fast, above the 256 kb/s to fall back
+        repeat(4) {
+            now += 1_000 * ms
+            pace.arrived(LARGE_DOWNLOAD_PART_SIZE)
+        }
+        assertTrue(pace.fast)
+        // 128 kb every second is 128 kb/s: slow again
+        repeat(4) {
+            now += 1_000 * ms
+            pace.arrived(DOWNLOAD_PART_SIZE)
+        }
+        assertTrue(!pace.fast)
+    }
+
+    private companion object {
+        const val BIG_FILE = 12 * 1024 * 1024 + 77_777
     }
 }
