@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- client: a connect with a stored config returns once the home connection is up again, not after the catch-up's answer (0.4.1 held reconnects for a long updates.getDifference); a peer cache that has no owner yet answers for the logged in user, so the own chat works before the first result (journal 0153)
+
 ## [0.4.1] - 2026-11-11
 
 ### Fixed

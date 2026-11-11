@@ -229,10 +229,19 @@ public class PeerCache(
         }
     }
 
-    /** the account the cache answers for; a different logged in user means the entries are not theirs */
+    /**
+     * the account the cache answers for; a different logged in user means the entries are not
+     * theirs. a cache that has no owner yet (nothing saved, no result learned since the client
+     * read its session) holds no entries and answers for the logged in user, so the own chat works
+     * before the first result arrives
+     */
     private fun currentOwner(): Long? {
         val current = client.userId
-        return if (current != null && current != owner) null else owner
+        return when {
+            owner == null -> current
+            current != null && current != owner -> null
+            else -> owner
+        }
     }
 
     private fun learn(value: Any?) {

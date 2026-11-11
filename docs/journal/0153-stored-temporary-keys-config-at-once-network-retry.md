@@ -223,6 +223,35 @@ ktproto-client SecretChatsTest 10, SecretChatsLimitsTest 8, SecretChatsEdgeTest 
 the temporary copy and its step prints are removed again
 ```
 
+## addendum 3: connect does not wait for the catch-up (0.4.2)
+
+0.4.1 made a resumed `connect` wait for the answer of the catch-up's call. the app suite then failed
+`ConnectionStatusTest.onlyALongCatchUpOfTheAccountSaysUpdating`: with a slow `updates.getDifference` (2 s in the test) the app's
+`reconnect` returned only after the catch-up was over, so "Updating…" came and went before anyone looked, and in the app any call
+going through `TelegramClientHolder.client()` would wait for a long catch-up (up to `answerTimeoutMillis`). the wait was the wrong fix:
+
+- the lost push of addendum 2 was the fake's non-atomic difference; with telegram, and the fake since that fix, an update pushed to
+  the old connection before the catch-up ran is in its difference
+- the peer cache's missing owner is fixed where it is: `PeerCache.currentOwner()` answers for the logged in user while the cache has
+  no owner yet (nothing saved, nothing learned since the client read its session; such a cache holds no entries), so the own chat
+  works before the first result
+
+so `resumed()` returns once the home connection is up again, as in 0.4.0, and the result listeners lose the hook of addendum 2
+
+```
+/tmp/miogram-gradle.sh --continue :app:testProdDebugUnitTest --tests '*ConnectionStatusTest' --tests '*ReactionsFlowTest'
+  :data:ktproto:testDebugUnitTest --tests '*OutgoingQueueTest' --tests '*SecretChatsRepositoryTest'
+  :ktproto:ktproto-client:test --tests '*PeerCacheTest' --tests '*TelegramClientTest' --tests '*UpdatesManagerTest'
+app ConnectionStatusTest 8, ReactionsFlowTest 5, OutgoingQueueTest 12: 0 failed
+ktproto-client PeerCacheTest 9, TelegramClientTest 32, UpdatesManagerTest 33: 0 failed
+app SecretChatsRepositoryTest 8, 1 failed: aRestartKeepsTheChatAndItsMessages, 90 s timeout. the test's restarted holder had a
+  fresh in-memory update state, so its updates manager started over with updates.getState and an encrypted message sent before
+  that call ran fell before the new baseline, as designed; the app keeps its update state, so the test now shares it across
+  holders like the session and the peers (app journal 0665)
+/tmp/miogram-gradle.sh --continue :data:ktproto:testDebugUnitTest --tests '*SecretChatsRepositoryTest'
+SecretChatsRepositoryTest 8, 0 failed (aRestartKeepsTheChatAndItsMessages 2.4 s)
+```
+
 ## left
 
 - the server time offset is not stored: a phone whose clock is off by more than telegram's

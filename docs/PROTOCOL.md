@@ -223,10 +223,10 @@ source: https://core.telegram.org/mtproto/service_messages#deferred-connection-c
   that `connect`, like the first one of a process with a config stored by an earlier start, does
   not wait for `help.getConfig`: it opens the home session, emits `ClientEvent.UpdatesGap` at once
   so the difference goes out with the first message (the server's `new_session_created` of that
-  session is then no second gap) and returns the last config once the home dc answered that call
-  (at most `answerTimeoutMillis`; without a login once the connection is up), so updates already
-  go to the new connection and the peer cache knows the account; an expired config is fetched
-  again in the background. a new session of the same permanent key goes on
+  session is then no second gap) and returns the last config once the connection is up, without
+  waiting for the catch-up (an update pushed to the old connection meanwhile is in its
+  difference); an expired config is fetched again in the background. the peer cache answers for
+  the logged in user while it has no owner yet. a new session of the same permanent key goes on
   with its kept bound temporary key while it is valid (no key exchange, no
   `auth.bindTempAuthKey`; a -404 still makes a new one)
 - `TelegramClient.reconnectNow` (a new default network) replaces every connection;

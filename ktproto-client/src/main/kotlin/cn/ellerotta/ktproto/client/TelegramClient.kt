@@ -41,7 +41,6 @@ import cn.ellerotta.ktproto.transport.TcpConnection
 import cn.ellerotta.ktproto.transport.TransportOptions
 import cn.ellerotta.ktproto.transport.TransportProxy
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -60,7 +59,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -214,10 +212,6 @@ public class TelegramClient(public val config: ClientConfig) {
     // an updates.getState of resubscribe() in flight; it is sent again on the next connection, so one is enough
     private val subscribing = AtomicBoolean()
 
-    // completed by the first answer of the home dc to a call after a resumed connect: the catch-up's call ran on the new connection
-    @Volatile
-    private var homeAnswered: CompletableDeferred<Unit>? = null
-
     /** optional features with their own connections (cdn dcs), created on first use and closed with the client */
     internal val extensions = ConcurrentHashMap<Any, AutoCloseable>()
 
@@ -328,13 +322,12 @@ public class TelegramClient(public val config: ClientConfig) {
 
     /**
      * opens the home connection with a known config and starts the catch-up on it at once
-     * (https://core.telegram.org/api/updates); true once the home dc answered the catch-up's call
-     * there (telegram sends updates to the connection that last carried a call, so one pushed
-     * before that would be lost; without a login once the connection is up), false when its
-     * session closed for another reason than a [disconnect], which `help.getConfig` then sorts out
+     * (https://core.telegram.org/api/updates); true once it is up, without waiting for the
+     * catch-up (a long `updates.getDifference` must not hold up the caller; an update pushed
+     * meanwhile to the old connection is in that difference), false when its session closed for
+     * another reason than a [disconnect], which `help.getConfig` then sorts out
      */
     private suspend fun resumed(): Boolean {
-        val answered = if (stored.userId != null) CompletableDeferred<Unit>().also { homeAnswered = it } else null
         val home = sessionFor(homeDcId, Kind.Main)
         home.release()
         // the catch-up's call goes out with the first message on the new connection
@@ -342,13 +335,9 @@ public class TelegramClient(public val config: ClientConfig) {
         refreshConfigInBackground()
         val state = home.session.state.first { it == SessionState.Connected || it == SessionState.Closed }
         if (state == SessionState.Closed) {
-            homeAnswered = null
             if (offline.value) throw SessionClosedException("disconnected")
             return false
         }
-        // a call that is not answered in time is the session's to repeat, connect does not hang on it
-        if (answered != null) withTimeoutOrNull(config.session.answerTimeoutMillis) { answered.await() }
-        homeAnswered = null
         stateFlow.compareAndSet(ClientState.Connecting, ClientState.Ready)
         return true
     }
@@ -400,16 +389,11 @@ public class TelegramClient(public val config: ClientConfig) {
                     } catch (e: RpcException) {
                         // an error of the dc itself, e.g. SESSION_PASSWORD_NEEDED after USER_MIGRATE, proves it as well
                         if (target == newHome && e !is MigrateException) setHomeDc(target)
-                        if (kind == Kind.Main && target == homeDcId) homeAnswered?.complete(Unit)
                         throw e
                     }
                     if (target == newHome) setHomeDc(target)
                     afterCall(target, function, result)
-                    if (kind == Kind.Main && target == homeDcId) {
-                        resultListeners.forEach { it(function, result) }
-                        // after the listeners: the peer cache learned the account from the result
-                        homeAnswered?.complete(Unit)
-                    }
+                    if (kind == Kind.Main && target == homeDcId) resultListeners.forEach { it(function, result) }
                     return result
                 } finally {
                     session.release()
