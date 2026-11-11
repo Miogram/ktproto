@@ -71,7 +71,7 @@ scripts/check-all.sh            # everything: coverage, r8 proof, integration te
 
 every `ktproto-*` module publishes to maven local (`./gradlew publishToMavenLocal`, jar or aar,
 sources jar, pom); add `mavenLocal()` to the repositories and depend on
-`cn.ellerotta.ktproto:ktproto-android:0.4.3` (or `ktproto-client` on the jvm,
+`cn.ellerotta.ktproto:ktproto-android:0.4.4` (or `ktproto-client` on the jvm,
 `ktproto-testing` for the fake dcs). `scripts/check-published.sh` builds
 `samples/maven-consumer` against the published artifacts only. or use it as an included build:
 
@@ -81,12 +81,12 @@ includeBuild("../ktproto")
 
 // app/build.gradle.kts
 dependencies {
-    implementation("cn.ellerotta.ktproto:ktproto-android:0.4.3")
+    implementation("cn.ellerotta.ktproto:ktproto-android:0.4.4")
 }
 ```
 
 the version is `version` in `gradle.properties`. at runtime `KtprotoVersion.NAME` (in
-`ktproto-core`) holds it with the commit, e.g. `0.4.3-cc8a507`, `-dirty` for a build with
+`ktproto-core`) holds it with the commit, e.g. `0.4.4-5a8ce2e`, `-dirty` for a build with
 uncommitted changes and the plain version for a build without git; the maven version stays
 plain. the tl layer is `cn.ellerotta.ktproto.api.LAYER`
 
