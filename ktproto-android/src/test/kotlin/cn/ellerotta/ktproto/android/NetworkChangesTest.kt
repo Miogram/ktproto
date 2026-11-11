@@ -60,4 +60,24 @@ class NetworkChangesTest {
         assertTrue(changes.onState(wifi, validated = true, transports = vpnAlone))
         assertFalse(changes.onState(wifi, validated = true, transports = vpnAlone))
     }
+
+    @Test
+    fun aVpnComingUpOrGoingDownOverTheSameWifiIsANewNetwork() {
+        val vpn = 102L
+        val vpnAgain = 103L
+        val vpnOverWifi = 0b10010L
+        val changes = NetworkChanges(current = wifi)
+        // the vpn comes up over wifi: a new default network, every connection moves onto it
+        assertTrue(changes.onCapabilities(vpn, internet = true))
+        // its capability updates (bandwidth, signal) are nothing new
+        repeat(3) {
+            assertFalse(changes.onCapabilities(vpn, internet = true))
+            assertFalse(changes.onState(vpn, validated = true, transports = vpnOverWifi))
+        }
+        // the vpn drops: wifi is the default network again
+        changes.onLost(vpn)
+        assertTrue(changes.onCapabilities(wifi, internet = true))
+        // and back, under a new network id as every vpn session gets
+        assertTrue(changes.onCapabilities(vpnAgain, internet = true))
+    }
 }

@@ -229,6 +229,10 @@ source: https://core.telegram.org/mtproto/service_messages#deferred-connection-c
   the logged in user while it has no owner yet. a new session of the same permanent key goes on
   with its kept bound temporary key while it is valid (no key exchange, no
   `auth.bindTempAuthKey`; a -404 still makes a new one)
+- a dial, temporary key exchange or connection that fails with `ECONNABORTED` ("Software caused
+  connection abort", the local network switched under the socket) ends the wait after it like
+  `retryNow`, after the `reconnectDelayMillis` floor; a second one in a row waits out the backoff
+  (journal 0154)
 - `TelegramClient.reconnectNow` (a new default network) replaces every connection;
   `TelegramClient.retryNow` (the same default network turned validated or runs over other
   transports, e.g. wifi back under a vpn) only ends the reconnect waits: a call before the failed

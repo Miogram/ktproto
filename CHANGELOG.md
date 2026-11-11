@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- session: a dial, key exchange or connection that fails with ECONNABORTED ("Software caused connection abort", the network switched under the socket) is tried again after reconnectDelayMillis instead of the backoff, once in a row (journal 0154)
+
 ## [0.4.2] - 2026-11-11
 
 ### Fixed

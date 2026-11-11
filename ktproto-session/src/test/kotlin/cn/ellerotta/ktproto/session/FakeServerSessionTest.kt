@@ -323,6 +323,31 @@ class FakeServerSessionTest {
     }
 
     @Test
+    fun aConnectTheNetworkSwitchAbortedIsTriedAgainAfterTheFloor() = test { server ->
+        val attempts = AtomicInteger()
+        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 500, maxReconnectDelayMillis = 60_000)
+        val session = openSession(server, config) { connect ->
+            {
+                when (attempts.incrementAndGet()) {
+                    // the vpn is down and its dials time out: 0.5, 1 and 2 s of backoff, 4 s after the fourth
+                    1, 2, 3 -> throw TransportClosedException("cannot connect: failed to connect after 5000ms")
+                    // the vpn comes back under the connect under way, as on a phone
+                    4 -> throw TransportClosedException("cannot connect: failed to connect after 5000ms: isConnected failed: ECONNABORTED (Software caused connection abort)")
+                    else -> connect()
+                }
+            }
+        }
+        withTimeout(10_000) { while (attempts.get() < 4) delay(20) }
+        val aborted = System.nanoTime()
+        assertEquals(server.dcId, withTimeout(10_000) { session.invoke(GetNearestDc) }.thisDc)
+        val millis = (System.nanoTime() - aborted) / 1_000_000
+        // the 4 s wait is cut to the 0.5 s floor
+        assertTrue(millis < 2_500, "connected $millis ms after the abort")
+        assertEquals(5, attempts.get())
+        session.close()
+    }
+
+    @Test
     fun retryNowWhileConnectedLeavesTheNextWaitAlone() = test { server ->
         val down = AtomicBoolean(false)
         val attempts = AtomicInteger()

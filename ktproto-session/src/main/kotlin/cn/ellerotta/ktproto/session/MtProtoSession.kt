@@ -450,6 +450,7 @@ public class MtProtoSession(
                 } catch (e: Exception) {
                     log("connect failed: ${e.message}")
                     loopState(SessionState.Disconnected)
+                    retryIfSwitched(e)
                     backoff = pause(backoff)
                     continue
                 }
@@ -470,6 +471,7 @@ public class MtProtoSession(
                         log("temporary key exchange failed: ${e.message}")
                         t.close()
                         loopState(SessionState.Disconnected)
+                        retryIfSwitched(e)
                         backoff = pause(backoff)
                         continue
                     }
@@ -480,6 +482,7 @@ public class MtProtoSession(
                 if (!report(Event.Connected(t, id, temporary))) return t.close()
             }
             val openedAt = System.nanoTime()
+            var lost: Throwable? = null
             try {
                 while (true) {
                     when (val packet = t.receive()) {
@@ -506,6 +509,7 @@ public class MtProtoSession(
                 if (e.code == 404 && temporaryKeys == null) report(Event.NotFound(e))
             } catch (e: Exception) {
                 t.close()
+                lost = e
                 if (!report(Event.Disconnected(id, e))) return
             }
             loopTransport = null
@@ -514,8 +518,12 @@ public class MtProtoSession(
             awaitDrained()
             // callbacks while the connection was up say nothing about the network after it went down
             retry.tryReceive()
+            lost?.let { retryIfSwitched(it) }
             val worked = authenticatedConnection == id
-            if (worked) backoff = config.reconnectDelayMillis
+            if (worked) {
+                backoff = config.reconnectDelayMillis
+                switchedBefore = false
+            }
             // the actor closes the old connection only after handing over the next one
             handed = handoff.tryReceive().getOrNull()
             if (handed == null) {
@@ -602,6 +610,26 @@ public class MtProtoSession(
             if (floor > 0 && withTimeoutOrNull(floor) { wake.receive() } != null) return config.reconnectDelayMillis
         }
         return minOf(backoff * 2, config.maxReconnectDelayMillis)
+    }
+
+    // the last failure was a network switch already: a second one in a row waits out the backoff
+    private var switchedBefore = false
+
+    /**
+     * a failure whose cause is the local network going away under the socket (`ECONNABORTED`,
+     * "Software caused connection abort": a vpn or the default network switched) ends the wait
+     * after it like [retryNow], once in a row; nothing on the path can make the kernel say it
+     */
+    private fun retryIfSwitched(failure: Throwable) {
+        val switched = generateSequence(failure) { it.cause }.take(8).any { cause ->
+            val text = cause.message.orEmpty()
+            "ECONNABORTED" in text || "Software caused connection abort" in text
+        }
+        if (switched && !switchedBefore) {
+            log("the network switched under the connection")
+            retry.trySend(Unit)
+        }
+        switchedBefore = switched
     }
 
     /** runs the key exchange with `p_q_inner_data_temp_dc` on [t], see https://core.telegram.org/mtproto/auth_key */
