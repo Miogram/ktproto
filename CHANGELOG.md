@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- android: `androidClientConfig` sends `system_version` as `Android <release>` without the sdk level, so the devices list of every telegram app no longer shows "(sdk NN)" (journal 0155)
+
 ## [0.4.3] - 2026-11-11
 
 ### Fixed

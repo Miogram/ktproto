@@ -134,7 +134,7 @@ public fun androidClientConfig(
         testMode = testMode,
         storage = androidSessionStorage(context, sessionName),
         deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}",
-        systemVersion = "Android ${Build.VERSION.RELEASE} (sdk ${Build.VERSION.SDK_INT})",
+        systemVersion = "Android ${Build.VERSION.RELEASE}",
         appVersion = versionName ?: "unknown",
         systemLangCode = language,
         langCode = language,
