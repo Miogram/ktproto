@@ -9,6 +9,8 @@ for android (minSdk 31), built to be tree-shakeable
   methods), with no constructor registry and no reflection, so r8 keeps only what an app calls;
   a message or update of a newer layer costs only itself (`TypeMessage.Undecodable`) when the
   rest of the result still decodes, not the whole history page or update batch
+  (layer 233 is out; the update is planned in [docs/PLAN.md](docs/PLAN.md) M19, without the
+  wallet and ton parts)
 - auth key exchange with every check of the security guidelines, perfect forward secrecy with
   temporary keys bound by `auth.bindTempAuthKey` (on by default)
 - mtproto 2.0 encryption, msg_id and seq_no rules, salts, acks, containers, gzip_packed,
