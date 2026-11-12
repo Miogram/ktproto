@@ -401,7 +401,12 @@ public class UpdatesManager(
                 }
                 if (input is Input.Push) process(input.updates) else (input as Input.Result).let { processResult(it.value, it.channel) }
             }
-            Input.Gap -> if (known) needDifference = true
+            Input.Gap -> if (known) {
+                needDifference = true
+                // pushes of an open channel lost with the old connection: its poll comes right after the common difference, not
+                // after the timeout telegram gave last (telegram android loads the open chat's difference on a reconnect too)
+                polled.keys.forEach { polled[it] = now() }
+            }
             is Input.Login -> {
                 reset()
                 retryAt = 0

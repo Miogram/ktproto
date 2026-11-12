@@ -479,6 +479,21 @@ class UpdatesManagerTest {
     }
 
     @Test
+    fun anOpenChannelIsFetchedRightAfterAReconnect() = test { h ->
+        // telegram's timeout is long, so the regular poll would come much later
+        h.updates.channelDifferenceTimeout = 60
+        h.updates.channelMessage(200, "seen")
+        assertEquals(listOf("seen"), h.texts(1))
+        h.manager.openChannel(200)
+        withTimeout(5_000) { while (h.updates.channelDifferenceRequests.none { it.first == 200L }) delay(20) }
+        // a post and an edit pushed into the connection that is going away are lost with it
+        h.updates.channelMessage(200, "lost with the connection", push = false)
+        h.cluster.servers.forEach { it.dropConnections() }
+        assertEquals(listOf("lost with the connection"), withTimeout(10_000) { h.texts(1) })
+        h.manager.closeChannel(200)
+    }
+
+    @Test
     fun onlyTheFirstTenOpenChannelsArePolled() = test { h ->
         val ids = (1001L..1011L).toList()
         ids.forEach { h.updates.channelMessage(it, "seen $it") }
