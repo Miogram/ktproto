@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- client: `downloadFile(priority = DownloadPriority.High)` takes its dc's download slot before every normal file, the newest high one first, and a normal download past the limit asks for no new part until it has a slot again, as telegram android's `FileLoaderPriorityQueue` loads thumbnails and stickers with `PRIORITY_HIGH`; a changed queue limit counts from the next download that starts or ends (journal 0157)
+
 ## [0.4.5] - 2026-11-12
 
 ### Fixed

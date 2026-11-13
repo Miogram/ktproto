@@ -20,13 +20,14 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -91,7 +92,9 @@ internal const val SLOW_DOWNLOAD_BYTES_PER_SECOND: Long = 256L * 1024
  * rest of the download back to the master dc
  *
  * only a few files download at once from one dc, the rest wait for a slot while their flows are
- * collected: see [setDownloadQueueLimits]
+ * collected: see [setDownloadQueueLimits]. a [DownloadPriority.High] file takes a slot before every
+ * [DownloadPriority.Normal] one, and a normal one running past the limit asks for no new part until it
+ * has a slot again, as telegram android's `FileLoaderPriorityQueue` pauses what falls behind
  *
  * see https://core.telegram.org/api/files#downloading-files,
  * https://core.telegram.org/api/file-references and https://core.telegram.org/cdn
@@ -105,14 +108,17 @@ public fun TelegramClient.downloadFile(
     retries: Int = Int.MAX_VALUE,
     refresh: (suspend () -> TypeInputFileLocation)? = null,
     cdn: Boolean = true,
+    priority: DownloadPriority = DownloadPriority.Normal,
 ): Flow<FilePart> = flow {
     require(offset >= 0) { "offset must not be negative" }
     require(size == null || size >= 0) { "size must not be negative" }
     require(parallel in 1..MAX_PARALLEL_DOWNLOADS) { "parallel must be 1..$MAX_PARALLEL_DOWNLOADS" }
     if (size != null && offset >= size) return@flow
     val download = Download(this@downloadFile, location, dcId ?: homeDcId, size, retries, refresh, cdn)
-    val queue = downloadQueues.slots(dcId ?: homeDcId, large = size != null && size > LARGE_DOWNLOAD_SIZE)
-    queue.withPermit {
+    val queue = downloadQueues.queue(dcId ?: homeDcId, large = size != null && size > LARGE_DOWNLOAD_SIZE)
+    val turn = queue.enter(priority)
+    try {
+        turn.await()
         coroutineScope {
             // a failed part surfaces only when its turn to be emitted comes, after every earlier part
             val workers = CoroutineScope(coroutineContext + SupervisorJob(coroutineContext.job))
@@ -124,6 +130,8 @@ public fun TelegramClient.downloadFile(
                 var requests = 0
                 while (size == null || next < size) {
                     slots.acquire()
+                    // paused for files of a higher priority: the parts in flight arrive, no new one is asked for
+                    turn.await()
                     val partOffset = next
                     val limit = if (size != null && pace.fast && partOffset % LARGE_DOWNLOAD_PART_SIZE == 0L) LARGE_DOWNLOAD_PART_SIZE else DOWNLOAD_PART_SIZE
                     val session = downloadSessions[requests++ % downloadSessions.size]
@@ -144,6 +152,8 @@ public fun TelegramClient.downloadFile(
                 workers.coroutineContext.job.cancel()
             }
         }
+    } finally {
+        queue.leave(turn)
     }
 }
 
@@ -195,8 +205,8 @@ internal const val MIN_PACE_SPAN_NANOS: Long = 500_000_000L
  * [LARGE_DOWNLOAD_SIZE] (and files of unknown size), [large] bigger ones; more wait for a slot.
  * pass the app config's `small_queue_max_active_operations_count` and
  * `large_queue_max_active_operations_count` (https://core.telegram.org/api/config); until then
- * [DEFAULT_SMALL_DOWNLOADS] and [DEFAULT_LARGE_DOWNLOADS] apply. a soft limit: downloads already
- * running keep their slots when it changes
+ * [DEFAULT_SMALL_DOWNLOADS] and [DEFAULT_LARGE_DOWNLOADS] apply. a new limit counts from the next
+ * download that starts or ends on a queue; one running past it asks for no new part until it fits
  */
 public fun TelegramClient.setDownloadQueueLimits(small: Int, large: Int) {
     require(small >= 1 && large >= 1) { "limits must be at least 1" }
@@ -213,20 +223,64 @@ public const val DEFAULT_SMALL_DOWNLOADS: Int = 5
 /** large files downloading at once per dc until [setDownloadQueueLimits] is called, the example value on https://core.telegram.org/api/config */
 public const val DEFAULT_LARGE_DOWNLOADS: Int = 2
 
-/** the slots of the files downloading from each dc, small and large apart */
+/**
+ * how soon [downloadFile] gets a slot of its dc's queue: telegram android loads thumbnails and stickers with
+ * `FileLoader.PRIORITY_HIGH`, other files with `PRIORITY_NORMAL`
+ */
+public enum class DownloadPriority {
+    /** files in their order of asking */
+    Normal,
+
+    /** small files a screen waits for (stickers, thumbnails): before every normal one, the newest first */
+    High,
+}
+
+/** the queues of the files downloading from each dc, small and large apart */
 internal class DownloadQueues {
     @Volatile var small: Int = DEFAULT_SMALL_DOWNLOADS
 
     @Volatile var large: Int = DEFAULT_LARGE_DOWNLOADS
 
-    private class Queue(val limit: Int, val slots: Semaphore)
+    private val queues = ConcurrentHashMap<Pair<Int, Boolean>, DownloadQueue>()
 
-    private val queues = ConcurrentHashMap<Pair<Int, Boolean>, Queue>()
+    /** the queue of [dcId]'s small or [large] files */
+    fun queue(dcId: Int, large: Boolean): DownloadQueue = queues.computeIfAbsent(dcId to large) { DownloadQueue { if (large) this.large else small } }
+}
 
-    /** the slots of [dcId]'s small or [large] files; a changed limit starts new ones */
-    fun slots(dcId: Int, large: Boolean): Semaphore {
-        val limit = if (large) this.large else small
-        return queues.compute(dcId to large) { _, old -> old?.takeIf { it.limit == limit } ?: Queue(limit, Semaphore(limit)) }!!.slots
+/**
+ * the files of one queue in the order they get slots, telegram android's `FileLoaderPriorityQueue`: high ones first,
+ * the newest of them first (each `PRIORITY_HIGH` load counts its value up), then normal ones in their order of asking.
+ * the first [limit] have a slot; the others wait, and one that ran and fell behind waits before its next part
+ */
+internal class DownloadQueue(private val limit: () -> Int) {
+    /** one file's place in the queue */
+    class Turn {
+        val running = MutableStateFlow(false)
+
+        /** returns once the file has a slot */
+        suspend fun await() {
+            running.first { it }
+        }
+    }
+
+    private val turns = ArrayList<Turn>()
+
+    fun enter(priority: DownloadPriority): Turn = synchronized(turns) {
+        val turn = Turn()
+        if (priority == DownloadPriority.High) turns.add(0, turn) else turns.add(turn)
+        hand()
+        turn
+    }
+
+    fun leave(turn: Turn) = synchronized(turns) {
+        turns.remove(turn)
+        hand()
+    }
+
+    // call holding the lock: the first [limit] run, the rest wait
+    private fun hand() {
+        val slots = limit()
+        turns.forEachIndexed { index, turn -> turn.running.value = index < slots }
     }
 }
 

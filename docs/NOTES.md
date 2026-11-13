@@ -103,9 +103,12 @@ see [decisions/](decisions/) for ADRs
 - `downloadFile` holds a slot of its dc's queue while its flow runs (journal 0103): 5 files up to
   20 mb and 2 bigger ones by default, the example values of `small_queue_max_active_operations_count`
   and `large_queue_max_active_operations_count` on /api/config, which the app passes with
-  `setDownloadQueueLimits` (the library does not read `help.getAppConfig`). a soft limit: a
-  changed limit makes new slots and running downloads keep the old ones. a collector that stops
-  collecting keeps its slot
+  `setDownloadQueueLimits` (the library does not read `help.getAppConfig`). a changed limit
+  counts from the next download that starts or ends on a queue. a collector that stops collecting
+  keeps its slot. `DownloadPriority.High` files (telegram android's `PRIORITY_HIGH`: thumbnails,
+  stickers) take slots before normal ones, the newest first, and a normal download that falls past
+  the limit asks for no new part until it has a slot again, the way `FileLoaderPriorityQueue`
+  pauses operations; its parts in flight still arrive (journal 0157)
 - download and upload sessions close after `ClientConfig.fileSessionIdleMillis` (60 s) without a
   call and open again on demand; main sessions never close by themselves (journal 0067)
 - sessions ping every 20 s with `disconnect_delay` 35 and drop a connection after 30 s without

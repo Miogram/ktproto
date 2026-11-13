@@ -229,17 +229,69 @@ class DownloadTest {
     }
 
     @Test
+    fun aHighPriorityFileIsAskedForAheadOfTheWaitingOnesAndWhileOneIsOnItsWay() = test { cluster, client ->
+        // one file at a time from dc 2: a document downloads (its collector holds it after the first part), another waits
+        client.setDownloadQueueLimits(small = 1, large = 1)
+        val size = cluster.fileBytes.size.toLong()
+        val gate = CompletableDeferred<Unit>()
+        val firsts = ConcurrentLinkedQueue<String>()
+        fun download(name: String, priority: DownloadPriority, hold: Boolean = false) = launch {
+            var first = true
+            client.downloadFile(location, dcId = 2, size = size, priority = priority).collect {
+                if (first) firsts += name
+                first = false
+                if (hold) gate.await()
+            }
+        }
+        val running = download("running", DownloadPriority.Normal, hold = true)
+        withTimeout(10_000) { while (firsts.isEmpty()) delay(20) }
+        val waiting = download("waiting", DownloadPriority.Normal)
+        delay(200)
+        // a thumbnail takes the slot at once, ahead of the waiting file, while the running one asks for no new part
+        download("thumb", DownloadPriority.High).join()
+        assertEquals(listOf("running", "thumb"), firsts.toList())
+        gate.complete(Unit)
+        joinAll(running, waiting)
+        assertEquals(listOf("running", "thumb", "waiting"), firsts.toList())
+    }
+
+    @Test
+    fun highFilesGetSlotsFirstTheNewestFirstAndNormalOnesPastTheLimitWait() {
+        val queue = DownloadQueue { 2 }
+        fun running(vararg turns: DownloadQueue.Turn) = turns.map { it.running.value }
+        val first = queue.enter(DownloadPriority.Normal)
+        val second = queue.enter(DownloadPriority.Normal)
+        val third = queue.enter(DownloadPriority.Normal)
+        assertEquals(listOf(true, true, false), running(first, second, third))
+        // a thumbnail runs at once; the last normal file that ran waits before its next part
+        val thumb = queue.enter(DownloadPriority.High)
+        assertEquals(listOf(true, true, false, false), running(thumb, first, second, third))
+        // the newest high one goes first, as telegram android counts each PRIORITY_HIGH load up
+        val sticker = queue.enter(DownloadPriority.High)
+        assertEquals(listOf(true, true, false), running(sticker, thumb, first))
+        queue.leave(sticker)
+        queue.leave(thumb)
+        assertEquals(listOf(true, true, false), running(first, second, third))
+        queue.leave(first)
+        assertEquals(listOf(true, true), running(second, third))
+    }
+
+    @Test
     fun downloadQueuesAreKeptPerDcAndSize() {
         val queues = DownloadQueues()
-        assertEquals(DEFAULT_SMALL_DOWNLOADS, queues.slots(2, large = false).availablePermits)
-        assertEquals(DEFAULT_LARGE_DOWNLOADS, queues.slots(2, large = true).availablePermits)
-        assertTrue(queues.slots(1, large = false) !== queues.slots(2, large = false))
-        val small = queues.slots(2, large = false)
-        assertTrue(small === queues.slots(2, large = false))
-        // a new limit makes new slots; downloads holding the old ones keep them
+        assertTrue(queues.queue(1, large = false) !== queues.queue(2, large = false))
+        assertTrue(queues.queue(2, large = false) === queues.queue(2, large = false))
+        assertTrue(queues.queue(2, large = false) !== queues.queue(2, large = true))
+        fun slots(large: Boolean): Int {
+            val queue = queues.queue(3, large)
+            val turns = List(10) { queue.enter(DownloadPriority.Normal) }
+            return turns.count { it.running.value }.also { turns.forEach(queue::leave) }
+        }
+        assertEquals(DEFAULT_SMALL_DOWNLOADS, slots(large = false))
+        assertEquals(DEFAULT_LARGE_DOWNLOADS, slots(large = true))
+        // a new limit counts from the next start or end on the queue
         queues.small = 7
-        assertEquals(7, queues.slots(2, large = false).availablePermits)
-        assertTrue(small !== queues.slots(2, large = false))
+        assertEquals(7, slots(large = false))
     }
 
     @Test

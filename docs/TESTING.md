@@ -448,8 +448,11 @@ simulated peer
   expired file token, an idle cdn session closed and the next download reconnecting on the same
   key (one `req_pq_multi`), a cdn that never answers `upload.getCdnFile` left for the master dc
   after the call deadline (2 s in the test, journal 0147); with two small slots a third file
-  waits until the first two are collected, the queues kept per dc and size and made anew when a
-  limit changes. a 12 mb file of odd size whose parts take 150 ms each on the server
+  waits until the first two are collected, the queues kept per dc and size, a new limit counting
+  from the next download that starts or ends; with one slot a `DownloadPriority.High` file gets
+  its first part while a normal one is held open and before a normal one waiting, and
+  `DownloadQueue` hands slots to high files first, the newest first, the last normal ones that ran
+  waiting (journal 0157). a 12 mb file of odd size whose parts take 150 ms each on the server
   (`FakeCluster.downloadPartDelayMillis`) comes byte for byte, in 128 kb parts first and 512 kb
   parts at 512 kb offsets once they arrive at 1 mb/s, the parts tiling the file once, from four
   sessions (`FakeCluster.downloadSessions`) answered at the same time (`maxActiveDownloads`); the
