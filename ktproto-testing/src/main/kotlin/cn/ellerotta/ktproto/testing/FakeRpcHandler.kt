@@ -58,6 +58,9 @@ public class FakeRpcHandler {
         handlers[constructorId] = handler
     }
 
+    /** the handler registered for [constructorId], null without one: a test's own handler can wrap the one it replaces */
+    public fun handler(constructorId: Int): Handler? = handlers[constructorId]
+
     internal suspend fun dispatch(call: FakeCall, request: TlReader): FakeAnswer {
         val handler = handlers[request.peekInt()] ?: return FakeAnswer.Error(400, "METHOD_NOT_IMPLEMENTED_IN_FAKE_SERVER")
         return with(handler) { call.handle(request) }

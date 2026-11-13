@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- testing: `FakeRpcHandler.handler(constructorId)` returns the handler a method has, so an app's fake can wrap the cluster's answer (miogram's login answers wrap `auth.sendCode` and `auth.signIn`) instead of replacing it (journal 0158)
+
 ## [0.4.6] - 2026-11-13
 
 ### Added
