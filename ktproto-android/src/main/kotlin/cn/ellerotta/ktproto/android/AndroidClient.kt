@@ -4,7 +4,6 @@ import android.content.Context
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.security.keystore.StrongBoxUnavailableException
 import cn.ellerotta.ktproto.client.ClientConfig
 import cn.ellerotta.ktproto.client.EncryptedPeerStorage
 import cn.ellerotta.ktproto.client.EncryptedSessionStorage
@@ -20,6 +19,7 @@ import cn.ellerotta.ktproto.client.secret.FileSecretChatStorage
 import cn.ellerotta.ktproto.client.secret.SecretChatStorage
 import java.io.File
 import java.security.KeyStore
+import java.security.ProviderException
 import java.util.Locale
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -91,7 +91,9 @@ public fun androidSecretChatStorage(context: Context, name: String = "default", 
 
 /**
  * aes-256-gcm key [alias] in the android keystore, created on first use; backed by strongbox when
- * the device has one, otherwise by the tee
+ * the device has one, otherwise by the tee. a strongbox that refuses (`StrongBoxUnavailableException`,
+ * or on some phones a bare `ProviderException` "Keystore key generation failed") leaves the key to the
+ * tee
  */
 public fun androidKeystoreKey(alias: String): SecretKey {
     val store = KeyStore.getInstance(KEYSTORE).apply { load(null) }
@@ -107,7 +109,9 @@ public fun androidKeystoreKey(alias: String): SecretKey {
     }
     return try {
         generate(strongBox = true)
-    } catch (_: StrongBoxUnavailableException) {
+    } catch (_: ProviderException) {
+        // StrongBoxUnavailableException is one; a half made entry would stand in the tee key's way
+        runCatching { store.deleteEntry(alias) }
         generate(strongBox = false)
     }
 }
