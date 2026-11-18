@@ -66,4 +66,22 @@ class AtomicFileTest {
         assertTrue(contents.any { it.contentEquals(bytes) })
         assertEquals(listOf("default.peers"), dir.list()!!.toList())
     }
+
+    @Test
+    fun copiesAKilledProcessLeftAreDeletedByTheNextWriteAndByALogout() = runTest {
+        // security review 11-18, L19: with FileSessionStorage they hold plaintext auth keys
+        val file = File(dir, "default.session")
+        val storage = FileSessionStorage(file)
+        val old = File(dir, "default.session.123456.tmp").apply { writeBytes(byteArrayOf(1)); setLastModified(System.currentTimeMillis() - 120_000) }
+        val fresh = File(dir, "default.session.654321.tmp").apply { writeBytes(byteArrayOf(2)) }
+        val other = File(dir, "other.session.111.tmp").apply { writeBytes(byteArrayOf(3)); setLastModified(System.currentTimeMillis() - 120_000) }
+        storage.save(StoredSession(homeDcId = 2, testMode = false, authKeys = mapOf(2 to ByteArray(256) { 1 })))
+        assertFalse(old.exists(), "a copy a minute old")
+        // another storage of the same file may still be writing it
+        assertTrue(fresh.exists())
+        storage.clear()
+        assertFalse(fresh.exists(), "a logout leaves no copy")
+        assertFalse(file.exists())
+        assertTrue(other.exists(), "another file's copy")
+    }
 }

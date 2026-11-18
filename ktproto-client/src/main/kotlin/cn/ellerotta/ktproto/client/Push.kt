@@ -10,6 +10,7 @@ import cn.ellerotta.ktproto.crypto.SecurityCheckException
 import cn.ellerotta.ktproto.crypto.constantTimeEquals
 import cn.ellerotta.ktproto.crypto.longToBytesLe
 import cn.ellerotta.ktproto.session.DcAddress
+import kotlinx.coroutines.sync.withLock
 import java.util.Base64
 
 /** token types of `account.registerDevice`, see https://core.telegram.org/api/push-updates#subscribing-to-notifications */
@@ -79,13 +80,21 @@ public suspend fun TelegramClient.applyDcUpdate(dcId: Int, address: String): Boo
 
 /**
  * [TelegramClient.applyDcUpdate] for a session in [this] storage without a client, e.g. in a
- * process that only handles a push; false without a stored session or for a bad address
+ * process that only handles a push; false without a stored session or for a bad address. while a
+ * client of this process uses the storage the change goes through that client, and the storage is
+ * read and written under the lock its saves take
  */
 public suspend fun SessionStorage.applyDcUpdate(dcId: Int, address: String): Boolean {
     val (host, port) = parseDcAddress(address)?.takeIf { dcId > 0 } ?: return false
-    val session = load()?.takeIf { it.dcs.isNotEmpty() } ?: return false
-    save(session.withDcAddress(dcId, host, port))
-    return true
+    // a client of this process that loaded the session keeps it in memory and would save over a change made here
+    val client = SessionStorageUsers.lock(this).withLock {
+        SessionStorageUsers.client(this) ?: run {
+            val session = load()?.takeIf { it.dcs.isNotEmpty() } ?: return false
+            save(session.withDcAddress(dcId, host, port))
+            return true
+        }
+    }
+    return client.applyDcUpdate(dcId, address)
 }
 
 /** this session with the address [host]:[port] of [dcId] before the other addresses; unchanged without addresses (the client then uses its config's) */

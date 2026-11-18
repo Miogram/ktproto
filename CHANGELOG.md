@@ -9,10 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- client: `StorageUnavailableException`, thrown by the encrypted storages when the key store fails instead of loading as no session (journal 0166)
 - docs: the security review of 18 november 2026 in `docs/11-18-sec-review.md`: no high, 3 medium and 27 low findings, each with a box for its fix (journal 0160)
 
 ### Fixed
 
+- client: a key store error no longer reads as "no session" and so no longer makes the client replace a stored login; temporary copies a killed process left are deleted (by a logout at once); `SessionStorage.applyDcUpdate` shares the client's save lock and goes through a running client; a logout drops the stored config with the user's `autologin_token` (security review 11-18, L1, L19, L20, L21, journal 0166)
 - codegen, client: `toString` hides cdn file keys and ivs, invite hashes and links, slugs, bot start parameters and payloads, url auth match codes, channel access hashes in `UpdateState`, the texts of a `PushNotification`, and the start parameters, invoice slugs and passport parameters of links (security review 11-18, L22 and L23, journal 0165)
 - build: `samples/maven-consumer` and the readme take `cn.ellerotta.ktproto` from maven local only; the integration job gives the api credentials to its test step only and on `main` only; the integration tests get them in the environment instead of on the jvm's command line; `update_deps.py` writes the wrapper checksum only if it is a sha-256 (security review 11-18, L24 to L27, journal 0164)
 - client: secret chats answer at most 500 resent messages a minute over all chats, abort a chat whose other side keeps asking for replies while 600 messages wait to be sent, and store a chat's record every 32 sent messages instead of after each one (security review 11-18, M2, journal 0163)

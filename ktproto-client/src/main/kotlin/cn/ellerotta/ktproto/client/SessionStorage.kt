@@ -20,6 +20,7 @@ import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.GeneralSecurityException
 import java.security.SecureRandom
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
@@ -213,10 +214,17 @@ public class FileSessionStorage(private val file: File) : SessionStorage {
 }
 
 /**
+ * an encrypted storage could not reach its key (a key store error, not a file that fails to
+ * decrypt): the stored file is kept, and loading it again later may work
+ */
+public class StorageUnavailableException(message: String, cause: Throwable? = null) : java.io.IOException(message, cause)
+
+/**
  * stores the session in [file] encrypted with aes-256-gcm, for example under a non-exportable
  * android keystore [key] that wraps the file's own key. the file is `KTPE`, a format version, the
  * wrapped key, the 12 byte iv and the ciphertext with its tag; the file name is authenticated too. a file that fails to decrypt
- * (tampered, or the key is gone) loads as no session, so the user logs in again; a file of an older
+ * (tampered, or the key is gone) loads as no session, so the user logs in again; a key store that
+ * fails throws [StorageUnavailableException] and leaves the file alone; a file of an older
  * format is sealed again. a plaintext file from [FileSessionStorage] loads as no session unless
  * [migratePlaintext] is set: then it is encrypted on the first load. anyone who can write the file
  * could otherwise plant auth keys, a user and dc addresses of their own, so only an app that really
@@ -289,19 +297,34 @@ internal class GcmEnvelope(private val fileName: String, private val key: () -> 
         return MAGIC + WRAPPED + file.wrapped + iv + cipher.doFinal(plain)
     }
 
-    /** the plaintext, or [GeneralSecurityException] for a foreign, tampered or undecryptable file */
+    /**
+     * the plaintext; [GeneralSecurityException] for a foreign, tampered or undecryptable file (one
+     * sealed under a key that is gone does not authenticate), [StorageUnavailableException] when the
+     * key store itself fails: then the file may be fine and must not be replaced
+     */
     fun open(bytes: ByteArray): ByteArray {
         val header = MAGIC.size + 1
-        if (!isSealed(bytes) || bytes.size < header) throw GeneralSecurityException("unsupported encrypted file")
-        return when (bytes[MAGIC.size]) {
-            DIRECT -> openDirect(bytes, header)
-            WRAPPED -> openWrapped(bytes, header)
-            else -> throw GeneralSecurityException("unsupported encrypted file")
+        if (!isSealed(bytes) || bytes.size < header) throw UnreadableFileException("unsupported encrypted file")
+        return try {
+            when (bytes[MAGIC.size]) {
+                DIRECT -> openDirect(bytes, header)
+                WRAPPED -> openWrapped(bytes, header)
+                else -> throw UnreadableFileException("unsupported encrypted file")
+            }
+        } catch (e: AEADBadTagException) {
+            throw e
+        } catch (e: UnreadableFileException) {
+            throw e
+        } catch (e: GeneralSecurityException) {
+            throw StorageUnavailableException("the key store failed to open $fileName", e)
         }
     }
 
+    /** a file that is not one this envelope can have written */
+    private class UnreadableFileException(message: String) : GeneralSecurityException(message)
+
     private fun openWrapped(bytes: ByteArray, header: Int): ByteArray {
-        if (bytes.size < header + WRAPPED_SIZE + IV_SIZE + TAG_BITS / 8) throw GeneralSecurityException("unsupported encrypted file")
+        if (bytes.size < header + WRAPPED_SIZE + IV_SIZE + TAG_BITS / 8) throw UnreadableFileException("unsupported encrypted file")
         val wrapped = bytes.copyOfRange(header, header + WRAPPED_SIZE)
         val file = fileKey?.takeIf { it.wrapped.contentEquals(wrapped) } ?: FileKey(unwrap(wrapped), wrapped)
         val start = header + WRAPPED_SIZE
@@ -312,7 +335,7 @@ internal class GcmEnvelope(private val fileName: String, private val key: () -> 
     }
 
     private fun openDirect(bytes: ByteArray, header: Int): ByteArray {
-        if (bytes.size < header + IV_SIZE + TAG_BITS / 8) throw GeneralSecurityException("unsupported encrypted file")
+        if (bytes.size < header + IV_SIZE + TAG_BITS / 8) throw UnreadableFileException("unsupported encrypted file")
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, bytes, header, IV_SIZE))
         cipher.updateAAD(aad(DIRECT))
@@ -341,7 +364,7 @@ internal class GcmEnvelope(private val fileName: String, private val key: () -> 
         cipher.updateAAD(keyAad())
         val raw = cipher.doFinal(wrapped, IV_SIZE, wrapped.size - IV_SIZE)
         try {
-            if (raw.size != KEY_SIZE) throw GeneralSecurityException("unexpected file key size ${raw.size}")
+            if (raw.size != KEY_SIZE) throw UnreadableFileException("unexpected file key size ${raw.size}")
             return SecretKeySpec(raw, ALGORITHM)
         } finally {
             raw.fill(0)
@@ -375,7 +398,8 @@ internal class GcmEnvelope(private val fileName: String, private val key: () -> 
  * whole-file reads and atomic replacement through a temporary file, one write at a time. where the
  * file system has posix permissions the file, and the folders it creates, belong to the owner only;
  * the bytes are on the disk (fsync) before one atomic rename replaces the old file, so a crash
- * leaves the old file or the new one, never none or a part
+ * leaves the old file or the new one, never none or a part. a temporary copy a killed process left
+ * behind is deleted by a later write once it is a minute old, and by [delete] at once
  */
 internal class AtomicFile(private val file: File) {
     private val lock = Mutex()
@@ -395,6 +419,8 @@ internal class AtomicFile(private val file: File) {
         }
         // the fixed name of earlier versions: a copy left by a crash, perhaps readable by others
         Files.deleteIfExists(directory.resolve(file.name + ".tmp"))
+        // copies a killed process left, old enough that no write of another storage is still on them
+        deleteLeftovers(System.currentTimeMillis() - STALE_TEMP_MILLIS)
         // a fresh name per write, so two storages of one file never share it; created owner-only
         val temp = if (posix) Files.createTempFile(directory, file.name + ".", ".tmp", OWNER_FILE) else Files.createTempFile(directory, file.name + ".", ".tmp")
         try {
@@ -413,12 +439,54 @@ internal class AtomicFile(private val file: File) {
         }
     }
 
+    /** deletes the file and every temporary copy of it, which may hold the same secrets */
     suspend fun delete() {
-        lock.withLock { withContext(Dispatchers.IO) { file.delete() } }
+        lock.withLock {
+            withContext(Dispatchers.IO) {
+                file.delete()
+                deleteLeftovers(Long.MAX_VALUE)
+            }
+        }
+    }
+
+    // temporary copies of this file last changed before [before] (milliseconds)
+    private fun deleteLeftovers(before: Long) {
+        val directory = file.absoluteFile.parentFile ?: return
+        val prefix = file.name + "."
+        directory.listFiles { candidate -> candidate.name.startsWith(prefix) && candidate.name.endsWith(".tmp") }?.forEach { leftover ->
+            if (leftover.lastModified() < before) leftover.delete()
+        }
     }
 
     private companion object {
+        const val STALE_TEMP_MILLIS = 60_000L
         val OWNER_FILE = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
         val OWNER_DIRECTORY = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))
     }
+}
+
+/**
+ * the save lock of each session storage in this process and the client that loaded it, so a change
+ * made through the storage alone ([SessionStorage.applyDcUpdate]) neither interleaves with a
+ * client's save nor is overwritten by its older snapshot
+ */
+internal object SessionStorageUsers {
+    private val locks = java.util.WeakHashMap<SessionStorage, Mutex>()
+    private val clients = java.util.WeakHashMap<SessionStorage, java.lang.ref.WeakReference<TelegramClient>>()
+
+    @Synchronized
+    fun lock(storage: SessionStorage): Mutex = locks.getOrPut(storage) { Mutex() }
+
+    @Synchronized
+    fun attach(storage: SessionStorage, client: TelegramClient) {
+        clients[storage] = java.lang.ref.WeakReference(client)
+    }
+
+    @Synchronized
+    fun detach(storage: SessionStorage, client: TelegramClient) {
+        if (clients[storage]?.get() === client) clients.remove(storage)
+    }
+
+    @Synchronized
+    fun client(storage: SessionStorage): TelegramClient? = clients[storage]?.get()
 }

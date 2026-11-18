@@ -116,8 +116,8 @@ public class TelegramClient(public val config: ClientConfig) {
     private val dcLocks = HashMap<Int, Mutex>()
     private val importLocks = HashMap<Int, Mutex>()
 
-    // one storage save at a time, taken before [lock]
-    private val persistLock = Mutex()
+    // one storage save at a time, shared with every user of the same storage in this process, taken before [lock]
+    private val persistLock = SessionStorageUsers.lock(config.storage)
     private val sessions = HashMap<Pair<Int, Kind>, DcSession>()
     @Volatile
     private var stored = StoredSession(homeDcId = config.defaultDcId, testMode = config.testMode, dcs = config.dcs)
@@ -145,6 +145,7 @@ public class TelegramClient(public val config: ClientConfig) {
     // a connect() after disconnect() catches up itself, so the next home session's own new session is no gap
     private val homeGapCovered = AtomicBoolean()
 
+    @Volatile
     private var loaded = false
     private var homeJob: Job? = null
 
@@ -483,7 +484,10 @@ public class TelegramClient(public val config: ClientConfig) {
                 pushSecret = null,
                 // the temporary keys go with the login, also those bound to a permanent key that stays
                 temporaryKeys = emptyMap(),
+                // the config carries the user's autologin_token: the next connect asks for a fresh one
+                config = null,
             )
+            lastConfig = null
             sessions.keys.filter { it.first in dropped }.mapNotNull { sessions.remove(it) }
         }
         closed.forEach { it.close() }
@@ -516,14 +520,19 @@ public class TelegramClient(public val config: ClientConfig) {
     }
 
     private suspend fun ensureLoaded() {
-        lock.withLock {
-            if (loaded) return
-            config.storage.load()?.takeIf { it.testMode == config.testMode }?.let { saved ->
-                // an expired temporary key is unknown to the server: it goes before anything tries it
-                stored = forStorage(if (saved.dcs.isEmpty()) saved.copy(dcs = config.dcs) else saved)
-                scheduleExpirySave()
+        if (loaded) return
+        // under the storage's lock, so a change made through the storage alone is either read here or made through this client
+        persistLock.withLock {
+            lock.withLock {
+                if (loaded) return
+                config.storage.load()?.takeIf { it.testMode == config.testMode }?.let { saved ->
+                    // an expired temporary key is unknown to the server: it goes before anything tries it
+                    stored = forStorage(if (saved.dcs.isEmpty()) saved.copy(dcs = config.dcs) else saved)
+                    scheduleExpirySave()
+                }
+                loaded = true
+                SessionStorageUsers.attach(config.storage, this)
             }
-            loaded = true
         }
     }
 
@@ -1011,6 +1020,7 @@ public class TelegramClient(public val config: ClientConfig) {
         extensions.values.forEach { it.close() }
         extensions.clear()
         scope.cancel()
+        SessionStorageUsers.detach(config.storage, this)
     }
 
     private companion object {

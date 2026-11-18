@@ -623,9 +623,12 @@ class TelegramClientTest {
         val self = GetUsers(listOf(InputUserSelf))
         assertEquals(user.id, (client.invokeOn(1, self).single() as User).id)
         val home = keyId(storage, 2)
+        assertNotNull(storage.load()?.config)
         client.invoke(LogOut)
         assertNull(client.userId)
         assertEquals(home, keyId(storage, 2))
+        // security review 11-18, L21: the config with the user's autologin_token goes with the login
+        assertNull(storage.load()?.config)
         assertNull(keyId(storage, 1), "the key with the imported authorization is gone")
         // dc 1 still knows the imported authorization of its old key; the new key is not logged in
         assertEquals("AUTH_KEY_UNREGISTERED", assertFailsWith<RpcException> { client.invokeOn(1, self) }.errorMessage)

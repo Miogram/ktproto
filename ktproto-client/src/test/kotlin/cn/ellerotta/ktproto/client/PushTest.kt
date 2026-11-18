@@ -230,6 +230,27 @@ class PushTest {
     }
 
     @Test
+    fun aDcAddressStoredWithoutTheClientIsNotLostToTheClientsNextSave() = runBlocking {
+        // security review 11-18, L20: a push handler of the same process changes the storage while a client runs
+        FakeCluster().use { cluster ->
+            withTimeout(60_000) {
+                val storage = InMemorySessionStorage()
+                val client = TelegramClient(config(cluster, storage))
+                client.connect()
+                assertTrue(storage.applyDcUpdate(1, "149.154.175.50:443"))
+                assertEquals(DcAddress(1, "149.154.175.50", 443, test = true), client.dcs.first(), "it went through the running client")
+                // the client's next save keeps it
+                client.amendSession { it }
+                assertEquals(DcAddress(1, "149.154.175.50", 443, test = true), storage.load()?.dcs?.first())
+                client.close()
+                // a closed client no longer takes the change, the storage does
+                assertTrue(storage.applyDcUpdate(2, "91.108.56.1:443"))
+                assertEquals(DcAddress(2, "91.108.56.1", 443, test = true), storage.load()?.dcs?.first())
+            }
+        }
+    }
+
+    @Test
     fun forgetLoginEndsTheLoginLikeAnEndedSession() = runBlocking {
         FakeCluster().use { cluster ->
             withTimeout(60_000) {

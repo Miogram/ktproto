@@ -144,4 +144,18 @@ class EncryptedSessionStorageTest {
 
     private fun ByteArray.containsSlice(slice: ByteArray): Boolean =
         (0..size - slice.size).any { start -> slice.indices.all { this[start + it] == slice[it] } }
+
+    @Test
+    fun aFailingKeyStoreIsAnErrorAndKeepsTheFile() = runTest {
+        // security review 11-18, L1: a passing key store error must not read as "no session"
+        EncryptedSessionStorage(file) { key }.save(session)
+        val good = file.readBytes()
+        val failing = EncryptedSessionStorage(file) { throw java.security.KeyStoreException("keystore busy") }
+        val error = runCatching { failing.load() }.exceptionOrNull()
+        assertTrue(error is StorageUnavailableException, "$error ${error?.cause}")
+        assertTrue(generateSequence<Throwable>(error) { it.cause }.any { it is java.security.KeyStoreException })
+        assertTrue(good.contentEquals(file.readBytes()))
+        // the next try with the key back reads the session
+        assertEquals(session, EncryptedSessionStorage(file) { key }.load())
+    }
 }
