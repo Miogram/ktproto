@@ -197,3 +197,15 @@ published values for gradle 9.9.1:
 
 - `distributionSha256Sum`: `d8a18a7a841dd5df825d35a685fad6f2d7f12ac0c280e57b67c27b4a520ba228`
 - `gradle-wrapper.jar` sha256: `7a9ce74cff467ca1bf60a4fcd9f05185acceda4d0f382434d393e17864262c5d`
+
+compared on 18 november 2026 (journal 0187):
+
+- the distribution checksum equals the published
+  https://services.gradle.org/distributions/gradle-9.9.1-bin.zip.sha256
+- the wrapper jar is not 9.9.1's (published
+  https://services.gradle.org/distributions/gradle-9.9.1-wrapper.jar.sha256:
+  `621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8`). its checksum is the published
+  `wrapperChecksumUrl` of gradle 9.7.0 and 9.7.1 (and their milestones and release candidates) in
+  https://services.gradle.org/versions/all, so it is a genuine gradle wrapper jar that version bumps
+  did not regenerate, not a foreign one; the wrapper downloads 9.9.1 and checks it against
+  `distributionSha256Sum` either way
