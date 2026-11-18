@@ -69,6 +69,7 @@ import cn.ellerotta.ktproto.api.types.UpdateFolderPeers
 import cn.ellerotta.ktproto.api.types.UpdateManagedBot
 import cn.ellerotta.ktproto.api.types.UpdateMessagePollVote
 import cn.ellerotta.ktproto.api.types.UpdateNewChannelMessage
+import cn.ellerotta.ktproto.api.types.UpdateEncryption
 import cn.ellerotta.ktproto.api.types.UpdateNewEncryptedMessage
 import cn.ellerotta.ktproto.api.types.UpdateNewMessage
 import cn.ellerotta.ktproto.api.types.UpdatePinnedChannelMessages
@@ -704,8 +705,11 @@ public class UpdatesManager(
     ) {
         remember(chats)
         messages.forEach { accept(UpdateNewMessage(it, 0, 0), users, chats) }
+        // a secret chat's updateEncryption goes before its messages, which it makes readable
+        val (encryption, rest) = others.partition { it is UpdateEncryption }
+        encryption.forEach { accept(it, users, chats) }
         encrypted.forEach { accept(UpdateNewEncryptedMessage(it, 0), users, chats) }
-        for (update in others) {
+        for (update in rest) {
             val info = ptsInfo(update)
             when {
                 update is UpdatePtsChanged -> ptsChanged()

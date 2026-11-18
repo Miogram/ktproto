@@ -368,7 +368,10 @@ there and writes its decision here
   queue of decrypted events in the record with an explicit confirm call was rejected: a second
   path next to the events and a call every app must remember. since journal 0163 the resends of all chats share
   one budget of 500 messages a minute, a reply asked for while 600 messages of the chat wait to be
-  sent aborts the chat, and a chat's record is written every 32 sent messages, not after each
+  sent aborts the chat, and a chat's record is written every 32 sent messages, not after each.
+  since journal 0171 a discarded chat is wiped before the server hears of it, at most 2 requests
+  of one user wait (the oldest of 16 is declined), 100 discarded chats are kept, and messages in
+  order that wait only for the app get 1000 slots, not the 32 of a gap
 - secret chat messages (journal 0135): the key fingerprint, `msg_key` (constant time, over the
   padding too), the length and 12 to 1024 bytes of padding are checked before anything is decoded;
   the dh `p` and `g` of `messages.getDhConfig` and every `g_a` and `g_b` (also of re-keying) get the

@@ -88,6 +88,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -128,7 +129,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * in that minute, all chats together 500 messages a minute; it keeps at most 500 sent messages
  * (512 kib) the other side has not confirmed, and a reply the other side asks for while 600
  * messages wait to be sent aborts the chat;
- * at most 16 requests wait to be accepted and a `g_a` over 256 bytes is dropped. each chat sends
+ * at most 16 requests wait to be accepted (2 of one user; past 16 the oldest is declined), at most
+ * 100 discarded chats are kept, and a `g_a` over 256 bytes is dropped. each chat sends
  * on its own, outside the locks, so one busy chat holds up neither the others nor the updates
  *
  * ktproto speaks mtproto 2.0 only, so peers below layer 73 (clients older than 2017) cannot chat
@@ -200,7 +202,17 @@ public class SecretChats(
         }
         if (updates != null) {
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                updates.events.collect { if (it is UpdateEvent.Batch) handle(it.updates) }
+                updates.events.collect { event ->
+                    if (event !is UpdateEvent.Batch) return@collect
+                    // one batch that fails must not end the collector, and with it secret chats for the process
+                    try {
+                        handle(event.updates)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        log("a batch of updates failed: ${e::class.simpleName} ${e.message}")
+                    }
+                }
             }
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -349,30 +361,75 @@ public class SecretChats(
 
     /**
      * closes chat [chatId] (`messages.discardEncryption`) for both sides, deleting the history on
-     * the other side too with [deleteHistory]; its keys are wiped. it stays in [chats] as
-     * [SecretChatState.Discarded] until [delete]
+     * the other side too with [deleteHistory]. its keys and kept messages are wiped and stored so
+     * first, then the server is told; if that fails (offline, a server error) it is told again in
+     * the background while this object runs. it stays in [chats] as [SecretChatState.Discarded]
+     * until [delete]
      */
     public suspend fun discard(chatId: Int, deleteHistory: Boolean = false) {
         val chat = known(chatId) ?: return
         chat.lock.withLock {
             if (chat.record.state == SecretChatState.Discarded) return
-            try {
-                client.invoke(DiscardEncryption(deleteHistory = deleteHistory, chatId = chatId))
-            } catch (e: RpcException) {
-                if (e.errorMessage !in CLOSED_ERRORS) throw e
-            }
             discarded(chat, deleteHistory)
+        }
+        try {
+            client.invoke(DiscardEncryption(deleteHistory = deleteHistory, chatId = chatId))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e is RpcException && e.errorMessage in CLOSED_ERRORS) return
+            log("chat $chatId: discardEncryption failed, tried again later: ${e.message}")
+            tellServerDiscarded(chatId, deleteHistory)
+        }
+    }
+
+    // the server hears of a chat discarded here in the background, [immediately] or after a failed try, with a growing pause
+    private fun tellServerDiscarded(chatId: Int, deleteHistory: Boolean, immediately: Boolean = false) {
+        scope.launch {
+            var pause = DISCARD_RETRY_MILLIS
+            repeat(DISCARD_RETRIES) { attempt ->
+                if (attempt > 0 || !immediately) {
+                    delay(pause)
+                    pause *= 2
+                }
+                try {
+                    client.invoke(DiscardEncryption(deleteHistory = deleteHistory, chatId = chatId))
+                    return@launch
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (e is RpcException && e.errorMessage in CLOSED_ERRORS) return@launch
+                    log("chat $chatId: discardEncryption failed: ${e.message}")
+                }
+            }
         }
     }
 
     /** forgets chat [chatId] here, discarding it first if it is still open */
     public suspend fun delete(chatId: Int) {
         discard(chatId)
-        chatsLock.withLock {
-            byId.remove(chatId)
-            published.remove(chatId)
-            storage.delete(chatId)
-            chatsFlow.update { list -> list.filter { it.id != chatId } }
+        chatsLock.withLock { byId[chatId]?.let { forgetLocked(it) } }
+    }
+
+    /** removes [chat] here and from the storage, its keys wiped; under [chatsLock] */
+    private suspend fun forgetLocked(chat: Chat) {
+        val id = chat.record.id
+        if (byId[id] !== chat) return
+        byId.remove(id)
+        published.remove(id)
+        chat.lock.withLock { chat.record.wipe() }
+        storage.delete(id)
+        chatsFlow.update { list -> list.filter { it.id != id } }
+    }
+
+    // past MAX_DISCARDED discarded chats the oldest are forgotten, so closed chats do not pile up as records and files
+    private fun pruneDiscarded() {
+        scope.launch {
+            chatsLock.withLock {
+                val discarded = byId.values.filter { it.record.state == SecretChatState.Discarded }
+                if (discarded.size <= MAX_DISCARDED) return@withLock
+                discarded.sortedWith(compareBy({ it.record.date }, { it.record.id })).take(discarded.size - MAX_DISCARDED).forEach { forgetLocked(it) }
+            }
         }
     }
 
@@ -634,8 +691,9 @@ public class SecretChats(
     }
 
     /**
-     * a request of the other side becomes a chat waiting for [accept], unless [MAX_REQUESTED] wait
-     * already or its `g_a` is longer than the 2048-bit `p` it must be below,
+     * a request of the other side becomes a chat waiting for [accept], unless [MAX_REQUESTED_PER_USER]
+     * of its user wait already or its `g_a` is longer than the 2048-bit `p` it must be below; past
+     * [MAX_REQUESTED] waiting the oldest is declined,
      * https://core.telegram.org/api/end-to-end#sending-a-request
      */
     private suspend fun requested(request: EncryptedChatRequested) {
@@ -643,8 +701,15 @@ public class SecretChats(
         if (request.gA.size > MAX_G_A_BYTES) return log("chat ${request.id}: request with a g_a of ${request.gA.size} bytes dropped")
         val chat = chatsLock.withLock {
             if (byId.containsKey(request.id)) return
-            if (byId.values.count { it.record.state == SecretChatState.Requested } >= MAX_REQUESTED) {
-                return log("chat ${request.id}: request dropped, $MAX_REQUESTED wait to be accepted")
+            val waiting = byId.values.filter { it.record.state == SecretChatState.Requested }
+            if (waiting.count { it.record.peerUserId == request.adminId } >= MAX_REQUESTED_PER_USER) {
+                return log("chat ${request.id}: request dropped, $MAX_REQUESTED_PER_USER of user ${request.adminId} wait to be accepted")
+            }
+            // the oldest waiting request gives way: requests of a few users cannot keep out everyone else's
+            if (waiting.size >= MAX_REQUESTED) waiting.minWith(compareBy({ it.record.date }, { it.record.id })).let { oldest ->
+                log("chat ${oldest.record.id}: request declined, $MAX_REQUESTED wait to be accepted")
+                forgetLocked(oldest)
+                tellServerDiscarded(oldest.record.id, deleteHistory = false, immediately = true)
             }
             val record = SecretChatRecord(
                 id = request.id, accessHash = request.accessHash, peerUserId = request.adminId, creator = false,
@@ -679,6 +744,7 @@ public class SecretChats(
         record.historyDeleted = historyDeleted
         save(chat)
         emit(SecretChatEvent.ChatDiscarded(record.id, historyDeleted))
+        pruneDiscarded()
     }
 
     /** ends the chat after a failed security check or a broken limit, as the docs require; the server hears of it in the background */
@@ -707,7 +773,7 @@ public class SecretChats(
      * the other side confirms it; the oldest sent ones go past [MAX_UNCONFIRMED] or
      * [MAX_UNCONFIRMED_BYTES]. under the chat's lock
      */
-    private suspend fun enqueue(chat: Chat, message: TypeDecryptedMessage, file: TypeInputEncryptedFile?, silent: Boolean): Outgoing {
+    private suspend fun enqueue(chat: Chat, message: TypeDecryptedMessage, file: TypeInputEncryptedFile?, silent: Boolean, persist: Boolean = true): Outgoing {
         val record = chat.record
         val seq = record.outSeq++
         val x = record.xOut()
@@ -727,7 +793,7 @@ public class SecretChats(
             record.outgoing.remove(oldest)
             bytes -= oldest.payload.size + oldest.file.size
         }
-        save(chat)
+        if (persist) save(chat)
         return outgoing
     }
 
@@ -739,10 +805,11 @@ public class SecretChats(
     }
 
     /** like [sendService] while handling updates: it goes out in the background, a failed send waits for the next one */
-    private suspend fun sendServiceQuietly(chat: Chat, action: TypeDecryptedMessageAction) {
+    private suspend fun sendServiceQuietly(chat: Chat, action: TypeDecryptedMessageAction, persist: Boolean = true) {
         // what the other side makes this side answer cannot pile up while sends lag behind
         if (chat.record.outgoing.count { !it.sent } >= MAX_UNSENT) return abort(chat, "more than $MAX_UNSENT messages wait to be sent")
-        enqueue(chat, DecryptedMessageService(random.nextLong(), action), null, false)
+        enqueue(chat, DecryptedMessageService(random.nextLong(), action), null, false, persist)
+        // the send takes the chat's lock, which the caller holds until it stored the record
         schedule(chat)
     }
 
@@ -933,12 +1000,24 @@ public class SecretChats(
             resend(chat, action)
             if (record.state != SecretChatState.Ready) return
         }
-        val payload = layer.toByteArray()
+        // a message that decodes may still not encode, e.g. text whose bad utf-8 grows past the tl limit
+        val payload = try {
+            layer.toByteArray()
+        } catch (_: IllegalArgumentException) {
+            return log("chat ${record.id}: message $seq that does not encode again dropped")
+        }
         if (seq > record.inSeq) {
             // a gap nobody fills ends the chat instead of growing it, as telegram's apps do
             if (seq - record.inSeq > MAX_GAP) return abort(chat, "a gap of ${seq - record.inSeq} messages")
             val bytes = record.held.sumOf { it.payload.size + it.file.size } + payload.size + file.size
-            if (record.held.size >= MAX_HELD || bytes > MAX_HELD_BYTES) return abort(chat, "${record.held.size + 1} messages held after a gap")
+            // messages in order that only wait for the app (its onEvent failed) are no gap and get a larger limit
+            val heldSeqs = record.held.mapTo(HashSet()) { it.seq }
+            val gap = (record.inSeq until seq).any { it !in heldSeqs }
+            when {
+                gap && (record.held.size >= MAX_HELD || bytes > MAX_HELD_BYTES) -> return abort(chat, "${record.held.size + 1} messages held after a gap")
+                !gap && (record.held.size >= MAX_UNDELIVERED || bytes > MAX_UNDELIVERED_BYTES) ->
+                    return abort(chat, "${record.held.size + 1} messages the app did not take")
+            }
         }
         // stored before the app hears of it: the acknowledgement never comes before the app could keep it
         record.held += Held(seq, randomIdOf(layer.message), date, payload, file)
@@ -1061,7 +1140,7 @@ public class SecretChats(
         val exchangeId = random.nextLong()
         val (a, gA) = SecretChatDh.newExponent(record.g, record.prime, ByteArray(0), random)
         record.rekey = Rekey(exchangeId, Rekey.REQUESTED, a, ByteArray(0), 0)
-        save(chat)
+        // stored in one write with the request it sends: a crash in between must not leave a re-keying nobody asked for
         sendServiceQuietly(chat, DecryptedMessageActionRequestKey(exchangeId, gA))
     }
 
@@ -1088,7 +1167,7 @@ public class SecretChats(
         }
         val fingerprint = SecretChatCrypto.keyFingerprint(key)
         record.rekey = Rekey(action.exchangeId, Rekey.ACCEPTED, ByteArray(0), key, fingerprint)
-        save(chat)
+        // one write with the answer
         sendServiceQuietly(chat, DecryptedMessageActionAcceptKey(action.exchangeId, gB, fingerprint))
     }
 
@@ -1110,8 +1189,9 @@ public class SecretChats(
             endRekey(chat)
             return sendServiceQuietly(chat, DecryptedMessageActionAbortKey(action.exchangeId))
         }
-        // the commit is the last message under the old key (encrypted as it is queued), everything after it uses the new one
-        sendServiceQuietly(chat, DecryptedMessageActionCommitKey(action.exchangeId, fingerprint))
+        // the commit is the last message under the old key (encrypted as it is queued), everything after it uses the new one.
+        // both are stored in one write: a commit stored without the switch would leave the chat on a key the other side dropped
+        sendServiceQuietly(chat, DecryptedMessageActionCommitKey(action.exchangeId, fingerprint), persist = false)
         switchKey(chat, key)
     }
 
@@ -1207,6 +1287,22 @@ public class SecretChats(
 
         /** requests of other users waiting for [accept]; more are dropped */
         const val MAX_REQUESTED = 16
+
+        /** requests of one user that wait to be accepted; another one of that user is dropped */
+        const val MAX_REQUESTED_PER_USER = 2
+
+        /** discarded chats kept until [delete]; past it the oldest discarded one is forgotten */
+        const val MAX_DISCARDED = 100
+
+        /** messages in order a chat keeps while the app's onEvent fails on them */
+        const val MAX_UNDELIVERED = 1000
+
+        /** bytes of [MAX_UNDELIVERED] */
+        const val MAX_UNDELIVERED_BYTES = 8 * 1024 * 1024
+
+        /** tries of a `messages.discardEncryption` that failed, after 5 s, 10 s, ... */
+        const val DISCARD_RETRIES = 6
+        const val DISCARD_RETRY_MILLIS = 5_000L
 
         /** `g_a` is below the 2048-bit `p` */
         const val MAX_G_A_BYTES = 256

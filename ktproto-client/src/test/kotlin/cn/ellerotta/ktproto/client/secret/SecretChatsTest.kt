@@ -189,4 +189,17 @@ class SecretChatsTest {
         assertEquals(listOf("made it"), bob.texts(1))
         withTimeout(10_000) { bob.chats.chats.first { list -> list.any { it.peerLayer == 144 } } }
     }
+
+    @Test
+    fun anAcceptanceAndAMessageMissedWhileOfflineBothCome() = twoClients { _, alice, bob ->
+        // security review 11-18, L3: the difference lists the encrypted message before the updateEncryption that makes the chat ready
+        val requested = alice.chats.request(bob.input())
+        bob.await<SecretChatEvent.ChatChanged> { it.chat.id == requested.id && it.chat.state == SecretChatState.Requested }
+        alice.client.disconnect()
+        bob.chats.accept(requested.id)
+        bob.chats.sendText(requested.id, "sent before you knew")
+        alice.client.connect()
+        alice.awaitState(requested.id, SecretChatState.Ready)
+        assertEquals(listOf("sent before you knew"), alice.texts(1))
+    }
 }

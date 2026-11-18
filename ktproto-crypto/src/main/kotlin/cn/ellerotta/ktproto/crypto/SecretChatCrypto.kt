@@ -52,15 +52,20 @@ public object SecretChatCrypto {
         writeIntLe(plain, 0, message.size)
         message.copyInto(plain, 4)
         random.bytes(padding).copyInto(plain, 4 + message.size)
+        // AuthKey keeps a copy of the chat key: zeroed before it is left to the garbage collector
         val authKey = AuthKey(key)
-        val x8 = !fromCreator
-        val msgKey = MtProtoKdf.messageKey(authKey, plain, fromServer = x8)
-        val (aesKey, aesIv) = MtProtoKdf.aesKeyIv(authKey, msgKey, fromServer = x8)
-        val encrypted = AesIge.encrypt(plain, aesKey, aesIv)
-        plain.fill(0)
-        aesKey.fill(0)
-        aesIv.fill(0)
-        return longToBytesLe(authKey.id) + msgKey + encrypted
+        try {
+            val x8 = !fromCreator
+            val msgKey = MtProtoKdf.messageKey(authKey, plain, fromServer = x8)
+            val (aesKey, aesIv) = MtProtoKdf.aesKeyIv(authKey, msgKey, fromServer = x8)
+            val encrypted = AesIge.encrypt(plain, aesKey, aesIv)
+            plain.fill(0)
+            aesKey.fill(0)
+            aesIv.fill(0)
+            return longToBytesLe(authKey.id) + msgKey + encrypted
+        } finally {
+            authKey.rawBytes().fill(0)
+        }
     }
 
     /** the key fingerprint [data] starts with, which tells the key it was encrypted with; null if it is too short */
@@ -74,21 +79,25 @@ public object SecretChatCrypto {
     public fun decrypt(key: ByteArray, data: ByteArray, fromCreator: Boolean): ByteArray? {
         if (data.size < HEADER + 16 || (data.size - HEADER) % 16 != 0) return null
         val authKey = AuthKey(key)
-        if (data.readLongLe(0) != authKey.id) return null
-        val msgKey = data.copyOfRange(8, HEADER)
-        val x8 = !fromCreator
-        val (aesKey, aesIv) = MtProtoKdf.aesKeyIv(authKey, msgKey, fromServer = x8)
-        val plain = AesIge.decrypt(data.copyOfRange(HEADER, data.size), aesKey, aesIv)
-        aesKey.fill(0)
-        aesIv.fill(0)
-        // msg_key covers the padding, so it is checked before anything else is read
-        val expected = MtProtoKdf.messageKey(authKey, plain, fromServer = x8)
-        val length = readIntLe(plain, 0)
-        val padding = plain.size - 4 - length
-        val ok = constantTimeEquals(expected, msgKey) && length >= 0 && length % 4 == 0 && padding in MIN_PADDING..MAX_PADDING
-        val message = if (ok) plain.copyOfRange(4, 4 + length) else null
-        plain.fill(0)
-        return message
+        try {
+            if (data.readLongLe(0) != authKey.id) return null
+            val msgKey = data.copyOfRange(8, HEADER)
+            val x8 = !fromCreator
+            val (aesKey, aesIv) = MtProtoKdf.aesKeyIv(authKey, msgKey, fromServer = x8)
+            val plain = AesIge.decrypt(data.copyOfRange(HEADER, data.size), aesKey, aesIv)
+            aesKey.fill(0)
+            aesIv.fill(0)
+            // msg_key covers the padding, so it is checked before anything else is read
+            val expected = MtProtoKdf.messageKey(authKey, plain, fromServer = x8)
+            val length = readIntLe(plain, 0)
+            val padding = plain.size - 4 - length
+            val ok = constantTimeEquals(expected, msgKey) && length >= 0 && length % 4 == 0 && padding in MIN_PADDING..MAX_PADDING
+            val message = if (ok) plain.copyOfRange(4, 4 + length) else null
+            plain.fill(0)
+            return message
+        } finally {
+            authKey.rawBytes().fill(0)
+        }
     }
 
     private fun writeIntLe(bytes: ByteArray, offset: Int, value: Int) {

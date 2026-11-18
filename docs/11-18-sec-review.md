@@ -72,25 +72,25 @@ paths are from the repository's root; client files are under
 
 ### secret chats
 
-- [ ] **L2** `secret/SecretChats.kt:348-359`: `discard()` and `delete()` wipe keys only after the
+- [x] **L2** `secret/SecretChats.kt:348-359`: `discard()` and `delete()` wipe keys only after the
   server call succeeds; offline or on a server error the keys and kept plaintext stay in storage.
   trigger: the server, or being offline
-- [ ] **L3** `UpdatesManager.kt:676-678`, `secret/SecretChats.kt:835`: in a difference, encrypted
+- [x] **L3** `UpdatesManager.kt:676-678`, `secret/SecretChats.kt:835`: in a difference, encrypted
   messages come before the `updateEncryption` that makes the chat ready, so the first messages are
   dropped and then acknowledged. trigger: no attacker, the order the server sends
-- [ ] **L4** `secret/SecretChats.kt:908-913`: if the app's event sink keeps throwing, the 33rd held
+- [x] **L4** `secret/SecretChats.kt:908-913`: if the app's event sink keeps throwing, the 33rd held
   message aborts the chat and wipes the undelivered ones. trigger: a failure in the app
-- [ ] **L5** `secret/SecretChats.kt:195-197`, `:907`: the update collector has no exception
+- [x] **L5** `secret/SecretChats.kt:195-197`, `:907`: the update collector has no exception
   handler; an `IllegalArgumentException` from re-encoding an oversized message stops secret chats
   for the life of the process. trigger: the server together with a chat member
-- [ ] **L6** `secret/SecretChats.kt:639`: discarded chats pile up as records and files, and 16
+- [x] **L6** `secret/SecretChats.kt:639`: discarded chats pile up as records and files, and 16
   undecided requests silently block every later one. trigger: any user who can send chat requests
-- [ ] **L7** `secret/SecretChats.kt:1085-1086`: a re-keying step is stored in two writes; a crash
+- [x] **L7** `secret/SecretChats.kt:1085-1086`: a re-keying step is stored in two writes; a crash
   between them desyncs the chat silently and no timeout recovers it. trigger: a crash in a narrow
   window
-- [ ] **L8** `ktproto-crypto/…/SecretChatCrypto.kt:55`, `:76`: each encrypted or decrypted message
+- [x] **L8** `ktproto-crypto/…/SecretChatCrypto.kt:55`, `:76`: each encrypted or decrypted message
   leaves an un-zeroed copy of the chat key on the heap. trigger: someone who can read process
-  memory
+  memory. L2 to L8 fixed: journal 0171
 
 ### tl decoding
 

@@ -1,5 +1,7 @@
 package cn.ellerotta.ktproto.client.secret
 
+import cn.ellerotta.ktproto.testing.FakeAnswer
+import cn.ellerotta.ktproto.api.functions.messages.DiscardEncryption
 import cn.ellerotta.ktproto.api.types.InputUser
 import cn.ellerotta.ktproto.crypto.SecurityCheckException
 import cn.ellerotta.ktproto.secret.types.DecryptedMessageActionRequestKey
@@ -32,7 +34,13 @@ class SecretChatsLimitsTest {
         @Volatile var maxHeld = 0
         val saves = java.util.concurrent.atomic.AtomicInteger()
 
+        @Volatile var failNext = false
+
         override suspend fun save(chatId: Int, state: ByteArray) {
+            if (failNext) {
+                failNext = false
+                throw java.io.IOException("disk full")
+            }
             saves.incrementAndGet()
             maxHeld = maxOf(maxHeld, SecretChatRecord.decode(state).held.size)
             inner.save(chatId, state)
@@ -225,16 +233,91 @@ class SecretChatsLimitsTest {
     @Test
     fun anOversizedGaAndTooManyWaitingRequestsAreDropped() = oneClient { cluster, alice, peer ->
         val forged = cluster.secretChats.forgeRequest(peerId, alice.userId, ByteArray(300) { 1 })
-        val requested = List(SecretChats.MAX_REQUESTED + 1) { peer.requestChat(alice.userId) }
+        val requested = List(SecretChats.MAX_REQUESTED_PER_USER + 1) { peer.requestChat(alice.userId) }
         // updates are handled in order: once the last one that fits is here, the others were handled
-        alice.await<SecretChatEvent.ChatChanged> { it.chat.id == requested[SecretChats.MAX_REQUESTED - 1] }
+        alice.await<SecretChatEvent.ChatChanged> { it.chat.id == requested[SecretChats.MAX_REQUESTED_PER_USER - 1] }
         alice.drain(500)
         val known = alice.chats.chats.value.map { it.id }.toSet()
         assertFalse(forged in known)
-        assertEquals(requested.take(SecretChats.MAX_REQUESTED).toSet(), known)
-        // an accepted one makes room for the next
+        assertEquals(requested.take(SecretChats.MAX_REQUESTED_PER_USER).toSet(), known)
+        // an accepted one makes room for the next of the same user
         alice.chats.accept(requested[0])
         val more = peer.requestChat(alice.userId)
         alice.await<SecretChatEvent.ChatChanged> { it.chat.id == more && it.chat.state == SecretChatState.Requested }
+    }
+
+    @Test
+    fun aDiscardTheServerDoesNotHearWipesTheKeysAllTheSame() {
+        // security review 11-18, L2
+        val storage = InMemorySecretChatStorage()
+        oneClient(storage) { cluster, alice, peer ->
+            val id = fromPeer(alice, peer)
+            peer.sendText(id, "kept")
+            alice.await<SecretChatEvent.NewMessage> { it.chatId == id }
+            cluster.dc(2).rpc.on(DiscardEncryption.CONSTRUCTOR_ID) { FakeAnswer.Error(500, "INTERNAL") }
+            alice.chats.discard(id)
+            assertEquals(SecretChatState.Discarded, alice.chats.chat(id)!!.state)
+            val record = SecretChatRecord.decode(storage.load().getValue(id))
+            assertTrue(record.key.isEmpty() && record.oldKey.isEmpty() && record.held.isEmpty() && record.outgoing.isEmpty())
+        }
+    }
+
+    @Test
+    fun anAppThatKeepsFailingIsGivenMoreThanTheGapLimit() = oneClient { _, alice, peer ->
+        // security review 11-18, L4: messages in order that only wait for the app are no gap
+        val id = fromPeer(alice, peer)
+        alice.beforeEvent = { if (it is SecretChatEvent.NewMessage) throw IllegalStateException("app storage full") }
+        repeat(SecretChats.MAX_HELD + 8) { peer.sendText(id, "m$it") }
+        delay(1_500)
+        assertEquals(SecretChatState.Ready, alice.chats.chat(id)!!.state)
+        alice.beforeEvent = {}
+        peer.sendText(id, "last")
+        val texts = withTimeout(20_000) { alice.texts(SecretChats.MAX_HELD + 9) }
+        assertEquals(List(SecretChats.MAX_HELD + 8) { "m$it" } + "last", texts)
+    }
+
+    @Test
+    fun aBatchThatFailsDoesNotEndTheUpdatesOfSecretChats() {
+        // security review 11-18, L5: one failing batch used to end the collector for the life of the process
+        val storage = WatchedStorage()
+        oneClient(storage) { _, alice, peer ->
+            val id = fromPeer(alice, peer)
+            storage.failNext = true
+            peer.sendText(id, "first")
+            withTimeout(10_000) { while (storage.failNext) delay(20) }
+            peer.sendText(id, "second")
+            assertTrue("second" in withTimeout(20_000) { alice.texts(1) + alice.drain(500).filterIsInstance<SecretChatEvent.NewMessage>().map { it.message.message } })
+        }
+    }
+
+    @Test
+    fun requestsOfOneUserCannotKeepOutEveryoneElse() = oneClient { cluster, alice, _ ->
+        // security review 11-18, L6
+        val spammer = cluster.secretChats.peer(9_100)
+        repeat(SecretChats.MAX_REQUESTED_PER_USER + 3) { spammer.requestChat(alice.userId) }
+        val others = (1..SecretChats.MAX_REQUESTED).map { cluster.secretChats.peer(9_200L + it) }
+        others.forEach { it.requestChat(alice.userId) }
+        val friend = cluster.secretChats.peer(9_999)
+        val id = friend.requestChat(alice.userId)
+        alice.await<SecretChatEvent.ChatChanged> { it.chat.id == id && it.chat.state == SecretChatState.Requested }
+        val waiting = alice.chats.chats.value.filter { it.state == SecretChatState.Requested }
+        assertTrue(waiting.size <= SecretChats.MAX_REQUESTED, "${waiting.size} wait")
+        assertTrue(waiting.count { it.peerUserId == 9_100L } <= SecretChats.MAX_REQUESTED_PER_USER)
+    }
+
+    @Test
+    fun discardedChatsDoNotPileUp() {
+        // security review 11-18, L6
+        val storage = InMemorySecretChatStorage()
+        oneClient(storage) { cluster, alice, _ ->
+            repeat(SecretChats.MAX_DISCARDED + 5) {
+                val peer = cluster.secretChats.peer(10_000L + it)
+                val id = peer.requestChat(alice.userId)
+                alice.await<SecretChatEvent.ChatChanged> { e -> e.chat.id == id && e.chat.state == SecretChatState.Requested }
+                alice.chats.decline(id)
+            }
+            withTimeout(10_000) { while (storage.load().size > SecretChats.MAX_DISCARDED) delay(50) }
+            assertEquals(SecretChats.MAX_DISCARDED, alice.chats.chats.value.size)
+        }
     }
 }
