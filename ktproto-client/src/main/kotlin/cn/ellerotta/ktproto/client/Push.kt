@@ -79,13 +79,13 @@ public suspend fun TelegramClient.applyDcUpdate(dcId: Int, address: String): Boo
 
 /**
  * [TelegramClient.applyDcUpdate] for a session in [this] storage without a client, e.g. in a
- * process that only handles a push; false without a stored session or for a bad address
+ * process that only handles a push; false without a stored session or for a bad address. the
+ * change goes through [SessionStorage.update], so it cannot put back an older session over a newer
+ * save of a client running on the same file
  */
 public suspend fun SessionStorage.applyDcUpdate(dcId: Int, address: String): Boolean {
     val (host, port) = parseDcAddress(address)?.takeIf { dcId > 0 } ?: return false
-    val session = load()?.takeIf { it.dcs.isNotEmpty() } ?: return false
-    save(session.withDcAddress(dcId, host, port))
-    return true
+    return update { session -> session.takeIf { it.dcs.isNotEmpty() }?.withDcAddress(dcId, host, port) }
 }
 
 /** this session with the address [host]:[port] of [dcId] before the other addresses; unchanged without addresses (the client then uses its config's) */

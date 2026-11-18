@@ -579,6 +579,14 @@ there and writes its decision here
   bytes a chat peer chose, and re-decodes at most about 64 mib (4 to 256 decodes by size). the
   vectors of one reader hold at most 1048576 elements: the 4 bytes of a boxed int cost about 24
   on the heap, and 32 mib unpacked from a small `gzip_packed` were about 200 mib
+- session files (journal 0181, review L1, L19 and L20 of 18 november): only a bad gcm tag, an
+  unknown format or contents that do not decode make `EncryptedSessionStorage` give up on a file,
+  and then it moves the file aside to `<file>.unreadable` instead of letting the next save replace
+  it; any other failure of the key throws from `load`, since on android a key store error may
+  pass and a null would make the client overwrite a good session with a new key. `AtomicFile`
+  deletes the temporary files of killed processes (a minute old on read, all on delete) and locks
+  per file for the whole process; `SessionStorage.update` gives `applyDcUpdate` a load and save in
+  one turn with the client's saves
 
 ## blockers
 

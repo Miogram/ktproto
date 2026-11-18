@@ -14,7 +14,9 @@ val client = TelegramClient(androidClientConfig(context, apiId, apiHash, testMod
   lives in the android keystore (strongbox when available) and cannot be exported. a plaintext
   file loads as no session (a file planted there would carry someone else's keys);
   `migratePlaintext = true` encrypts one on the first load instead, for apps that stored sessions
-  unencrypted before. `encrypted = false` keeps the plain file
+  unencrypted before. `encrypted = false` keeps the plain file. a file the keystore key can never
+  open again is moved aside to `<name>.session.unreadable`; a keystore error that may pass is
+  thrown from `load`, so `connect` fails and the session file stays as it was
 - `androidUpdateStateStorage`: `EncryptedUpdateStateStorage` in `ktproto/<name>.updates` under
   keystore key `ktproto-updates-<name>` (the state holds the access hashes of the channels); a
   plaintext file of an older version is encrypted on the first load. `androidPeerStorage` and

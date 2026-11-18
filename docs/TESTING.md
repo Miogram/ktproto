@@ -380,7 +380,8 @@ simulated peer
 - `AtomicFileTest` (journal 0151): session and secret chat files `rw-------`, a created folder
   `rwx------`, a world readable old file and a stale temporary file of the old fixed name replaced by
   an owner-only file, 20 concurrent writes through two writers of one file leave one whole file and
-  no temporary file
+  no temporary file; temporary files a killed process left go on load once a minute old and all with
+  a logout, other files of the folder stay (journal 0181)
 - `EncryptedUpdateStateStorageTest` (journal 0151): no access hash in the clear, tampering, another
   key and a renamed file load as no state, a plaintext file migrated only with `migratePlaintext`
 - `PerfectForwardSecrecyTest` against `FakeCluster`: the login belongs to the permanent key and
@@ -396,7 +397,11 @@ simulated peer
   wrong key and a renamed file load as no session, a planted plaintext file loads as no session and
   is migrated only with `migratePlaintext` (journal 0151), concurrent saves; format 2:
   the key provider called once for five saves and once for a new storage's load and save, a flipped
-  bit in the wrapped key or an iv loads as no session, a format 1 file opens and is written in format 2
+  bit in the wrapped key or an iv loads as no session, a format 1 file opens and is written in format 2;
+  a file that can never open is moved aside to `.unreadable` and no new save replaces it, a key
+  store that fails now throws from `load` and `update` and leaves the file, and a client whose key
+  store fails once while it reads the session fails `connect` instead of making a new key over it
+  (journal 0181)
 - `PasswordTest`: 2fa login against `FakeCluster(password = ...)`, which verifies the srp proof
   like the server: `SESSION_PASSWORD_NEEDED` (no logout event), hint, wrong password, login,
   account without password
@@ -531,7 +536,8 @@ simulated peer
   address is dead cannot connect until `applyDcUpdate` adds the live one (kept in the storage
   too), the same on a storage without a client, with an ipv6 address in brackets, a duplicate
   moved to the front and bad addresses refused; `forgetLogin` emits `AuthorizationChanged(null)`
-  and leaves no user and no secret in the storage
+  and leaves no user and no secret in the storage; a dc address applied through a storage while a
+  client's storage of the same file saves a newer session leaves the newer one (journal 0181)
 
 ### ktproto-client secret chats
 

@@ -66,4 +66,22 @@ class AtomicFileTest {
         assertTrue(contents.any { it.contentEquals(bytes) })
         assertEquals(listOf("default.peers"), dir.list()!!.toList())
     }
+
+    @Test
+    fun temporaryFilesOfAKilledProcessGoOnLoadAndLogout() = runTest {
+        // a process killed between the write and the rename leaves a plaintext copy of the keys
+        val file = File(dir, "default.session")
+        val stale = File(dir, "default.session.1234567890.tmp").apply { writeBytes(byteArrayOf(1)) }
+        stale.setLastModified(System.currentTimeMillis() - 120_000)
+        val fresh = File(dir, "default.session.987.tmp").apply { writeBytes(byteArrayOf(2)) }
+        val others = listOf(File(dir, "default.session.backup.tmp"), File(dir, "other.session.55.tmp"), File(dir, "default.sessions.1.tmp"))
+        others.forEach { it.writeBytes(byteArrayOf(3)) }
+        val storage = FileSessionStorage(file)
+        assertEquals(null, storage.load())
+        assertFalse(stale.exists(), "a minute old: no write of a live process")
+        assertTrue(fresh.exists(), "perhaps a write in progress")
+        storage.clear()
+        assertFalse(fresh.exists())
+        assertTrue(others.all { it.exists() }, "only this file's temporary files")
+    }
 }

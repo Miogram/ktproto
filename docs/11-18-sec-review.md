@@ -62,7 +62,7 @@ paths are from the repository's root; client files are under
 
 ### storage
 
-- [ ] **L1** `SessionStorage.kt:247-253`: any `GeneralSecurityException` on load counts as "no
+- [x] **L1** (fixed, journal 0181) `SessionStorage.kt:247-253`: any `GeneralSecurityException` on load counts as "no
   session"; the client then makes a new key and overwrites the real session. whether a passing
   android keystore error maps to that exception was not verified. trigger: no attacker, a
   passing failure
@@ -127,10 +127,10 @@ paths are from the repository's root; client files are under
   a wrong device clock
 - [ ] **L18** `TelegramClient.kt:373-374`, `:412`: flood-wait seconds overflow `Int`, so a call can
   suspend for about 25 days instead of failing. trigger: a hostile server
-- [ ] **L19** `SessionStorage.kt:397-413`: temp files left by a killed process are never cleaned;
+- [x] **L19** (fixed, journal 0181) `SessionStorage.kt:397-413`: temp files left by a killed process are never cleaned;
   with `FileSessionStorage` they hold plaintext auth keys that survive a logout. trigger: a reader of
   the app's files
-- [ ] **L20** `Push.kt:84-89`: `SessionStorage.applyDcUpdate` loads, changes and saves outside the
+- [x] **L20** (fixed, journal 0181) `Push.kt:84-89`: `SessionStorage.applyDcUpdate` loads, changes and saves outside the
   save lock, so an older snapshot can land last. trigger: a race with a running client
 - [ ] **L21** `TelegramClient.kt:477-486`: logout keeps the stored config, the previous user's
   `autologin_token` included. trigger: the next user, or a reader of the session file

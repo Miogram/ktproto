@@ -18,13 +18,20 @@ import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
 import cn.ellerotta.ktproto.testing.encryptPushPayload
 import cn.ellerotta.ktproto.tl.TlWriter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.nio.file.Files
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import javax.crypto.KeyGenerator
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -227,6 +234,37 @@ class PushTest {
         assertFalse(storage.applyDcUpdate(0, "1.2.3.4:443"))
         assertEquals(5, storage.load()?.dcs?.size ?: -1, "the list kept its length after the refused ones")
         assertFalse(InMemorySessionStorage().applyDcUpdate(2, "1.2.3.4:443"), "no session, no list")
+    }
+
+    @Test
+    fun aPushedDcAddressDoesNotPutBackAnOlderSession() = runBlocking {
+        val dir = Files.createTempDirectory("ktproto").toFile()
+        try {
+            val file = File(dir, "default.session")
+            val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+            val known = listOf(DcAddress(2, "149.154.167.51", 443))
+            // the storage of a client running on the same file
+            val running = EncryptedSessionStorage(file) { key }
+            running.save(StoredSession(homeDcId = 2, testMode = false, userId = 7, dcs = known))
+            // the push handler's storage opens the file through a key store that takes its time
+            val unwrapping = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val push = EncryptedSessionStorage(file) { unwrapping.countDown(); release.await(); key }
+            val dcUpdate = async(Dispatchers.IO) { push.applyDcUpdate(2, "91.108.56.1:5222") }
+            withContext(Dispatchers.IO) { unwrapping.await() }
+            // meanwhile the client saves a newer session
+            val newer = StoredSession(homeDcId = 4, testMode = false, userId = 8, dcs = known, authKeys = mapOf(4 to ByteArray(256) { 4 }))
+            val save = async(Dispatchers.IO) { running.save(newer) }
+            withTimeoutOrNull(500) { save.await() }
+            release.countDown()
+            assertTrue(dcUpdate.await())
+            save.await()
+            val stored = assertNotNull(running.load())
+            assertEquals(8L, stored.userId, "the older session came back over the newer save")
+            assertContentEquals(ByteArray(256) { 4 }, stored.authKeys[4])
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

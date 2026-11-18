@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - tl: the parser and `scripts/update-schema.py` take only lines of a strict tl grammar (names `[A-Za-z_][A-Za-z0-9_]*`, no `/`, `*/`, backtick, `$`, quote or backslash), so schema text cannot end a kdoc comment or reach generated source as code (review M3, journal 0180)
 - core: `TlReader.readRecovering` skips an element with an unknown constructor only when exactly one end of it decodes, so bytes a chat peer chose inside it cannot become a message, and re-decodes about 64 mib at most; one reader decodes at most 1048576 vector elements (`MAX_TL_VECTOR_ELEMENTS`), so a small `gzip_packed` of boxed ints costs no 200 mib (review L9, L10, journal 0162)
+- client: `EncryptedSessionStorage` moves a file that can never decrypt (bad tag, unknown format) aside to `<file>.unreadable` instead of letting the new session overwrite it, and throws any other key failure from `load`, so a passing key store error fails `connect` instead of replacing the session; `AtomicFile` deletes temporary files of killed processes (a minute old on read, all on delete or logout) and locks per file across instances; new `SessionStorage.update(transform)` makes `SessionStorage.applyDcUpdate` one locked load and save, so it cannot write an older session over a client's newer save (review L1, L19, L20, journal 0181)
 
 ## [0.4.7] - 2026-11-13
 

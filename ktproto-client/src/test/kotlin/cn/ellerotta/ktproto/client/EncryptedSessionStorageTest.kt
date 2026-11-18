@@ -1,16 +1,29 @@
 package cn.ellerotta.ktproto.client
 
+import cn.ellerotta.ktproto.api.functions.auth.SendCode
+import cn.ellerotta.ktproto.api.functions.auth.SignIn
+import cn.ellerotta.ktproto.api.types.CodeSettings
+import cn.ellerotta.ktproto.api.types.auth.SentCode
+import cn.ellerotta.ktproto.session.SessionConfig
+import cn.ellerotta.ktproto.testing.FakeCluster
+import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.nio.file.Files
+import java.security.KeyStoreException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -141,6 +154,71 @@ class EncryptedSessionStorageTest {
         file.writeBytes(GcmEnvelope(file.name) { key }.sealDirect(session.encode()))
         assertNull(EncryptedSessionStorage(file) { newKey() }.load(), "a format 1 file under another key")
     }
+
+    @Test
+    fun aFileThatCanNeverOpenIsMovedAsideNotOverwritten() = runTest {
+        EncryptedSessionStorage(file) { key }.save(session)
+        val good = file.readBytes()
+        // the key that sealed it is gone: a new one stands in its place
+        val storage = EncryptedSessionStorage(file) { newKey() }
+        assertNull(storage.load())
+        val aside = File(dir, "default.session.unreadable")
+        assertContentEquals(good, aside.readBytes(), "the old session is kept aside")
+        assertFalse(file.exists())
+        storage.save(session.copy(userId = 7))
+        assertContentEquals(good, aside.readBytes(), "a new session does not replace it")
+        assertEquals(session, StoredSession.decode(GcmEnvelope(file.name) { key }.open(aside.readBytes())))
+        storage.clear()
+        assertFalse(aside.exists(), "a logout takes it too")
+    }
+
+    @Test
+    fun aKeyStoreThatFailsNowLeavesTheFileAlone() = runTest {
+        EncryptedSessionStorage(file) { key }.save(session)
+        val good = file.readBytes()
+        val failing = EncryptedSessionStorage(file) { throw KeyStoreException("keystore busy") }
+        assertFailsWith<KeyStoreException> { failing.load() }
+        assertFailsWith<KeyStoreException> { failing.update { it.copy(userId = 7) } }
+        assertContentEquals(good, file.readBytes())
+        assertFalse(File(dir, "default.session.unreadable").exists())
+        assertEquals(session, EncryptedSessionStorage(file) { key }.load(), "the next try opens it")
+    }
+
+    @Test
+    fun aClientWhoseSessionCannotBeDecryptedNowDoesNotStartOver() = runBlocking {
+        FakeCluster().use { cluster ->
+            withTimeout(60_000) {
+                val first = TelegramClient(clientConfig(cluster, EncryptedSessionStorage(file) { key }))
+                first.connect()
+                val sent = first.invoke(SendCode("9996621234", 12345, "hash", CodeSettings())) as SentCode
+                first.invoke(SignIn(phoneNumber = "9996621234", phoneCodeHash = sent.phoneCodeHash, phoneCode = "22222"))
+                first.close()
+                val stored = file.readBytes()
+                val userId = assertNotNull(EncryptedSessionStorage(file) { key }.load()?.userId)
+
+                // the key store fails once while the session is read, then works: the new key's save would succeed
+                var calls = 0
+                val failing = TelegramClient(clientConfig(cluster, EncryptedSessionStorage(file) { if (calls++ == 0) throw KeyStoreException("keystore busy") else key }))
+                assertFailsWith<KeyStoreException> { failing.connect() }
+                failing.close()
+                assertContentEquals(stored, file.readBytes(), "no new key replaced the session")
+
+                val again = TelegramClient(clientConfig(cluster, EncryptedSessionStorage(file) { key }))
+                assertEquals(userId, again.loadedUserId())
+                again.close()
+            }
+        }
+    }
+
+    private fun clientConfig(cluster: FakeCluster, storage: SessionStorage) = ClientConfig(
+        apiId = 12345,
+        apiHash = "hash",
+        testMode = true,
+        dcs = cluster.servers.map { it.address },
+        serverKeys = listOf(FakeServerKey.shared.publicKey),
+        session = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100),
+        storage = storage,
+    )
 
     private fun ByteArray.containsSlice(slice: ByteArray): Boolean =
         (0..size - slice.size).any { start -> slice.indices.all { this[start + it] == slice[it] } }
