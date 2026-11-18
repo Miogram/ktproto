@@ -284,7 +284,12 @@ def rewrite_catalog(text, changes):
     return "".join(out)
 
 
+SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
 def rewrite_wrapper(text, old, new, sha=None):
+    if sha is not None and not SHA256.fullmatch(sha):
+        raise ValueError(f"not a sha-256: {sha!r}")
     text = re.sub(r"(distributionUrl=.*gradle-)" + re.escape(old) + r"(-(?:bin|all)\.zip)",
                   lambda m: m.group(1) + new + m.group(2), text)
     if sha:
@@ -339,7 +344,12 @@ def self_test():
     props = "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.8.0-bin.zip\n"
     if rewrite_wrapper(props, "9.8.0", "9.9.0") != props.replace("9.8.0", "9.9.0"):
         bad.append("wrapper rewrite")
-    total = len(ORDER) - 1 + len(EQUAL) + len(PICKS) + 2
+    try:
+        rewrite_wrapper(props + "distributionSha256Sum=x\n", "9.8.0", "9.9.0", "<html>not found</html>")
+        bad.append("wrapper rewrite took a checksum that is not a sha-256")
+    except ValueError:
+        pass
+    total = len(ORDER) - 1 + len(EQUAL) + len(PICKS) + 3
     for b in bad:
         print(f"self test: {b}", file=sys.stderr)
     if bad:
@@ -441,7 +451,10 @@ def main(argv):
             if body is None:
                 print(f"wrapper left alone: checksum {reason}", file=sys.stderr)
                 return
-            sha = body.decode().strip()
+            sha = body.decode("ascii", "replace").strip().lower()
+            if not SHA256.fullmatch(sha):
+                print(f"wrapper left alone: the published checksum is not a sha-256: {sha[:80]!r}", file=sys.stderr)
+                return
         with open(args.wrapper, "w", encoding="utf-8") as f:
             f.write(rewrite_wrapper(props, wrapper[0], wrapper[1], sha))
         print(f"updated {args.wrapper}")

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- build: `samples/maven-consumer` and the readme take `cn.ellerotta.ktproto` from maven local only; the integration job gives the api credentials to its test step only and on `main` only; the integration tests get them in the environment instead of on the jvm's command line; `update_deps.py` writes the wrapper checksum only if it is a sha-256 (security review 11-18, L24 to L27, journal 0164)
 - client: secret chats answer at most 500 resent messages a minute over all chats, abort a chat whose other side keeps asking for replies while 600 messages wait to be sent, and store a chat's record every 32 sent messages instead of after each one (security review 11-18, M2, journal 0163)
 - codegen: the tl parser and `scripts/update-schema.py` refuse schema lines with characters outside the tl grammar (`*/`, quotes, backticks, `$` among them) and names that are not identifiers, so a schema cannot put kotlin source into the generated code (security review 11-18, M3, journal 0162)
 - client: `pingProxy` refuses an answer over 4096 bytes before decoding it, as the key exchange does, so a proxy cannot make the ping allocate about 100 mb (security review 11-18, M1, journal 0161)

@@ -31,8 +31,8 @@ tasks.register<Test>("integrationTest") {
     outputs.upToDateWhen { false }
     val apiId = providers.environmentVariable("TELEGRAM_API_ID").orElse(localProperties.getProperty("telegram.apiId") ?: "")
     val apiHash = providers.environmentVariable("TELEGRAM_API_HASH").orElse(localProperties.getProperty("telegram.apiHash") ?: "")
-    systemProperty("telegram.apiId", apiId.get())
-    systemProperty("telegram.apiHash", apiHash.get())
+    environment("TELEGRAM_API_ID", apiId.get())
+    environment("TELEGRAM_API_HASH", apiHash.get())
     testLogging {
         events("passed", "skipped", "failed")
         showStandardStreams = true

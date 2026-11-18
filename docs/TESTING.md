@@ -571,7 +571,8 @@ simulated peer
 `./gradlew :integration-tests:integrationTest`
 
 not part of `check`. credentials: `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` or `telegram.apiId` /
-`telegram.apiHash` in `local.properties` (never committed). tests that need them are skipped
+`telegram.apiHash` in `local.properties` (never committed), handed to the test jvm in its
+environment, never on its command line. tests that need them are skipped
 otherwise. see `integration-tests/README.md` for the list; `AuthKeyExchangeIT` needs none (key
 exchanges, bindings and the renewal of a temporary key on a second connection)
 
