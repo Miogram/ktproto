@@ -1,7 +1,5 @@
 package cn.ellerotta.ktproto.transport
 
-import java.net.InetAddress
-
 /**
  * the client side of a socks5 proxy's handshake over [connection], to [host]:[port] behind it
  * (https://www.rfc-editor.org/rfc/rfc1928). like telegram's apps it offers no authentication and
@@ -41,28 +39,21 @@ private suspend fun authenticate(connection: Connection, username: String, passw
     if (status[1] != 0.toByte()) throw TransportClosedException("the socks5 proxy rejected the username or password")
 }
 
-/** `CONNECT` to [host]:[port]: an ip address as it is, a name for the proxy to resolve */
+/**
+ * `CONNECT` to [host]:[port]: an ip address as it is, a name for the proxy to resolve. text with a `:`
+ * is an ipv6 literal or refused: it never goes to the local resolver, outside the proxy
+ */
 internal fun connectRequest(host: String, port: Int): ByteArray {
-    val address = ipv4(host)?.let { byteArrayOf(ADDRESS_IPV4) + it }
-        ?: if (':' in host) byteArrayOf(ADDRESS_IPV6) + InetAddress.getByName(host.removeSurrounding("[", "]")).address
-        else host.toByteArray(Charsets.UTF_8).let { name ->
+    val ip = ipLiteral(host)
+    val address = when {
+        ip != null -> byteArrayOf(if (ip.size == 4) ADDRESS_IPV4 else ADDRESS_IPV6) + ip
+        ':' in host -> throw TransportClosedException("$host is not an ipv6 address")
+        else -> host.toByteArray(Charsets.UTF_8).let { name ->
             if (name.size > 255) throw TransportClosedException("host name too long for socks5")
             byteArrayOf(ADDRESS_DOMAIN, name.size.toByte()) + name
         }
-    return byteArrayOf(SOCKS_VERSION, COMMAND_CONNECT, 0) + address + byteArrayOf((port shr 8).toByte(), port.toByte())
-}
-
-private fun ipv4(host: String): ByteArray? {
-    val parts = host.split('.')
-    if (parts.size != 4) return null
-    val bytes = ByteArray(4)
-    for ((i, part) in parts.withIndex()) {
-        if (part.isEmpty() || part.length > 3 || part.any { it !in '0'..'9' }) return null
-        val value = part.toInt()
-        if (value > 255) return null
-        bytes[i] = value.toByte()
     }
-    return bytes
+    return byteArrayOf(SOCKS_VERSION, COMMAND_CONNECT, 0) + address + byteArrayOf((port shr 8).toByte(), port.toByte())
 }
 
 private const val SOCKS_VERSION: Byte = 5

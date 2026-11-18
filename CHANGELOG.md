@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - client: each step of a secret chat re-keying is stored in one write (the new stage with the message that announces it, the queued commit with the switch to the new key), so a crash between two writes can no longer desync the chat (review L7, journal 0176)
 - crypto: `SecretChatCrypto.encrypt` and `decrypt` zero the copy of the chat key their `AuthKey` makes, so a message no longer leaves one on the heap (review L8, journal 0177)
 - client: `pingProxy` refuses an answer over 4096 bytes before decoding it, like the key exchange (`MAX_PLAIN_ANSWER_BYTES`), so a pinged proxy or the plaintext leg to a socks5 proxy cannot cost 100 mb with one `resPQ` (review M1, journal 0161)
+- transport: a socks5 `CONNECT` sends an address with a `:` only as an ipv6 literal and refuses anything else instead of resolving it with the local resolver outside the proxy, and the client drops dc options that are no ip literal; `TcpConnection.factory` looks a name up within the connect timeout and outside the caller's scope, so a cancelled or timed out connect no longer waits for the os resolver, and never looks up an ip literal (review L11, L12, journal 0163)
 
 ## [0.4.7] - 2026-11-13
 

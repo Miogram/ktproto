@@ -2,7 +2,9 @@ package cn.ellerotta.ktproto.transport
 
 import cn.ellerotta.ktproto.InternalKtprotoApi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
@@ -11,6 +13,7 @@ import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 
@@ -107,12 +110,20 @@ public class TcpConnection private constructor(private val socket: Socket, priva
     public companion object {
         /**
          * [ConnectionFactory] that opens TCP connections with the given connect timeout and write
-         * stall limit; cancelling the caller gives up a connect under way at once (the socket is closed)
+         * stall limit; cancelling the caller gives up a connect under way at once (the socket is closed).
+         * a name is looked up within the connect timeout as well
          */
         public fun factory(
             connectTimeoutMillis: Int = CONNECT_TIMEOUT_MILLIS,
             writeStallMillis: Long = WRITE_STALL_MILLIS,
-        ): ConnectionFactory = ConnectionFactory { host, port ->
+        ): ConnectionFactory = factory(connectTimeoutMillis, writeStallMillis) { InetAddress.getByName(it) }
+
+        internal fun factory(connectTimeoutMillis: Int, writeStallMillis: Long, lookup: (String) -> InetAddress): ConnectionFactory = ConnectionFactory { host, port ->
+            val address = try {
+                resolve(host, connectTimeoutMillis, lookup)
+            } catch (e: IOException) {
+                throw TransportClosedException("cannot connect to $host:$port: ${e.message}", e)
+            }
             val socket = Socket()
             try {
                 coroutineScope {
@@ -120,7 +131,7 @@ public class TcpConnection private constructor(private val socket: Socket, priva
                     val connecting = async(Dispatchers.IO) {
                         socket.tcpNoDelay = true
                         socket.keepAlive = true
-                        socket.connect(InetSocketAddress(host, port), connectTimeoutMillis)
+                        socket.connect(InetSocketAddress(address, port), connectTimeoutMillis)
                     }
                     try {
                         connecting.await()
@@ -135,6 +146,20 @@ public class TcpConnection private constructor(private val socket: Socket, priva
             }
             TcpConnection(socket, writeStallMillis)
         }
+
+        /**
+         * the address of [host]: an ip literal as it is, a name from [lookup] within [timeoutMillis]. a
+         * lookup blocks and ignores cancellation and closing, so it runs outside the caller's scope: the
+         * caller stops waiting at the deadline or when cancelled, and the lookup ends on its own
+         */
+        private suspend fun resolve(host: String, timeoutMillis: Int, lookup: (String) -> InetAddress): InetAddress {
+            ipLiteral(host)?.let { return InetAddress.getByAddress(host, it) }
+            val running = lookups.async { lookup(host) }
+            return withTimeoutOrNull(timeoutMillis.toLong()) { running.await() }
+                ?: throw TransportClosedException("no address for $host within $timeoutMillis ms")
+        }
+
+        private val lookups = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         /** wraps an already connected [socket] (used by the in-process test server) */
         public fun wrap(socket: Socket, writeStallMillis: Long = WRITE_STALL_MILLIS): Connection = TcpConnection(socket, writeStallMillis)

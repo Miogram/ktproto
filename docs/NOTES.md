@@ -627,6 +627,11 @@ there and writes its decision here
 - `pingProxy` (journal 0161, review M1 of 18 november) refuses an answer over 4096 bytes before
   decoding it, the cap of the key exchange (`MAX_PLAIN_ANSWER_BYTES`): the answer to an unencrypted
   `req_pq_multi` through a proxy is the proxy's to write
+- addresses (journal 0163, review L11 and L12 of 18 november) are parsed by `ipLiteral`, never by
+  `InetAddress.getByName`, which looks up any text it cannot parse: behind socks5 a dc address with
+  a `:` is an ipv6 literal or refused, and dc options that are no ip literal are dropped. a name is
+  looked up outside the connecting coroutine, within the connect timeout, since the lookup blocks
+  and ignores both cancellation and a closed socket
 
 ## blockers
 

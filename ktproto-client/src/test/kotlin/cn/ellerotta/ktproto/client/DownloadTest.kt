@@ -409,6 +409,18 @@ class DownloadTest {
     }
 
     @Test
+    fun optionsThatAreNoIpLiteralAreDropped() {
+        // a name with a `:` went to the local resolver even behind a socks5 proxy (review L11 of 18 november)
+        val options = listOf(
+            DcOption(ipv6 = true, id = 2, ipAddress = "dc2.evil.example:1", port = 1),
+            DcOption(id = 2, ipAddress = "dc2.evil.example", port = 1),
+            DcOption(id = 2, ipAddress = "2.2.2.2", port = 1),
+            DcOption(ipv6 = true, id = 2, ipAddress = "2001:67c:4e8:f002::a", port = 1),
+        )
+        assertEquals(listOf("2.2.2.2", "2001:67c:4e8:f002::a"), candidates(dcAddresses(options, test = false), 2, media = false).map { it.host })
+    }
+
+    @Test
     fun everyAddressOfADcIsAFallback() = test { cluster, client ->
         val dc = cluster.dc(2)
         dc.dcOptions = listOf(DcOption(id = 2, ipAddress = "127.0.0.1", port = closedPort()), dc.option)
