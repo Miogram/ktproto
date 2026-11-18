@@ -97,6 +97,18 @@ class SecretChatCryptoTest {
     }
 
     @Test
+    fun wipingTheKeyCopyLeavesTheCallersKey() {
+        val chatKey = key.copyOf()
+        val message = Random(7).nextBytes(32)
+        // each call zeroes the copy it made, never the key it was given
+        val encrypted = SecretChatCrypto.encrypt(chatKey, message, fromCreator = true)
+        assertContentEquals(key, chatKey)
+        assertContentEquals(message, SecretChatCrypto.decrypt(chatKey, encrypted, fromCreator = true))
+        assertNull(SecretChatCrypto.decrypt(chatKey, encrypted, fromCreator = false))
+        assertContentEquals(key, chatKey)
+    }
+
+    @Test
     fun anyChangedByteIsRejected() {
         val encrypted = SecretChatCrypto.encrypt(key, Random(6).nextBytes(40), fromCreator = true)
         for (index in encrypted.indices) {

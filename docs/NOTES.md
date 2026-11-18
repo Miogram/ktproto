@@ -351,7 +351,9 @@ there and writes its decision here
   and the rest of the key exchange, `rsa_pad`'s temporary key and plaintext, the message aes keys
   (the auth key is hashed in place, no slices copied), srp's intermediate hashes, `x`, `a` and
   `k_a`. `BigInteger` values (`b`, `g_ab`, srp `a`, `x`, `S`) and the key schedules inside
-  `Cipher` and `Mac` cannot be zeroed and wait for the garbage collector
+  `Cipher` and `Mac` cannot be zeroed and wait for the garbage collector. `SecretChatCrypto`
+  zeroes the copy of the chat key its `AuthKey` makes for each message once the message is done
+  (journal 0177, review of 18 november L8)
 - encrypted messages: auth_key_id, msg_key (constant time), length and 12 to 1024 bytes of
   padding, msg_id parity, session_id, replays dropped by a window of recent msg_ids. a failed
   check discards the message and reconnects

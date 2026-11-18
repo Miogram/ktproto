@@ -85,7 +85,7 @@ paths are from the repository's root; client files are under
 - [x] **L7** (fixed, journal 0176) `secret/SecretChats.kt:1085-1086`: a re-keying step is stored in two writes; a crash
   between them desyncs the chat silently and no timeout recovers it. trigger: a crash in a narrow
   window
-- [ ] **L8** `ktproto-crypto/…/SecretChatCrypto.kt:55`, `:76`: each encrypted or decrypted message
+- [x] **L8** (fixed, journal 0177) `ktproto-crypto/…/SecretChatCrypto.kt:55`, `:76`: each encrypted or decrypted message
   leaves an un-zeroed copy of the chat key on the heap. trigger: someone who can read process
   memory
 

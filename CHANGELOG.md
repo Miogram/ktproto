@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - build: ci sets the telegram api id and hash only on the integration test step, and runs that job only for pushes to `main`; the integration tests get them through the test jvm's environment instead of system properties on its command line (review L25, L26, journal 0185)
 - client: a secret chat request withdrawn before it was accepted is forgotten, at most 100 discarded chats are kept, and a new request pushes out the oldest waiting one (of its user past 3, of all past 16) instead of being dropped, so 16 undecided requests no longer block every later one (review L6, journal 0175)
 - client: each step of a secret chat re-keying is stored in one write (the new stage with the message that announces it, the queued commit with the switch to the new key), so a crash between two writes can no longer desync the chat (review L7, journal 0176)
+- crypto: `SecretChatCrypto.encrypt` and `decrypt` zero the copy of the chat key their `AuthKey` makes, so a message no longer leaves one on the heap (review L8, journal 0177)
 
 ## [0.4.7] - 2026-11-13
 
