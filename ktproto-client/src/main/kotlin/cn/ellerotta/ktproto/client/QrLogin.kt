@@ -12,6 +12,7 @@ import cn.ellerotta.ktproto.api.types.auth.LoginToken
 import cn.ellerotta.ktproto.api.types.auth.LoginTokenMigrateTo
 import cn.ellerotta.ktproto.api.types.auth.LoginTokenSuccess
 import cn.ellerotta.ktproto.api.types.auth.TypeLoginToken
+import cn.ellerotta.ktproto.session.FloodWaitException
 import cn.ellerotta.ktproto.session.MigrateException
 import cn.ellerotta.ktproto.session.MtProtoException
 import cn.ellerotta.ktproto.session.RpcException
@@ -63,8 +64,9 @@ public fun TelegramClient.qrLogin(exceptIds: List<Long> = emptyList()): Flow<QrL
                     answer = try {
                         invokeOn(current.dcId, ImportLoginToken(current.token))
                     } catch (e: RpcException) {
-                        // SESSION_PASSWORD_NEEDED: checkPassword goes on there
-                        if (e !is MigrateException) setHomeDc(current.dcId)
+                        // SESSION_PASSWORD_NEEDED: checkPassword goes on there. a flood wait the client
+                        // made itself for the rest of an earlier one never reached the dc
+                        if (e !is MigrateException && !(e is FloodWaitException && e.local)) setHomeDc(current.dcId)
                         throw e
                     }
                     setHomeDc(current.dcId)

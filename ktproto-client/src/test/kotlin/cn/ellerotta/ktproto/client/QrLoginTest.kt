@@ -1,5 +1,9 @@
 package cn.ellerotta.ktproto.client
 
+import kotlin.test.assertTrue
+import cn.ellerotta.ktproto.testing.FakeAnswer
+import cn.ellerotta.ktproto.session.FloodWaitException
+import cn.ellerotta.ktproto.api.functions.auth.ImportLoginToken
 import cn.ellerotta.ktproto.api.functions.users.GetUsers
 import cn.ellerotta.ktproto.api.types.InputUserSelf
 import cn.ellerotta.ktproto.api.types.UpdatesTooLong
@@ -89,6 +93,21 @@ class QrLoginTest {
         val token = assertIs<QrLogin.Token>(events.receive())
         cluster.acceptLoginToken(token.token, userId = 5004, userDc = 9)
         assertContains(assertIs<MtProtoException>(login.await().exceptionOrNull()).message.orEmpty(), "9")
+        assertEquals(2, client.homeDcId)
+        assertEquals(2, client.config.storage.load()?.homeDcId)
+    }
+
+    @Test
+    fun aFloodWaitTheClientMadeItselfDoesNotMoveTheHomeDc() = test { cluster, client ->
+        // security review 11-18, L13: the server closes auth.importLoginToken with a long flood wait, then names a dc nobody reaches
+        cluster.dc(1).rpc.on(ImportLoginToken.CONSTRUCTOR_ID) { FakeAnswer.Error(420, "FLOOD_WAIT_120") }
+        assertFailsWith<FloodWaitException> { client.invokeOn(1, ImportLoginToken(byteArrayOf(1))) }
+        val events = Channel<QrLogin>(Channel.UNLIMITED)
+        val login = async { runCatching { client.qrLogin().collect { events.send(it) } } }
+        val token = assertIs<QrLogin.Token>(events.receive())
+        cluster.acceptLoginToken(token.token, userId = 5005, userDc = 9)
+        val error = assertIs<FloodWaitException>(login.await().exceptionOrNull())
+        assertTrue(error.local)
         assertEquals(2, client.homeDcId)
         assertEquals(2, client.config.storage.load()?.homeDcId)
     }

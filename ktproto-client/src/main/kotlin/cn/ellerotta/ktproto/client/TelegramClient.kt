@@ -309,7 +309,8 @@ public class TelegramClient(public val config: ClientConfig) {
         } catch (_: Exception) {
             return null
         }
-        configExpiresAt = config.expires.toLong() and 0xFFFFFFFFL
+        // the server's time; at most a day ahead of this device's, a stored config is fetched again by then
+        configExpiresAt = minOf(config.expires.toLong() and 0xFFFFFFFFL, System.currentTimeMillis() / 1000 + MAX_CONFIG_SECONDS)
         lastConfig = config
         return config
     }
@@ -354,7 +355,8 @@ public class TelegramClient(public val config: ClientConfig) {
         ensureLoaded()
         var target = dcId ?: homeDcId
         var migrations = 0
-        var floodWaited = 0
+        // a long: telegram's seconds come as any int, and adding two of them must not wrap around below the threshold
+        var floodWaited = 0L
         var keyResets = 0
         var reimports = 0
         // the dc of a PHONE_, NETWORK_ or USER_MIGRATE: the home dc once it answered a call
@@ -410,7 +412,7 @@ public class TelegramClient(public val config: ClientConfig) {
                 // SLOWMODE_WAIT_X belongs to a chat and goes to the caller, like the other 420 waits that are no flood wait
                 if (!floodGate.close(function.constructorId, e)) throw e
                 if (kind != Kind.Main && e.type == "FLOOD_PREMIUM_WAIT") throw e
-                if (floodWaited + e.seconds > config.floodWaitThresholdSeconds) throw e
+                if (floodWaited + e.seconds.toLong() > config.floodWaitThresholdSeconds) throw e
                 // the gate holds this call, and every other call of the method, until the wait is over
             } catch (e: RpcException) {
                 if (e.code != 401 || !unauthorized(target, user, e) || ++reimports > 1) throw e
@@ -612,7 +614,9 @@ public class TelegramClient(public val config: ClientConfig) {
     }
 
     private suspend fun updateDcs(config: Config) {
-        configExpiresAt = config.expires.toLong() and 0xFFFFFFFFL
+        // the config's lifetime on this device's clock: a clock ahead of the server's would see it expired at once and fetch it every second
+        val lifetime = ((config.expires.toLong() and 0xFFFFFFFFL) - (config.date.toLong() and 0xFFFFFFFFL)).coerceIn(MIN_CONFIG_SECONDS, MAX_CONFIG_SECONDS)
+        configExpiresAt = System.currentTimeMillis() / 1000 + lifetime
         lastConfig = config
         val addresses = dcAddresses(config.dcOptions, this.config.testMode)
         if (addresses.isNotEmpty()) log("dc options: ${addresses.filter { !it.media && !it.ipv6 }.joinToString { "dc${it.id} ${it.host}:${it.port}" }}")
@@ -679,7 +683,11 @@ public class TelegramClient(public val config: ClientConfig) {
      * through an mtproxy one address per handshake dc id, the proxy picks the dc's address itself
      */
     private fun dialer(dcId: Int, media: Boolean): Dialer {
-        val addresses = { viaProxy(candidates(stored.dcs, dcId, media).ifEmpty { candidates(config.dcs, dcId, media) }) }
+        // the built-in addresses come after all the server's, so a list that leads nowhere does not strand the session
+        val addresses = {
+            val served = candidates(stored.dcs, dcId, media)
+            viaProxy(served + candidates(config.dcs, dcId, media).filter { it !in served })
+        }
         if (addresses().isEmpty()) throw MtProtoException("no address known for dc $dcId")
         return Dialer(addresses, { connectTo(it) }, ::log)
     }
@@ -1027,6 +1035,8 @@ public class TelegramClient(public val config: ClientConfig) {
         const val MAX_MIGRATIONS = 5
         const val KEY_EXCHANGE_ATTEMPTS = 4
         const val CONFIG_RETRY_SECONDS = 60L
+        const val MIN_CONFIG_SECONDS = 1L
+        const val MAX_CONFIG_SECONDS = 24 * 3600L
         const val MIN_CONFIG_WAIT_MILLIS = 1_000L
         const val MIN_IDLE_CHECK_MILLIS = 100L
 

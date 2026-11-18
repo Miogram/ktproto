@@ -14,7 +14,7 @@ internal class FloodGate(private val clock: () -> Long = { System.nanoTime() / 1
         /** the rest of the wait as the error the server would answer */
         fun error(): FloodWaitException {
             val seconds = ((millis + 999) / 1000).toInt()
-            return FloodWaitException(420, "${type}_$seconds", seconds)
+            return FloodWaitException(420, "${type}_$seconds", seconds, local = true)
         }
     }
 

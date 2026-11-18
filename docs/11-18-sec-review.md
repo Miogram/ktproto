@@ -113,10 +113,10 @@ paths are from the repository's root; client files are under
 
 ### client
 
-- [ ] **L13** `QrLogin.kt:63-69`, `TelegramClient.kt:367-374`: a flood wait made locally counts as
+- [x] **L13** `QrLogin.kt:63-69`, `TelegramClient.kt:367-374`: a flood wait made locally counts as
   "the dc answered", so a home dc that cannot be reached can still be stored during qr login.
   trigger: a hostile server
-- [ ] **L14** `TelegramClient.kt:612`: the server's dc options replace the stored list with no
+- [x] **L14** `TelegramClient.kt:612`: the server's dc options replace the stored list with no
   fallback to the built-in addresses; a bad list makes the session useless until storage is
   cleared. trigger: a hostile home dc
 - [ ] **L15** `UpdatesManager.kt:516-534`, `ktproto-android/…/AndroidClient.kt:62`: a local pts
@@ -125,11 +125,12 @@ paths are from the repository's root; client files are under
   files
 - [ ] **L16** `UpdatesManager.kt:201`, `PeerCache.kt:108-111`: the updates inbox, the channel map
   and the peer cache grow without bound and are persisted whole. trigger: a hostile server
-- [ ] **L17** `TelegramClient.kt:644-648`: with the config's `expires` in the past by the device
+- [x] **L17** `TelegramClient.kt:644-648`: with the config's `expires` in the past by the device
   clock, `help.getConfig` is fetched and the session rewritten every second. trigger: no attacker,
   a wrong device clock
-- [ ] **L18** `TelegramClient.kt:373-374`, `:412`: flood-wait seconds overflow `Int`, so a call can
-  suspend for about 25 days instead of failing. trigger: a hostile server
+- [x] **L18** `TelegramClient.kt:373-374`, `:412`: flood-wait seconds overflow `Int`, so a call can
+  suspend for about 25 days instead of failing. trigger: a hostile server. L13, L14, L17 and L18
+  fixed: journal 0167
 - [x] **L19** `SessionStorage.kt:397-413`: temp files left by a killed process are never cleaned;
   with `FileSessionStorage` they hold plaintext auth keys that survive a logout. trigger: a reader of
   the app's files

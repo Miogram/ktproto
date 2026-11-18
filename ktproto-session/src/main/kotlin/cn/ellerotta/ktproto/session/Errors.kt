@@ -66,11 +66,15 @@ public class MigrateException(
     public val dcId: Int,
 ) : RpcException(code, errorMessage)
 
-/** `420 FLOOD`: `FLOOD_WAIT_X`, `FLOOD_PREMIUM_WAIT_X`, `SLOWMODE_WAIT_X` */
+/**
+ * `420 FLOOD`: `FLOOD_WAIT_X`, `FLOOD_PREMIUM_WAIT_X`, `SLOWMODE_WAIT_X`; [local] when the client
+ * made it for the rest of an earlier wait without asking the server, so no dc answered
+ */
 public class FloodWaitException(
     code: Int,
     errorMessage: String,
     public val seconds: Int,
+    public val local: Boolean = false,
 ) : RpcException(code, errorMessage)
 
 /**

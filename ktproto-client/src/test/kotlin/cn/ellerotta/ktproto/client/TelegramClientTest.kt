@@ -8,6 +8,7 @@ import cn.ellerotta.ktproto.api.functions.help.GetConfig
 import cn.ellerotta.ktproto.api.functions.help.GetNearestDc
 import cn.ellerotta.ktproto.api.functions.users.GetUsers
 import cn.ellerotta.ktproto.api.types.CodeSettings
+import cn.ellerotta.ktproto.api.types.DcOption
 import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
 import cn.ellerotta.ktproto.api.types.InputUserSelf
 import cn.ellerotta.ktproto.api.types.NearestDc
@@ -108,6 +109,53 @@ class TelegramClientTest {
         client.connect()
         withTimeout(10_000) { while (configs() < offline + 2) delay(50) }
         client.close()
+    }
+
+    @Test
+    fun aConfigExpiredOnlyByTheDevicesClockIsNotFetchedEverySecond() = test { cluster ->
+        // security review 11-18, L17: the device's clock is two hours ahead of the server's
+        val dc = cluster.dc(2)
+        dc.clockOffsetSeconds = -7200
+        val client = TelegramClient(config(cluster))
+        client.connect()
+        fun configs() = dc.executions[GetConfig.CONSTRUCTOR_ID] ?: 0
+        val first = configs()
+        delay(3_000)
+        assertEquals(first, configs())
+        client.close()
+    }
+
+    @Test
+    fun floodWaitsThatAddUpPastAnIntFailTheCall() = test { cluster ->
+        // security review 11-18, L18: 1 s and then Int.MAX_VALUE s used to wrap around below the threshold
+        val answers = java.util.concurrent.atomic.AtomicInteger()
+        cluster.dc(2).rpc.on(GetNearestDc.CONSTRUCTOR_ID) {
+            if (answers.getAndIncrement() == 0) FakeAnswer.Error(420, "FLOOD_WAIT_1") else FakeAnswer.Error(420, "FLOOD_WAIT_${Int.MAX_VALUE}")
+        }
+        val client = TelegramClient(config(cluster))
+        client.connect()
+        val error = withTimeout(10_000) { assertFailsWith<FloodWaitException> { client.invoke(GetNearestDc) } }
+        assertEquals(Int.MAX_VALUE, error.seconds)
+        client.close()
+    }
+
+    @Test
+    fun aServerDcListThatLeadsNowhereLeavesTheBuiltInAddresses() = test { cluster ->
+        // security review 11-18, L14: a hostile home dc announces a dead address only
+        val dead = DcOption(id = 2, ipAddress = "127.0.0.1", port = java.net.ServerSocket(0).use { it.localPort })
+        cluster.dc(2).dcOptions = listOf(dead)
+        val storage = InMemorySessionStorage()
+        val client = TelegramClient(config(cluster, storage))
+        client.connect()
+        assertEquals(listOf(dead.port), client.dcs.filter { it.id == 2 }.map { it.port }, "the server's list is stored as it came")
+        // the next connection tries it and then the built-in address
+        cluster.dc(2).dropConnections()
+        withTimeout(20_000) { client.invoke(GetNearestDc) }
+        client.close()
+        // so does the next process with the stored list
+        val again = TelegramClient(config(cluster, storage))
+        withTimeout(20_000) { again.connect() }
+        again.close()
     }
 
     @Test

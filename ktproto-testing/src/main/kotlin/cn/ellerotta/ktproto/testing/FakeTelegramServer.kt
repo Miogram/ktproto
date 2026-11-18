@@ -153,6 +153,10 @@ public class FakeTelegramServer(
     @Volatile
     public var configSeconds: Int = 3600
 
+    /** seconds the server's clock (`date` and `expires` of `help.getConfig`) is ahead of the device's; negative for behind */
+    @Volatile
+    public var clockOffsetSeconds: Int = 0
+
     /** `webfile_dc_id` of `help.getConfig`, the dc `upload.getWebFile` goes to */
     @Volatile
     public var webfileDcId: Int = 4
