@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- docs: the security review of 18 november 2026 in `docs/11-18-sec-review.md`: no high, 3 medium and 27 low findings, each with a box for its fix (journal 0160)
+
 ### Fixed
 
 - android: `androidKeystoreKey` makes the key in the tee when strongbox fails with any `ProviderException`, such as "Keystore key generation failed" on phones that report a strongbox but refuse its keys, not only with `StrongBoxUnavailableException` (journal 0159)
