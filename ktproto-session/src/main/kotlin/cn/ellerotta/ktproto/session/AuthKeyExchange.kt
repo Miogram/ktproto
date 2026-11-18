@@ -217,8 +217,8 @@ public class AuthKeyExchange(
                 is TransportPacket.QuickAck -> continue
                 is TransportPacket.Error -> throw TransportErrorException(-packet.code)
                 is TransportPacket.Payload -> {
-                    if (packet.bytes.size > MAX_ANSWER_SIZE) {
-                        throw AuthKeyExchangeException("answer of ${packet.bytes.size} bytes, more than $MAX_ANSWER_SIZE")
+                    if (packet.bytes.size > MAX_PLAIN_ANSWER_BYTES) {
+                        throw AuthKeyExchangeException("answer of ${packet.bytes.size} bytes, more than $MAX_PLAIN_ANSWER_BYTES")
                     }
                     val plain = PlainMessage.decode(packet.bytes)
                     val r = TlReader(plain.body)
@@ -235,10 +235,13 @@ public class AuthKeyExchange(
 
         // 20 bytes of sha1 + 52 of the smallest server_DH_inner_data (empty dh_prime and g_a), padded to 16
         const val MIN_ENCRYPTED_ANSWER = 80
-
-        // server_DH_params_ok with a 2048-bit dh_prime, the largest answer, is 652 bytes with its plain
-        // message header; resPQ with a few fingerprints is under 100. a longer answer is refused before
-        // it is copied or decoded
-        const val MAX_ANSWER_SIZE = 4096
     }
 }
+
+/**
+ * the largest unencrypted answer accepted, refused before it is copied or decoded: server_DH_params_ok
+ * with a 2048-bit dh_prime, the largest, is 652 bytes with its plain message header, resPQ with a few
+ * fingerprints under 100
+ */
+@InternalKtprotoApi
+public const val MAX_PLAIN_ANSWER_BYTES: Int = 4096

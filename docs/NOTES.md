@@ -624,6 +624,9 @@ there and writes its decision here
   deletes the temporary files of killed processes (a minute old on read, all on delete) and locks
   per file for the whole process; `SessionStorage.update` gives `applyDcUpdate` a load and save in
   one turn with the client's saves
+- `pingProxy` (journal 0161, review M1 of 18 november) refuses an answer over 4096 bytes before
+  decoding it, the cap of the key exchange (`MAX_PLAIN_ANSWER_BYTES`): the answer to an unencrypted
+  `req_pq_multi` through a proxy is the proxy's to write
 
 ## blockers
 

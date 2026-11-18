@@ -1,6 +1,7 @@
 package cn.ellerotta.ktproto.client
 
 import cn.ellerotta.ktproto.api.functions.help.GetConfig
+import cn.ellerotta.ktproto.session.MtProtoException
 import cn.ellerotta.ktproto.session.SessionConfig
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
@@ -79,6 +80,18 @@ class ProxyTest {
         // the client's own connection never left
         client.invoke(GetConfig)
         assertEquals(1, proxy.connects.size)
+        client.close()
+    }
+
+    @Test
+    fun pingProxyRefusesAnOversizedAnswerBeforeDecodingIt() = test { cluster, proxy ->
+        val client = TelegramClient(config(cluster))
+        client.connect()
+        // about 16 KiB of fingerprints, whose nonce still matches
+        cluster.dc(2).extraFingerprints = 2_000
+        val error = assertFailsWith<MtProtoException> { client.pingProxy(TransportProxy.Socks5("127.0.0.1", proxy.port)) }
+        assertTrue("more than 4096" in error.message.orEmpty(), error.message)
+        cluster.dc(2).extraFingerprints = 0
         client.close()
     }
 

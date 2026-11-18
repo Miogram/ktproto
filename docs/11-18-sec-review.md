@@ -24,7 +24,7 @@ data-loss edge cases and hardening. seven items of the review before are only pa
 
 ## medium
 
-- [ ] **M1 - `pingProxy` decodes an unauthenticated answer with no size cap**
+- [x] **M1 - `pingProxy` decodes an unauthenticated answer with no size cap** (fixed, journal 0161)
   `ktproto-client/…/client/Proxies.kt:42`: the key exchange refuses answers over 4 KiB before
   decoding (`AuthKeyExchange.kt:220`), but `pingProxy` decodes `ResPQ` straight from a frame of up
   to 16 MiB and compares the nonce only afterwards
