@@ -4,6 +4,8 @@ import cn.ellerotta.ktproto.api.types.DcOption
 import cn.ellerotta.ktproto.session.DcAddress
 import cn.ellerotta.ktproto.session.MtProtoException
 import cn.ellerotta.ktproto.transport.MtProtoTransport
+import cn.ellerotta.ktproto.transport.isIpv4Literal
+import cn.ellerotta.ktproto.transport.isIpv6Literal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancelChildren
@@ -13,13 +15,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * the usable addresses of [options]: [cdn] ones or the others, every address once. `tcpo_only`
- * ones are dropped: they need the `secret` of the option, which the client does not support
+ * the usable addresses of [options]: [cdn] ones or the others, every address once. ones that are
+ * no ip literal are dropped, and `tcpo_only` ones, which need the `secret` of the option the client
+ * does not support
  * (https://core.telegram.org/constructor/dcOption)
  */
 internal fun dcAddresses(options: List<DcOption>, test: Boolean, cdn: Boolean = false): List<DcAddress> =
     options
-        .filter { it.cdn == cdn && !it.tcpoOnly }
+        // telegram announces ip literals only; a name would be resolved by whoever answers dns, also outside a proxy
+        .filter { it.cdn == cdn && !it.tcpoOnly && (isIpv4Literal(it.ipAddress) || isIpv6Literal(it.ipAddress)) }
         .map { DcAddress(it.id, it.ipAddress, it.port, test = test, media = it.mediaOnly, ipv6 = it.ipv6) }
         .distinct()
 

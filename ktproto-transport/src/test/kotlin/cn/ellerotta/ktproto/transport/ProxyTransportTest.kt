@@ -80,6 +80,16 @@ class ProxyTransportTest {
     }
 
     @Test
+    fun aSocks5HostWithAColonThatIsNoIpv6LiteralIsNotResolvedHere() {
+        // security review 11-18, L11: InetAddress would ask the local resolver, outside the proxy
+        for (host in listOf("dc2.evil.example:443", "evil:example", "[evil:example]", "fe80::1%en0")) {
+            assertFailsWith<TransportClosedException>(host) { connectRequest(host, 443) }
+        }
+        // an ipv4-mapped literal goes as the ipv4 address it is
+        assertContentEquals(byteArrayOf(5, 1, 0, 1, 1, 2, 3, 4, 1, 187.toByte()), connectRequest("[::ffff:1.2.3.4]", 443))
+    }
+
+    @Test
     fun secretsParseFromHexAndBase64url() {
         val plain = assertNotNull(MtProxySecret.parse(keyHex))
         assertContentEquals(key, plain.key)

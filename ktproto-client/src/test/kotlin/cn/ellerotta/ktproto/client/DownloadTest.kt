@@ -395,6 +395,18 @@ class DownloadTest {
     }
 
     @Test
+    fun dcOptionsThatAreNoIpLiteralAreDropped() {
+        // security review 11-18, L11: a name would be resolved by the local resolver, outside a proxy
+        val options = listOf(
+            DcOption(id = 2, ipAddress = "dc2.evil.example", port = 443),
+            DcOption(ipv6 = true, id = 2, ipAddress = "evil:example", port = 443),
+            DcOption(id = 2, ipAddress = "149.154.167.51", port = 443),
+            DcOption(ipv6 = true, id = 2, ipAddress = "2001:67c:4e8:f002::a", port = 443),
+        )
+        assertEquals(listOf("149.154.167.51", "2001:67c:4e8:f002::a"), dcAddresses(options, test = false).map { it.host })
+    }
+
+    @Test
     fun tcpoOnlyOptionsAreDroppedAndEveryOtherAddressIsKept() {
         // a tcpo_only option needs its secret, which the client does not support; listed first it hid the regular address
         val options = listOf(

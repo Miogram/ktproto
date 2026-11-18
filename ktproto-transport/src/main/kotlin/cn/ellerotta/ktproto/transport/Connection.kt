@@ -2,6 +2,7 @@ package cn.ellerotta.ktproto.transport
 
 import cn.ellerotta.ktproto.InternalKtprotoApi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -11,6 +12,7 @@ import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 
@@ -113,6 +115,11 @@ public class TcpConnection private constructor(private val socket: Socket, priva
             connectTimeoutMillis: Int = CONNECT_TIMEOUT_MILLIS,
             writeStallMillis: Long = WRITE_STALL_MILLIS,
         ): ConnectionFactory = ConnectionFactory { host, port ->
+            val address = try {
+                resolve(host, connectTimeoutMillis.toLong())
+            } catch (e: IOException) {
+                throw TransportClosedException("cannot resolve $host: ${e.message}", e)
+            }
             val socket = Socket()
             try {
                 coroutineScope {
@@ -120,7 +127,7 @@ public class TcpConnection private constructor(private val socket: Socket, priva
                     val connecting = async(Dispatchers.IO) {
                         socket.tcpNoDelay = true
                         socket.keepAlive = true
-                        socket.connect(InetSocketAddress(host, port), connectTimeoutMillis)
+                        socket.connect(InetSocketAddress(address, port), connectTimeoutMillis)
                     }
                     try {
                         connecting.await()
@@ -139,6 +146,30 @@ public class TcpConnection private constructor(private val socket: Socket, priva
         /** wraps an already connected [socket] (used by the in-process test server) */
         public fun wrap(socket: Socket, writeStallMillis: Long = WRITE_STALL_MILLIS): Connection = TcpConnection(socket, writeStallMillis)
     }
+}
+
+/**
+ * the address of [host]: an ip literal at once, a name (a proxy's) on a thread of its own within
+ * [timeoutMillis]. the os resolver cannot be interrupted, so the caller does not wait for it: a
+ * cancelled or timed out lookup leaves its thread to finish alone
+ */
+private suspend fun resolve(host: String, timeoutMillis: Long): InetAddress {
+    val literal = host.removeSurrounding("[", "]")
+    if (isIpv4Literal(literal) || isIpv6Literal(literal)) return InetAddress.getByName(literal)
+    val result = CompletableDeferred<InetAddress>()
+    resolver.execute {
+        try {
+            result.complete(InetAddress.getByName(host))
+        } catch (e: Throwable) {
+            result.completeExceptionally(e)
+        }
+    }
+    return withTimeoutOrNull(timeoutMillis) { result.await() } ?: throw IOException("no answer within $timeoutMillis ms")
+}
+
+// daemon threads for name lookups, ended after a minute without work
+private val resolver = java.util.concurrent.ThreadPoolExecutor(0, Int.MAX_VALUE, 60L, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.SynchronousQueue()) { task ->
+    Thread(task, "ktproto-resolver").apply { isDaemon = true }
 }
 
 /** how long a tcp connect may take: three syns (at 0, 1 and 3 s), then the caller tries again or another address */

@@ -104,12 +104,12 @@ paths are from the repository's root; client files are under
 
 ### transport
 
-- [ ] **L11** `ktproto-transport/…/Socks5.kt:47`, `DcAddresses.kt:23`: a dc address with `:` that is
+- [x] **L11** `ktproto-transport/…/Socks5.kt:47`, `DcAddresses.kt:23`: a dc address with `:` that is
   not an ipv6 literal is resolved by the local resolver, outside the proxy. trigger: a hostile
   server, against a user behind socks5
-- [ ] **L12** `ktproto-transport/…/Connection.kt:123`: name resolution sits outside every deadline
+- [x] **L12** `ktproto-transport/…/Connection.kt:123`: name resolution sits outside every deadline
   and cannot be cancelled, so a ping or reconnect returns only when the os resolver gives up.
-  trigger: someone on the path dropping dns
+  trigger: someone on the path dropping dns. L11 and L12 fixed: journal 0169
 
 ### client
 

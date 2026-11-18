@@ -41,15 +41,24 @@ private suspend fun authenticate(connection: Connection, username: String, passw
     if (status[1] != 0.toByte()) throw TransportClosedException("the socks5 proxy rejected the username or password")
 }
 
-/** `CONNECT` to [host]:[port]: an ip address as it is, a name for the proxy to resolve */
+/** `CONNECT` to [host]:[port]: an ip address as it is, a name for the proxy to resolve; nothing is resolved here */
 internal fun connectRequest(host: String, port: Int): ByteArray {
     val address = ipv4(host)?.let { byteArrayOf(ADDRESS_IPV4) + it }
-        ?: if (':' in host) byteArrayOf(ADDRESS_IPV6) + InetAddress.getByName(host.removeSurrounding("[", "]")).address
+        ?: if (':' in host) ipv6(host)
         else host.toByteArray(Charsets.UTF_8).let { name ->
             if (name.size > 255) throw TransportClosedException("host name too long for socks5")
             byteArrayOf(ADDRESS_DOMAIN, name.size.toByte()) + name
         }
     return byteArrayOf(SOCKS_VERSION, COMMAND_CONNECT, 0) + address + byteArrayOf((port shr 8).toByte(), port.toByte())
+}
+
+// an ipv6 literal, checked first: InetAddress would resolve anything else with the local resolver, outside the proxy
+private fun ipv6(host: String): ByteArray {
+    val literal = host.removeSurrounding("[", "]")
+    if (!isIpv6Literal(literal)) throw TransportClosedException("not an ip address or host name: $host")
+    val address = InetAddress.getByName(literal).address
+    // an ipv4-mapped literal comes back as its ipv4 address
+    return if (address.size == 4) byteArrayOf(ADDRESS_IPV4) + address else byteArrayOf(ADDRESS_IPV6) + address
 }
 
 private fun ipv4(host: String): ByteArray? {
