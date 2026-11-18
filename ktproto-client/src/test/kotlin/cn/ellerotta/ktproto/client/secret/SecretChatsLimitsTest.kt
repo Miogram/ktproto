@@ -2,6 +2,7 @@ package cn.ellerotta.ktproto.client.secret
 
 import cn.ellerotta.ktproto.api.types.InputUser
 import cn.ellerotta.ktproto.crypto.SecurityCheckException
+import cn.ellerotta.ktproto.secret.types.DecryptedMessageActionRequestKey
 import cn.ellerotta.ktproto.secret.types.DecryptedMessageActionResend
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeSecretPeer
@@ -29,8 +30,10 @@ class SecretChatsLimitsTest {
     /** storage that remembers the most messages any saved chat held after a gap */
     private class WatchedStorage(private val inner: SecretChatStorage = InMemorySecretChatStorage()) : SecretChatStorage by inner {
         @Volatile var maxHeld = 0
+        val saves = java.util.concurrent.atomic.AtomicInteger()
 
         override suspend fun save(chatId: Int, state: ByteArray) {
+            saves.incrementAndGet()
             maxHeld = maxOf(maxHeld, SecretChatRecord.decode(state).held.size)
             inner.save(chatId, state)
         }
@@ -105,6 +108,61 @@ class SecretChatsLimitsTest {
         delay(1_000)
         assertEquals(sent.size, resent())
         assertEquals(SecretChatState.Ready, alice.chats.chat(a)!!.state)
+    }
+
+    /** messages alice sent in [chat] more than once */
+    private fun resentIn(cluster: FakeCluster, alice: Side, chat: Int): Int {
+        val mine = cluster.secretChats.relayed.filter { it.chatId == chat && it.fromUserId == alice.userId }
+        return mine.size - mine.map { it.randomId }.toSet().size
+    }
+
+    @Test
+    fun resendsOfAllChatsShareOneBudget() = oneClient { cluster, alice, peer ->
+        // security review 11-18, M2: the limit per chat times several chats
+        val chats = List(3) { fromPeer(alice, peer) }
+        peer.confirms = false
+        val perChat = 180
+        for (chat in chats) repeat(perChat) { alice.chats.sendText(chat, "m$it") }
+        // re-keying after 100 messages adds service messages: every message sent twice counts
+        fun resent() = chats.sumOf { chat -> resentIn(cluster, alice, chat) }
+        for (chat in chats) peer.sendAction(chat, DecryptedMessageActionResend(2, 2 * perChat))
+        withTimeout(30_000) { while (resent() < 2 * perChat) delay(50) }
+        delay(1_000)
+        // two chats fit in the 500 a minute, the third's request is dropped
+        assertEquals(2 * perChat, resent())
+        assertTrue(2 * perChat <= SecretChats.MAX_RESEND_ALL_CHATS && 3 * perChat > SecretChats.MAX_RESEND_ALL_CHATS)
+        chats.forEach { assertEquals(SecretChatState.Ready, alice.chats.chat(it)!!.state) }
+    }
+
+    @Test
+    fun aResendIsNotStoredOnceForEveryMessage() {
+        val storage = WatchedStorage()
+        oneClient(storage) { cluster, alice, peer ->
+            val id = fromPeer(alice, peer)
+            peer.confirms = false
+            repeat(90) { alice.chats.sendText(id, "m$it") }
+            val before = storage.saves.get()
+            peer.sendAction(id, DecryptedMessageActionResend(2, 2 * 90))
+            withTimeout(20_000) { while (resentIn(cluster, alice, id) < 90) delay(20) }
+            delay(500)
+            // the request itself, every 32 sent and the end, not 128 writes
+            val writes = storage.saves.get() - before
+            assertTrue(writes <= 90 / SecretChats.SAVE_EVERY_SENT + 4, "$writes writes")
+            assertTrue(SecretChatRecord.decode(storage.load().getValue(id)).outgoing.none { !it.sent })
+        }
+    }
+
+    @Test
+    fun repliesThatCannotGoOutAbortTheChatInsteadOfPilingUp() {
+        val storage = WatchedStorage()
+        oneClient(storage) { cluster, alice, peer ->
+            val id = fromPeer(alice, peer)
+            // alice's sends hang; every key request of the peer makes her queue an abort
+            cluster.secretChats.sendDelayMillis = { if (it.chatId == id && it.fromUserId == alice.userId) 60_000L else 0L }
+            repeat(SecretChats.MAX_UNSENT + 1) { peer.sendAction(id, DecryptedMessageActionRequestKey(it.toLong() + 1, ByteArray(256) { 1 })) }
+            alice.await<SecretChatEvent.ChatDiscarded> { it.chatId == id }
+            assertEquals(SecretChatState.Discarded, alice.chats.chat(id)!!.state)
+        }
     }
 
     @Test

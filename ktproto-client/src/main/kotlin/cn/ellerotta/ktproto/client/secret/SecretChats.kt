@@ -85,6 +85,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -94,6 +95,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -123,7 +125,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * what the other side or the server sends cannot grow without bound: a gap of more than 1000
  * messages, or more than 32 messages (or 512 kib) held after a gap, aborts the chat as telegram's
  * apps do; a chat answers at most 5 resend requests and 500 messages a minute and no range twice
- * in that minute; it keeps at most 500 sent messages (512 kib) the other side has not confirmed;
+ * in that minute, all chats together 500 messages a minute; it keeps at most 500 sent messages
+ * (512 kib) the other side has not confirmed, and a reply the other side asks for while 600
+ * messages wait to be sent aborts the chat;
  * at most 16 requests wait to be accepted and a `g_a` over 256 bytes is dropped. each chat sends
  * on its own, outside the locks, so one busy chat holds up neither the others nor the updates
  *
@@ -162,6 +166,9 @@ public class SecretChats(
     @Volatile private var dh: DhParams? = null
     @Volatile private var loaded = false
     private val chatsFlow = MutableStateFlow<List<SecretChat>>(emptyList())
+
+    // messages resent for resend requests in the last minute, over all chats: (time, count)
+    private val resentEverywhere = ArrayDeque<Pair<Long, Int>>()
 
     /** every known chat, discarded ones included until [delete] */
     public val chats: StateFlow<List<SecretChat>> = chatsFlow.asStateFlow()
@@ -733,6 +740,8 @@ public class SecretChats(
 
     /** like [sendService] while handling updates: it goes out in the background, a failed send waits for the next one */
     private suspend fun sendServiceQuietly(chat: Chat, action: TypeDecryptedMessageAction) {
+        // what the other side makes this side answer cannot pile up while sends lag behind
+        if (chat.record.outgoing.count { !it.sent } >= MAX_UNSENT) return abort(chat, "more than $MAX_UNSENT messages wait to be sent")
         enqueue(chat, DecryptedMessageService(random.nextLong(), action), null, false)
         schedule(chat)
     }
@@ -755,21 +764,35 @@ public class SecretChats(
     /** sends every unsent message of [chat] in order, the chat's lock released over each call; returns the answer for [target] */
     private suspend fun deliverAll(chat: Chat, target: Outgoing?): TypeSentEncryptedMessage? = chat.sending.withLock {
         var answer: TypeSentEncryptedMessage? = null
-        while (true) {
-            val (outgoing, request) = chat.lock.withLock { next(chat) } ?: break
-            val result = try {
-                client.invoke(request)
-            } catch (e: RpcException) {
-                if (e.errorMessage in CLOSED_ERRORS) chat.lock.withLock { if (chat.record.state != SecretChatState.Discarded) discarded(chat, false) }
-                throw e
+        // the sent marks are stored every SAVE_EVERY_SENT messages and at the end, not after each one;
+        // a message sent again after a crash is a duplicate the other side drops by its seq_no
+        var unsaved = 0
+        try {
+            while (true) {
+                val (outgoing, request) = chat.lock.withLock { next(chat) } ?: break
+                val result = try {
+                    client.invoke(request)
+                } catch (e: RpcException) {
+                    if (e.errorMessage in CLOSED_ERRORS) chat.lock.withLock { if (chat.record.state != SecretChatState.Discarded) discarded(chat, false) }
+                    if (e.errorMessage != RANDOM_ID_DUPLICATE) throw e
+                    // sent before a crash, its mark was not stored yet
+                    null
+                }
+                chat.lock.withLock {
+                    outgoing.sent = true
+                    unsaved++
+                    // a resend refers to the stored file instead of the uploaded parts
+                    val stored = ((result as? SentEncryptedFile)?.file as? EncryptedFile)
+                    if (stored != null) outgoing.file = InputEncryptedFile(stored.id, stored.accessHash).toByteArray()
+                    if (stored != null || outgoing === target || unsaved >= SAVE_EVERY_SENT) {
+                        save(chat)
+                        unsaved = 0
+                    }
+                }
+                if (outgoing === target) answer = result
             }
-            chat.lock.withLock {
-                outgoing.sent = true
-                // a resend refers to the stored file instead of the uploaded parts
-                ((result as? SentEncryptedFile)?.file as? EncryptedFile)?.let { outgoing.file = InputEncryptedFile(it.id, it.accessHash).toByteArray() }
-                save(chat)
-            }
-            if (outgoing === target) answer = result
+        } finally {
+            if (unsaved > 0) withContext(NonCancellable) { chat.lock.withLock { save(chat) } }
         }
         answer
     }
@@ -809,6 +832,12 @@ public class SecretChats(
         if (chat.resends.size >= MAX_RESENDS_PER_MINUTE || chat.resends.sumOf { it.to - it.from + 1 } + count > MAX_RESEND) {
             return log("chat ${record.id}: resend of $from..$to over the limit, dropped")
         }
+        // the limit per chat times many chats is still too much for one account
+        val withinBudget = synchronized(resentEverywhere) {
+            while (resentEverywhere.isNotEmpty() && now - resentEverywhere.first().first >= RESEND_WINDOW_MILLIS) resentEverywhere.removeFirst()
+            (resentEverywhere.sumOf { it.second } + count <= MAX_RESEND_ALL_CHATS).also { if (it) resentEverywhere.addLast(now to count.toInt()) }
+        }
+        if (!withinBudget) return log("chat ${record.id}: resend of $from..$to over the limit of all chats, dropped")
         chat.resends += Resend(now, from, to)
         wanted.forEach {
             it.sent = false
@@ -1151,6 +1180,18 @@ public class SecretChats(
 
         /** resend requests a chat answers in [RESEND_WINDOW_MILLIS] */
         const val MAX_RESENDS_PER_MINUTE = 5
+
+        /** messages resent a minute for the resend requests of all chats together */
+        const val MAX_RESEND_ALL_CHATS = MAX_RESEND
+
+        /** unsent messages a chat keeps; a reply to the other side past it aborts the chat */
+        const val MAX_UNSENT = MAX_RESEND + 100
+
+        /** sent messages between two writes of a chat's record while its queue goes out */
+        const val SAVE_EVERY_SENT = 32
+
+        /** the error of a send whose random_id the server already has */
+        const val RANDOM_ID_DUPLICATE = "RANDOM_ID_DUPLICATE"
 
         /** the window of the resend limits; a range answered within it is not answered again */
         const val RESEND_WINDOW_MILLIS = 60_000L

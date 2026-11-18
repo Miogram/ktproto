@@ -366,7 +366,9 @@ there and writes its decision here
   once the app's `onEvent` returned, so neither a process that dies nor an app that fails loses
   it: it comes again with the next message or start, and the app drops a random id it has. a
   queue of decrypted events in the record with an explicit confirm call was rejected: a second
-  path next to the events and a call every app must remember
+  path next to the events and a call every app must remember. since journal 0163 the resends of all chats share
+  one budget of 500 messages a minute, a reply asked for while 600 messages of the chat wait to be
+  sent aborts the chat, and a chat's record is written every 32 sent messages, not after each
 - secret chat messages (journal 0135): the key fingerprint, `msg_key` (constant time, over the
   padding too), the length and 12 to 1024 bytes of padding are checked before anything is decoded;
   the dh `p` and `g` of `messages.getDhConfig` and every `g_a` and `g_b` (also of re-keying) get the

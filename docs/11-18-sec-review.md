@@ -34,7 +34,7 @@ data-loss edge cases and hardening. seven items of the review before are only pa
     an `OutOfMemoryError` on android; the earlier review's M2 on a path its fix missed
   - fix: the same 4 KiB cap before `PlainMessage.decode`
   - fixed: journal 0161
-- [ ] **M2 - secret chats: the other party can still drive sustained sending**
+- [x] **M2 - secret chats: the other party can still drive sustained sending**
   `ktproto-client/…/secret/SecretChats.kt:718-722`, `:805-812`, `:1043`: one resend request makes
   this side send up to 500 messages a minute per chat, each rewriting the stored record. the limit
   is per chat, so several chats multiply it, and unsent outgoing messages are never trimmed, so
@@ -44,6 +44,7 @@ data-loss edge cases and hardening. seven items of the review before are only pa
     (telegram's real thresholds not verified); the earlier review's M4 is only partly fixed
   - fix: cap unsent protocol replies, a budget across chats, and no record rewrite for every sent
     message
+  - fixed: journal 0163
 - [x] **M3 - the tl code generator copies schema text into kotlin source unescaped**
   `build-logic/…/tl/KotlinGenerator.kt:324-330`, `TlParser.kt:6`, `scripts/update-schema.py:47-61`:
   the whole schema line goes into a kdoc comment, the parser takes any characters in the result
