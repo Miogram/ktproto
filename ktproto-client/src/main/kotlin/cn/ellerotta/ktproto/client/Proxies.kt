@@ -5,6 +5,8 @@ import cn.ellerotta.ktproto.crypto.SecurityCheckException
 import cn.ellerotta.ktproto.crypto.constantTimeEquals
 import cn.ellerotta.ktproto.mtproto.functions.ReqPqMulti
 import cn.ellerotta.ktproto.mtproto.types.ResPQ
+import cn.ellerotta.ktproto.session.AuthKeyExchange
+import cn.ellerotta.ktproto.session.AuthKeyExchangeException
 import cn.ellerotta.ktproto.session.MessageIdGenerator
 import cn.ellerotta.ktproto.session.MtProtoException
 import cn.ellerotta.ktproto.session.PlainMessage
@@ -39,6 +41,10 @@ public suspend fun TelegramClient.pingProxy(proxy: TransportProxy, timeoutMillis
                     is TransportPacket.QuickAck -> continue
                     is TransportPacket.Error -> throw TransportErrorException(-packet.code)
                     is TransportPacket.Payload -> {
+                        // unauthenticated, so refused before it is decoded, like the key exchange does
+                        if (packet.bytes.size > AuthKeyExchange.MAX_ANSWER_SIZE) {
+                            throw AuthKeyExchangeException("answer of ${packet.bytes.size} bytes, more than ${AuthKeyExchange.MAX_ANSWER_SIZE}")
+                        }
                         val answer = ResPQ.decode(TlReader(PlainMessage.decode(packet.bytes).body))
                         if (!constantTimeEquals(nonce, answer.nonce)) throw SecurityCheckException("nonce mismatch")
                         break

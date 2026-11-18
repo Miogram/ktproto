@@ -230,15 +230,18 @@ public class AuthKeyExchange(
         }
     }
 
-    private companion object {
-        const val MAX_RETRIES = 5
+    /** limits of the key exchange */
+    public companion object {
+        private const val MAX_RETRIES = 5
 
         // 20 bytes of sha1 + 52 of the smallest server_DH_inner_data (empty dh_prime and g_a), padded to 16
-        const val MIN_ENCRYPTED_ANSWER = 80
+        private const val MIN_ENCRYPTED_ANSWER = 80
 
         // server_DH_params_ok with a 2048-bit dh_prime, the largest answer, is 652 bytes with its plain
         // message header; resPQ with a few fingerprints is under 100. a longer answer is refused before
         // it is copied or decoded
-        const val MAX_ANSWER_SIZE = 4096
+
+        /** the longest unencrypted answer accepted during a key exchange or a proxy ping */
+        public const val MAX_ANSWER_SIZE: Int = 4096
     }
 }

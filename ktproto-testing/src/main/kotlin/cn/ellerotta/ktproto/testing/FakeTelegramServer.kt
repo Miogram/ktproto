@@ -123,6 +123,10 @@ public class FakeTelegramServer(
      */
     public val floodHandshakes: AtomicInteger = AtomicInteger()
 
+    /** random fingerprints added to every `resPQ` after the real one, to make the answer long */
+    @Volatile
+    public var extraResPqFingerprints: Int = 0
+
     /** the server public key, to be passed to the client as its server key */
     public val publicKey: RsaPublicKey get() = key.publicKey
 
@@ -387,7 +391,7 @@ public class FakeTelegramServer(
                     state.nonce = request.nonce
                     state.serverNonce = random.bytes(16)
                     state.pq = p.multiply(q)
-                    connection.sendPlain(ResPQ(request.nonce, state.serverNonce, state.pq.toUnsignedBytes(), listOf(publicKey.fingerprint)))
+                    connection.sendPlain(ResPQ(request.nonce, state.serverNonce, state.pq.toUnsignedBytes(), listOf(publicKey.fingerprint) + List(extraResPqFingerprints) { random.nextLong() }))
                 }
                 ReqDHParams.CONSTRUCTOR_ID -> {
                     val request = ReqDHParams.decode(reader)

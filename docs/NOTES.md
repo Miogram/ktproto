@@ -392,7 +392,8 @@ there and writes its decision here
   answers over 4096 bytes are refused before they are decoded (the largest real one,
   `server_DH_params_ok`, is 652), an `encrypted_answer` under 80 bytes as well, the unknown key
   error names the number of fingerprints, not the list, and every parse failure of the exchange
-  is an `AuthKeyExchangeException` (journal 0148)
+  is an `AuthKeyExchangeException` (journal 0148), and the unauthenticated answer of a proxy ping (`pingProxy`)
+  gets the same 4096 byte limit (journal 0161)
 - `dh_prime` and `(dh_prime-1)/2` (key exchange, srp, secret chats) pass 64 rounds of
   miller-rabin with bases from `SecureRandom` (`millerRabin`), not `isProbablePrime`, which runs
   2 rounds on 2048 bits whatever certainty is asked; telegram's prime and the last 8 that passed

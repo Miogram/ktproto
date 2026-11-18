@@ -1,6 +1,7 @@
 package cn.ellerotta.ktproto.client
 
 import cn.ellerotta.ktproto.api.functions.help.GetConfig
+import cn.ellerotta.ktproto.session.AuthKeyExchangeException
 import cn.ellerotta.ktproto.session.SessionConfig
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
@@ -79,6 +80,19 @@ class ProxyTest {
         // the client's own connection never left
         client.invoke(GetConfig)
         assertEquals(1, proxy.connects.size)
+        client.close()
+    }
+
+    @Test
+    fun pingProxyRefusesALongAnswerBeforeDecodingIt() = test { cluster, proxy ->
+        val client = TelegramClient(config(cluster))
+        client.connect()
+        // security review 11-18, M1: the proxy's operator answers with a resPQ of 600 fingerprints
+        cluster.dc(2).extraResPqFingerprints = 600
+        val error = assertFailsWith<AuthKeyExchangeException> { client.pingProxy(TransportProxy.Socks5("127.0.0.1", proxy.port)) }
+        assertTrue(error.message.orEmpty().endsWith("more than 4096"), error.message)
+        cluster.dc(2).extraResPqFingerprints = 0
+        client.invoke(GetConfig)
         client.close()
     }
 

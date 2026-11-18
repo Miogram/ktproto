@@ -24,7 +24,7 @@ data-loss edge cases and hardening. seven items of the review before are only pa
 
 ## medium
 
-- [ ] **M1 - `pingProxy` decodes an unauthenticated answer with no size cap**
+- [x] **M1 - `pingProxy` decodes an unauthenticated answer with no size cap**
   `ktproto-client/…/client/Proxies.kt:42`: the key exchange refuses answers over 4 KiB before
   decoding (`AuthKeyExchange.kt:220`), but `pingProxy` decodes `ResPQ` straight from a frame of up
   to 16 MiB and compares the nonce only afterwards
@@ -33,6 +33,7 @@ data-loss edge cases and hardening. seven items of the review before are only pa
   - effect: one answer with about 2 million fingerprints costs roughly 85–100 MB (computed), likely
     an `OutOfMemoryError` on android; the earlier review's M2 on a path its fix missed
   - fix: the same 4 KiB cap before `PlainMessage.decode`
+  - fixed: journal 0161
 - [ ] **M2 - secret chats: the other party can still drive sustained sending**
   `ktproto-client/…/secret/SecretChats.kt:718-722`, `:805-812`, `:1043`: one resend request makes
   this side send up to 500 messages a minute per chat, each rewriting the stored record. the limit
