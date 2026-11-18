@@ -124,4 +124,28 @@ class KotlinGeneratorTest {
         assertTrue("sb.append(\", iv=\").append(cn.ellerotta.ktproto.tl.tlHidden(this.iv))" in media)
         assertTrue("sb.append(\"key=\").append(this.key)" in code.getValue("p/types/Entry.kt"))
     }
+
+    @Test
+    fun cdnKeysInviteHashesSlugsAndStartParametersAreHidden() {
+        val tl = """
+            upload.fileCdnRedirect#f18cda44 dc_id:int file_token:bytes encryption_key:bytes encryption_iv:bytes = upload.File;
+            invite#2 hash:string = Invite;
+            list#3 hash:long = List;
+            gift#4 flags:# slug:string gift_code_slug:flags.0?string = Gift;
+            ---functions---
+            messages.startBot#e6df7378 random_id:long start_param:string = Invite;
+            account.invalidateSignInCodes#ca8ae8ba codes:Vector<string> = Invite;
+            payments.assign#5 receipt:bytes = Invite;
+        """.trimIndent()
+        val code = generate(tl).generate().values.joinToString("\n")
+        fun hidden(name: String, first: Boolean = false) =
+            "sb.append(\"${if (first) "" else ", "}$name=\").append(cn.ellerotta.ktproto.tl.tlHidden(this.$name))" in code
+        assertTrue(hidden("encryptionKey") && hidden("encryptionIv"), "the key and iv of a cdn file")
+        assertTrue(hidden("hash", first = true), "an invite hash")
+        assertTrue("sb.append(\"hash=\").append(this.hash)" in code, "a list hash is no secret")
+        assertTrue(hidden("slug", first = true) && hidden("giftCodeSlug"), "gift slugs")
+        assertTrue(hidden("startParam"), "a bot start parameter")
+        assertTrue(hidden("codes", first = true), "login codes")
+        assertTrue(hidden("receipt", first = true), "a store receipt")
+    }
 }

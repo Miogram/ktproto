@@ -431,7 +431,8 @@ class KotlinGenerator(
             val t = propertyType(f, owner)
             val tlName = f.param.name
             val value = when {
-                hidden(tlName) || (tlName in hiddenBytesFields && t.startsWith("kotlin.ByteArray")) -> "$runtimePackage.tlHidden(this.${f.name})"
+                hidden(tlName) || (tlName in hiddenBytesFields && t.startsWith("kotlin.ByteArray")) ||
+                    (tlName in hiddenStringFields && t.startsWith("kotlin.String")) -> "$runtimePackage.tlHidden(this.${f.name})"
                 tlName in maskedPhones && t.startsWith("kotlin.String") -> "$runtimePackage.tlMaskPhone(this.${f.name})"
                 t.startsWith("kotlin.ByteArray") -> "$runtimePackage.tlBytesToString(this.${f.name})"
                 t.startsWith("kotlin.collections.List<kotlin.ByteArray>") -> "$runtimePackage.tlBytesListToString(this.${f.name})"
@@ -444,8 +445,9 @@ class KotlinGenerator(
 
     // fields whose values never reach toString, and so no log: key material, login codes and hashes, tokens, passwords,
     // file contents, the password hint and email patterns, invite links and urls, access hashes, ips of sessions, message texts,
-    // payment credentials and attestation nonces, and what a secret chat message carries besides its text (captions, names,
-    // titles, places, thumbnails, file names, audio). by name, in every schema: a name means the same thing everywhere
+    // payment credentials, store receipts and attestation nonces, the keys of cdn files, bot start parameters, and what a
+    // secret chat message carries besides its text (captions, names, titles, places, thumbnails, file names, audio). by
+    // name, in every schema: a name means the same thing everywhere
     private val hiddenFields = setOf(
         "phone_code_hash", "phone_code", "code", "api_hash", "password", "new_password_hash", "current_password_hash",
         "tmp_password", "A", "M1", "srp_B", "secure_random", "salt", "salt1", "salt2", "server_salt", "new_server_salt",
@@ -454,14 +456,20 @@ class KotlinGenerator(
         "encrypted_answer", "encrypted_message", "auth_key_id", "perm_auth_key_id", "temp_auth_key_id", "temp_session_id",
         "bytes", "file_reference", "data", "hint", "email_unconfirmed_pattern", "login_email_pattern", "email_pattern",
         "link", "url", "access_hash", "ip", "message", "caption", "file_name", "first_name", "last_name", "title",
-        "address", "lat", "long", "venue_id", "thumb", "performer", "waveform",
+        "address", "lat", "long", "venue_id", "thumb", "performer", "waveform", "encryption_key", "encryption_iv",
+        "start_param", "codes", "receipt",
     )
 
     // file keys and ivs of secret chat media, hidden only as bytes: the api's `key:string` fields are names
     private val hiddenBytesFields = setOf("key", "iv", "random_bytes")
 
+    // invite and confirmation hashes are strings (`messages.importChatInvite`); the `hash:long` of cached lists is not secret
+    private val hiddenStringFields = setOf("hash")
+
+    // slugs open gift codes, invoices, chat lists and business links
     private fun hidden(name: String) =
-        name in hiddenFields || name.endsWith("token") || name.endsWith("tokens") || name.endsWith("secret")
+        name in hiddenFields || name.endsWith("token") || name.endsWith("tokens") || name.endsWith("secret") ||
+            name == "slug" || name.endsWith("_slug")
 
     private val maskedPhones = setOf("phone", "phone_number")
 

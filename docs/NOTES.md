@@ -456,6 +456,10 @@ there and writes its decision here
   password of `TransportProxy`, and the bearer secrets of `TelegramLink` (login codes, qr, contact
   and oauth tokens, invite hashes and slugs of chats, folders, conferences and video chats, gift
   codes, the phone confirmation hash, proxy secrets and passwords)
+- since journal 0182 (review L22 of 18 november) generated `toString` hides `encryption_key` and
+  `encryption_iv` (the key of a cdn file), `codes` (login codes), `start_param`, `receipt`, `slug`
+  and every `*_slug`, and `hash` when it is a `string` (invite and confirmation hashes; the
+  `hash:long` of cached lists stays)
 - the home dc is stored only after a call on it worked (journal 0151): a `PHONE_`, `NETWORK_` or
   `USER_MIGRATE_X` and qr login's `auth.loginTokenMigrateTo` used to store the named dc before the
   dial, so a dc without an address (`NETWORK_MIGRATE_999`) left a session that failed every call,
