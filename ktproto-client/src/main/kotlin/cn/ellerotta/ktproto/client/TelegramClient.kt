@@ -308,7 +308,8 @@ public class TelegramClient(public val config: ClientConfig) {
         } catch (_: Exception) {
             return null
         }
-        configExpiresAt = config.expires.toLong() and 0xFFFFFFFFL
+        // fetched some time ago: its own expires, but no later than a lifetime from now when the clocks differ
+        configExpiresAt = minOf(config.expires.toLong() and 0xFFFFFFFFL, System.currentTimeMillis() / 1000 + config.lifetimeSeconds())
         lastConfig = config
         return config
     }
@@ -354,7 +355,8 @@ public class TelegramClient(public val config: ClientConfig) {
         ensureLoaded()
         var target = dcId ?: homeDcId
         var migrations = 0
-        var floodWaited = 0
+        // seconds as a long: a server's FLOOD_WAIT_2147483647 added to an earlier wait must not wrap below the threshold
+        var floodWaited = 0L
         var keyResets = 0
         var reimports = 0
         // the dc of a PHONE_, NETWORK_ or USER_MIGRATE: the home dc once it answered a call
@@ -484,7 +486,10 @@ public class TelegramClient(public val config: ClientConfig) {
                 pushSecret = null,
                 // the temporary keys go with the login, also those bound to a permanent key that stays
                 temporaryKeys = emptyMap(),
+                // the config carries the user's autologin_token; the next connect fetches one, the addresses stay
+                config = null,
             )
+            lastConfig = null
             sessions.keys.filter { it.first in dropped }.mapNotNull { sessions.remove(it) }
         }
         closed.forEach { it.close() }
@@ -604,7 +609,7 @@ public class TelegramClient(public val config: ClientConfig) {
     }
 
     private suspend fun updateDcs(config: Config) {
-        configExpiresAt = config.expires.toLong() and 0xFFFFFFFFL
+        configExpiresAt = System.currentTimeMillis() / 1000 + config.lifetimeSeconds()
         lastConfig = config
         val addresses = dcAddresses(config.dcOptions, this.config.testMode)
         if (addresses.isNotEmpty()) log("dc options: ${addresses.filter { !it.media && !it.ipv6 }.joinToString { "dc${it.id} ${it.host}:${it.port}" }}")
@@ -1032,3 +1037,7 @@ public class TelegramClient(public val config: ClientConfig) {
         )
     }
 }
+
+// how long a config is valid by the server's own `date` and `expires`, so a device clock that differs from the
+// server's neither fetches it again every second nor keeps it for days; a second at least
+private fun Config.lifetimeSeconds(): Long = maxOf((expires.toLong() and 0xFFFFFFFFL) - (date.toLong() and 0xFFFFFFFFL), 1L)

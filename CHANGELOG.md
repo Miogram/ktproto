@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - client: a dc's connections try the built-in addresses after those of the server's config, so a list of addresses that lead nowhere no longer strands the session until its storage is cleared (review L14, journal 0165)
 - client: `UpdatesManager` replaces a local pts, qts or seq that the periodic `updates.getState` check finds ahead of the server's twice in a row and catches up from there, so such a state no longer drops every later update as a duplicate; android: `androidUpdateStateStorage` ignores a plaintext update state file unless asked to migrate it (`migratePlaintext`, off by default) (review L15, journal 0166)
 - client: `UpdatesManager` keeps at most 1000 waiting pushes (more are dropped and fetched with a difference) and 10000 channels, `PeerCache` at most 50000 users and 50000 channels, the one used longest ago going first, so a server cannot grow them, saved whole, without bound (review L16, journal 0167)
+- client: the config expires its own lifetime (`expires - date`) after it arrived by the device's clock, so a clock that differs from the server's no longer fetches `help.getConfig` and rewrites the session every second; flood waits add up as a `Long`, so a huge `FLOOD_WAIT_X` after a short one fails the call instead of wrapping below the threshold and sleeping (review L17, L18, journal 0168)
+- client: a logout forgets the stored and the kept config with the user's `autologin_token`; the next connect fetches a new one (review L21, journal 0169)
 
 ## [0.4.7] - 2026-11-13
 

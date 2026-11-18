@@ -122,18 +122,18 @@ paths are from the repository's root; client files are under
   files (fixed, journal 0166)
 - [x] **L16** `UpdatesManager.kt:201`, `PeerCache.kt:108-111`: the updates inbox, the channel map
   and the peer cache grow without bound and are persisted whole. trigger: a hostile server (fixed, journal 0167)
-- [ ] **L17** `TelegramClient.kt:644-648`: with the config's `expires` in the past by the device
+- [x] **L17** `TelegramClient.kt:644-648`: with the config's `expires` in the past by the device
   clock, `help.getConfig` is fetched and the session rewritten every second. trigger: no attacker,
-  a wrong device clock
-- [ ] **L18** `TelegramClient.kt:373-374`, `:412`: flood-wait seconds overflow `Int`, so a call can
-  suspend for about 25 days instead of failing. trigger: a hostile server
+  a wrong device clock (fixed, journal 0168)
+- [x] **L18** `TelegramClient.kt:373-374`, `:412`: flood-wait seconds overflow `Int`, so a call can
+  suspend for about 25 days instead of failing. trigger: a hostile server (fixed, journal 0168)
 - [x] **L19** (fixed, journal 0181) `SessionStorage.kt:397-413`: temp files left by a killed process are never cleaned;
   with `FileSessionStorage` they hold plaintext auth keys that survive a logout. trigger: a reader of
   the app's files
 - [x] **L20** (fixed, journal 0181) `Push.kt:84-89`: `SessionStorage.applyDcUpdate` loads, changes and saves outside the
   save lock, so an older snapshot can land last. trigger: a race with a running client
-- [ ] **L21** `TelegramClient.kt:477-486`: logout keeps the stored config, the previous user's
-  `autologin_token` included. trigger: the next user, or a reader of the session file
+- [x] **L21** `TelegramClient.kt:477-486`: logout keeps the stored config, the previous user's
+  `autologin_token` included. trigger: the next user, or a reader of the session file (fixed, journal 0169)
 
 ### logs
 

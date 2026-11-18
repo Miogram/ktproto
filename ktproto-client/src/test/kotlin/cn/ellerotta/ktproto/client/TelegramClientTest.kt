@@ -111,6 +111,18 @@ class TelegramClientTest {
     }
 
     @Test
+    fun aServerClockBehindTheDeviceFetchesTheConfigOnce() = test { cluster ->
+        val dc = cluster.dc(2)
+        // the config of a server two hours behind expired an hour ago by the device's clock: it was fetched every second
+        dc.clockOffsetSeconds = -7200
+        val client = TelegramClient(config(cluster))
+        client.connect()
+        delay(3_000)
+        assertEquals(1, dc.executions[GetConfig.CONSTRUCTOR_ID])
+        client.close()
+    }
+
+    @Test
     fun disconnectDuringConnectFailsItAndAWaitingCallGoesOutAfterTheNextConnect() = test { cluster ->
         // a first connect without a stored config waits for help.getConfig, which the test holds up
         val client = TelegramClient(config(cluster))
@@ -441,6 +453,21 @@ class TelegramClientTest {
     }
 
     @Test
+    fun aHugeFloodWaitAfterAShortOneGoesToTheCaller() = test { cluster ->
+        // 1 + 2147483647 wrapped below the threshold, and the call slept for the rest of the wait
+        val calls = AtomicInteger()
+        cluster.dc(2).rpc.on(GetNearestDc.CONSTRUCTOR_ID) {
+            if (calls.incrementAndGet() == 1) FakeAnswer.Error(420, "FLOOD_WAIT_1") else FakeAnswer.Error(420, "FLOOD_WAIT_2147483647")
+        }
+        val client = TelegramClient(config(cluster))
+        client.connect()
+        val error = assertFailsWith<FloodWaitException> { withTimeout(10_000) { client.invoke(GetNearestDc) } }
+        assertEquals(Int.MAX_VALUE, error.seconds)
+        assertEquals(2, calls.get())
+        client.close()
+    }
+
+    @Test
     fun slowmodeWaitsGoToTheCallerAndHoldNothingBack() = test { cluster ->
         val calls = AtomicInteger()
         cluster.dc(2).rpc.on(GetNearestDc.CONSTRUCTOR_ID) {
@@ -632,6 +659,24 @@ class TelegramClientTest {
         // another account logs in and gets its own import on dc 1
         val other = client.login("9996625678")
         assertEquals(other.id, (client.invokeOn(1, self).single() as User).id)
+        client.close()
+    }
+
+    @Test
+    fun logOutForgetsTheConfigWithItsAutologinToken() = test { cluster ->
+        val dc = cluster.dc(2)
+        dc.autologinToken = "token-of-the-first-user"
+        val storage = InMemorySessionStorage()
+        val client = TelegramClient(config(cluster, storage))
+        client.connect()
+        client.login("9996621234")
+        assertNotNull(storage.load()?.config)
+        client.invoke(LogOut)
+        assertNull(storage.load()?.config)
+        // the next user's connect gets a config of its own, not the one kept in memory
+        dc.autologinToken = null
+        client.disconnect()
+        assertNull(client.connect().autologinToken)
         client.close()
     }
 

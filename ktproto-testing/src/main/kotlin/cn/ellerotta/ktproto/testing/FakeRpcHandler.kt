@@ -69,8 +69,8 @@ public class FakeRpcHandler {
     public companion object {
         /** a `config` that points at [server] and the other fake dcs registered with it */
         public fun fakeConfig(server: FakeTelegramServer): Config = Config(
-            date = (System.currentTimeMillis() / 1000).toInt(),
-            expires = (System.currentTimeMillis() / 1000).toInt() + server.configSeconds,
+            date = (System.currentTimeMillis() / 1000).toInt() + server.clockOffsetSeconds,
+            expires = (System.currentTimeMillis() / 1000).toInt() + server.clockOffsetSeconds + server.configSeconds,
             testMode = server.test,
             thisDc = server.dcId,
             dcOptions = (listOf(server) + server.otherDcs).flatMap { it.dcOptions },
@@ -100,6 +100,7 @@ public class FakeRpcHandler {
             captionLengthMax = 1024,
             messageLengthMax = 4096,
             webfileDcId = server.webfileDcId,
+            autologinToken = server.autologinToken,
         )
     }
 }
