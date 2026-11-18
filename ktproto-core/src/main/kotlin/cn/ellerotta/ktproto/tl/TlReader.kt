@@ -22,6 +22,9 @@ public class TlReader(
     // levels of recursive types being decoded, see nested
     private var depth = 0
 
+    // vectors and their elements read so far, see vectorCapacity
+    private var vectorElements = 0L
+
     /**
      * runs [decode] one level deeper in a recursive type (`RichText`, `PageBlock`, `JSONValue`); more
      * than [MAX_TL_NESTING] levels fail with [TlDecodeException] instead of overflowing the stack
@@ -159,13 +162,17 @@ public class TlReader(
      * checks a vector's [count] against the bytes left and returns the capacity to presize its list with:
      * every element takes at least 4 bytes (TL values are 4-byte aligned), and at most
      * [MAX_VECTOR_PRESIZE] slots are allocated before elements arrive, so a count costs no memory its
-     * elements do not
+     * elements do not. one reader takes at most [MAX_VECTOR_ELEMENTS] vectors and elements in all: an
+     * empty boxed vector is 8 bytes and a list object, so 32 mib of them unpacked from a small gzip
+     * frame cost about 200 mb
      */
     @PublishedApi
     internal fun vectorCapacity(count: Int): Int {
         if (count < 0 || count > remaining / 4) {
             throw TlDecodeException("invalid vector size $count with $remaining bytes left")
         }
+        vectorElements += count.toLong() + 1
+        if (vectorElements > MAX_VECTOR_ELEMENTS) throw TlDecodeException("more than $MAX_VECTOR_ELEMENTS vectors and elements in one value")
         return minOf(count, MAX_VECTOR_PRESIZE)
     }
 
@@ -212,6 +219,7 @@ public class TlReader(
     public fun <T> readRecovering(onSkip: ((start: Int, end: Int, unknownConstructorId: Int) -> Unit)? = null, decode: TlReader.() -> T): T {
         check(skips == null) { "readRecovering does not nest" }
         val start = position
+        val elementsAtStart = vectorElements
         skips = emptyMap()
         try {
             val signal = try {
@@ -219,7 +227,13 @@ public class TlReader(
             } catch (e: RecoverySignal) {
                 e
             }
-            val found = search(start, emptyMap(), signal, decode, intArrayOf(MAX_ATTEMPTS)) ?: throw signal.cause
+            // every attempt decodes the whole value again: a large one gets fewer
+            val attempts = (MAX_RECOVERY_BYTES / maxOf(limit - start, 1)).coerceIn(MIN_ATTEMPTS.toLong(), MAX_ATTEMPTS.toLong()).toInt()
+            val found = try {
+                search(start, elementsAtStart, emptyMap(), signal, decode, intArrayOf(attempts))
+            } catch (_: AmbiguousEnd) {
+                null
+            } ?: throw signal.cause
             if (onSkip != null) {
                 val used = found.skips.entries.sortedBy { it.key }
                 var end = start
@@ -236,27 +250,43 @@ public class TlReader(
         }
     }
 
-    // depth first over the possible ends of the innermost failed element, then of the elements around it
-    private fun <T> search(start: Int, done: Map<Int, Skip>, signal: RecoverySignal, decode: TlReader.() -> T, budget: IntArray): Found<T>? {
+    /**
+     * depth first over the possible ends of the innermost failed element, then of the elements around
+     * it. an end that works is taken only if no later end of the same element works too: bytes inside
+     * the element (a string a chat peer wrote) could imitate the elements after it, and such a
+     * second reading throws [AmbiguousEnd], so the value fails as it would without recovery
+     */
+    private fun <T> search(start: Int, elementsAtStart: Long, done: Map<Int, Skip>, signal: RecoverySignal, decode: TlReader.() -> T, budget: IntArray): Found<T>? {
         for (frame in signal.frames) {
             var tried = 0
-            fun attempt(end: Int): Found<T>? {
+            var found: Found<T>? = null
+            fun attempt(end: Int) {
                 tried++
                 budget[0]--
                 val next = done + (frame.start to Skip(end, signal.unknownConstructorId))
                 position = start
+                vectorElements = elementsAtStart
                 skips = next
-                return try {
+                val result = try {
                     val value = decode()
                     if (remaining == 0) Found(value, next) else null
                 } catch (e: RecoverySignal) {
-                    search(start, next, e, decode, budget)
+                    search(start, elementsAtStart, next, e, decode, budget)
                 } catch (_: TlDecodeException) {
                     null
+                } ?: return
+                if (found != null) throw AmbiguousEnd()
+                found = result
+            }
+            // a vector at the very end, e.g. a function result, ends at the limit; nothing follows it then,
+            // so no shorter end can work as well
+            if (frame.last && !frame.followedByVector && budget[0] > 0) {
+                attempt(limit)
+                found?.let {
+                    position = limit
+                    return it
                 }
             }
-            // a vector at the very end, e.g. a function result, ends at the limit
-            if (frame.last && !frame.followedByVector && budget[0] > 0) attempt(limit)?.let { return it }
             var end = frame.failedAt
             while (end + 4 <= limit && tried < MAX_CANDIDATES && budget[0] > 0) {
                 val id = intAt(end)
@@ -265,8 +295,13 @@ public class TlReader(
                     frame.followedByVector -> id == TlConstants.VECTOR
                     else -> true
                 }
-                if (plausible) attempt(end)?.let { return it }
+                if (plausible) attempt(end)
                 end += 4
+            }
+            found?.let {
+                // a reading that works ends at the limit
+                position = limit
+                return it
             }
         }
         return null
@@ -289,7 +324,17 @@ public class TlReader(
 public const val MAX_TL_NESTING: Int = 128
 
 private const val MAX_ATTEMPTS = 256
+private const val MIN_ATTEMPTS = 4
 private const val MAX_CANDIDATES = 8
+
+// bytes the attempts of one recovery decode in all, so a large value is not decoded 256 times on the session actor
+private const val MAX_RECOVERY_BYTES = 64L * 1024 * 1024
+
+// vectors and elements one reader takes; telegram's largest results hold a few hundred thousand
+private const val MAX_VECTOR_ELEMENTS = 1L shl 20
+
+// a second end of a skipped element also decodes: the reading is not unique
+private class AmbiguousEnd : RuntimeException(null, null, false, false)
 
 // list slots allocated for a vector before its elements are read; a longer vector grows as they arrive
 private const val MAX_VECTOR_PRESIZE = 4096

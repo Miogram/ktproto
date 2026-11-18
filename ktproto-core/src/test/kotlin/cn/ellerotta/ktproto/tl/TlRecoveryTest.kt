@@ -92,6 +92,20 @@ class TlRecoveryTest {
     }
 
     @Test
+    fun twoEndsThatBothDecodeFailTheValue() {
+        // security review 11-18, L9: the skipped element holds what a chat peer wrote, here a vector
+        // header that would swallow the real one: `pair#9 a:Vector<T> b:Vector<int> = Pair;`
+        val pair = vector(2) {
+            plain(1)
+            writeInt(NESTED); writeInt(UNKNOWN); writeInt(TlConstants.VECTOR); writeInt(4)
+        }.apply { writeVector(listOf(5, 6)) { writeInt(it) } }.toByteArray()
+        val e = assertFailsWith<TlDecodeException> {
+            TlReader(pair).readRecovering { readVector(TDecoder, followedByVector = true) to readVector { readInt() } }
+        }
+        assertEquals(UNKNOWN, e.constructorId)
+    }
+
+    @Test
     fun aStrictPartOfTheValueIsNotRecovered() {
         val bytes = TlWriter().apply { writeInt(UNKNOWN) }.toByteArray()
         val e = assertFailsWith<TlDecodeException> { TlReader(bytes).readRecovering { TDecoder.decode(this) } }

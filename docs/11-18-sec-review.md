@@ -94,13 +94,13 @@ paths are from the repository's root; client files are under
 
 ### tl decoding
 
-- [ ] **L9** `ktproto-core/…/tl/TlReader.kt:259-270`: recovery from an unknown constructor
+- [x] **L9** `ktproto-core/…/tl/TlReader.kt:259-270`: recovery from an unknown constructor
   resynchronises on the first plausible offset, which can lie inside strings a chat peer controls,
   which could give attacker-built `Message` objects; not shown to be exploitable. trigger: a chat
   peer, only when the server sends an unknown constructor
-- [ ] **L10** `ktproto-core/…/tl/TlReader.kt:151-156`, `:222`: boxed vectors behind a 1000:1 gzip
+- [x] **L10** `ktproto-core/…/tl/TlReader.kt:151-156`, `:222`: boxed vectors behind a 1000:1 gzip
   cost about 200 MB from one small frame, and recovery re-decodes a result up to 256 times on the
-  session actor. trigger: a hostile server
+  session actor. trigger: a hostile server. L9 and L10 fixed: journal 0170
 
 ### transport
 

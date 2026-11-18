@@ -91,4 +91,16 @@ class TlVectorBoundsTest {
     private companion object {
         const val FRAME = 16 shl 20
     }
+
+    @Test
+    fun aValueTakesAtMostAMillionVectorsAndElements() {
+        // security review 11-18, L10: empty boxed vectors are 8 bytes and a list object each
+        val count = (1 shl 20) + 1
+        val many = TlWriter().apply { writeVector(List(count) { 0 }) { writeVector(emptyList<Int>()) { writeInt(it) } } }.toByteArray()
+        val e = assertFailsWith<TlDecodeException> { TlReader(many).readVector { readVector { readInt() } } }
+        assertTrue("vectors and elements" in e.message.orEmpty(), e.message)
+        // a large flat vector of a real size still reads
+        val ids = TlWriter().apply { writeVector(List(200_000) { it }) { writeInt(it) } }.toByteArray()
+        assertEquals(200_000, TlReader(ids).readVector { readInt() }.size)
+    }
 }

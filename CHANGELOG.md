@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- core: recovery from an unknown constructor fails the value when two ends of the skipped element both decode, so bytes a chat peer wrote cannot become messages; one value reads at most 2^20 vectors and elements, and a recovery decodes at most 64 mib in all (security review 11-18, L9, L10, journal 0170)
 - transport, client: a socks5 host with a `:` must be an ipv6 literal and dc options that are no ip literal are dropped, so nothing is resolved by the local dns outside the proxy; a proxy's name is looked up within the connect timeout and a cancelled lookup no longer holds up the caller (security review 11-18, L11, L12, journal 0169)
 - client: a local update state ahead of the server's is replaced by the server's at the periodic state check; the updates manager follows at most 10,000 channels and queues at most 4,096 pushes, and the peer cache keeps at most 100,000 users and channels (security review 11-18, L15, L16, journal 0168)
 - client: a flood wait the client made itself no longer moves the home dc during `qrLogin`; the built-in addresses are dialed after the server's, so a list of dead addresses no longer strands the session; the config's lifetime is measured on the device's clock, so a clock ahead of the server's no longer fetches it every second; flood waits that add up past `Int.MAX_VALUE` seconds fail the call (security review 11-18, L13, L14, L17, L18, journal 0167)
