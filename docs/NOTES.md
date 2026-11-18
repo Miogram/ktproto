@@ -371,7 +371,12 @@ there and writes its decision here
   and the sender stores a chat once per run of sends, not per message; at most 500 sent
   messages (512 kib) wait for the other side's confirmation, the oldest sent ones are dropped
   (asked for later, the chat aborts as for any unanswerable resend); at most 16 requests of
-  other users wait to be accepted and a `g_a` over 256 bytes is dropped on arrival. an answer to
+  other users wait to be accepted, 3 of one user, and a new one pushes out the oldest (of its
+  user, then of all) without a word to the server, so neither one user nor a flood of requests
+  keeps later ones out and no request makes this side send; a request withdrawn before it was
+  accepted is forgotten and at most 100 discarded chats the server knows of are kept, the oldest
+  going first (journal 0175, review of 18 november L6); a `g_a` over 256 bytes is dropped on
+  arrival. an answer to
   `messages.requestEncryption` naming a chat that exists here throws `SecurityCheckException` and
   leaves that chat as it was: discarding the id would end the existing chat too. a received
   message is stored in its chat's record before the app hears of it and leaves the record only

@@ -128,7 +128,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * in that minute, all chats together resend at most 500 messages a minute; more than 64 protocol
  * replies (layer, resend requests, re-keying) that cannot go out abort the chat; it keeps at most
  * 500 sent messages (512 kib) the other side has not confirmed; at most 16 requests wait to be
- * accepted and a `g_a` over 256 bytes is dropped. each chat sends on its own, outside the locks,
+ * accepted, 3 of one user, a new one pushing out the oldest, at most 100 discarded chats are
+ * kept, a request withdrawn before it was accepted is forgotten and a `g_a` over 256 bytes is
+ * dropped. each chat sends on its own, outside the locks,
  * so one busy chat holds up neither the others nor the updates
  *
  * ktproto speaks mtproto 2.0 only, so peers below layer 73 (clients older than 2017) cannot chat
@@ -146,9 +148,9 @@ public class SecretChats(
     /**
      * one chat: [record] is read and changed only under [lock], which no network call holds except
      * the user's own accept; [sending] lets one sender at a time go through the unsent
-     * messages in order
+     * messages in order. [order] counts the chats as they came, the stored ones by date first
      */
-    private class Chat(val record: SecretChatRecord) {
+    private class Chat(val record: SecretChatRecord, val order: Long) {
         val lock = Mutex()
         val sending = Mutex()
         val scheduled = AtomicBoolean(false)
@@ -164,6 +166,8 @@ public class SecretChats(
     // adding and removing chats; also held over requestEncryption until its chat is added. never taken under a chat's lock
     private val chatsLock = Mutex()
     private val byId = ConcurrentHashMap<Int, Chat>()
+    // the next Chat.order, under chatsLock
+    private var nextOrder = 0L
     private val published = ConcurrentHashMap<Int, SecretChat>()
     @Volatile private var dh: DhParams? = null
     @Volatile private var loaded = false
@@ -184,14 +188,16 @@ public class SecretChats(
     public suspend fun start(updates: UpdatesManager? = null) {
         chatsLock.withLock {
             check(!loaded) { "already started" }
-            for ((id, bytes) in storage.load()) {
-                val record = try {
+            val records = storage.load().mapNotNull { (id, bytes) ->
+                try {
                     SecretChatRecord.decode(bytes)
                 } catch (_: TlDecodeException) {
                     log("chat $id: unreadable stored state")
-                    continue
+                    null
                 }
-                byId[record.id] = Chat(record)
+            }
+            for (record in records.sortedWith(compareBy({ it.date }, { it.id }))) {
+                byId[record.id] = Chat(record, nextOrder++)
                 published[record.id] = record.toChat()
             }
             chatsFlow.value = published.values.sortedBy { it.id }
@@ -293,7 +299,8 @@ public class SecretChats(
                 id = waiting.id, accessHash = waiting.accessHash, peerUserId = waiting.participantId, creator = true,
                 state = SecretChatState.Waiting, date = waiting.date, g = params.first.g, prime = params.first.prime, exponent = a,
             )
-            Chat(record).also { byId[record.id] = it }
+            makeRoom(null)
+            Chat(record, nextOrder++).also { byId[record.id] = it }
         }
         return chat.lock.withLock {
             save(chat)
@@ -646,32 +653,59 @@ public class SecretChats(
             }
             is EncryptedChatDiscarded -> {
                 val chat = chatsLock.withLock { byId[update.id] } ?: return
-                chat.lock.withLock { if (chat.record.state != SecretChatState.Discarded) discarded(chat, update.historyDeleted) }
+                val withdrawn = chat.lock.withLock {
+                    val state = chat.record.state
+                    if (state != SecretChatState.Discarded) discarded(chat, update.historyDeleted)
+                    state == SecretChatState.Requested
+                }
+                // a request withdrawn before anyone accepted it leaves nothing to keep
+                if (withdrawn) forget(chat)
             }
             else -> Unit
         }
     }
 
     /**
-     * a request of the other side becomes a chat waiting for [accept], unless [MAX_REQUESTED] wait
-     * already or its `g_a` is longer than the 2048-bit `p` it must be below,
-     * https://core.telegram.org/api/end-to-end#sending-a-request
+     * a request of the other side becomes a chat waiting for [accept], unless its `g_a` is longer
+     * than the 2048-bit `p` it must be below, https://core.telegram.org/api/end-to-end#sending-a-request.
+     * it pushes out the oldest request of its user past [MAX_REQUESTED_PER_USER] and the oldest
+     * of all past [MAX_REQUESTED], so nobody can keep later requests out; the server does not hear
+     * of those, so no request makes this side send
      */
     private suspend fun requested(request: EncryptedChatRequested) {
         if (request.adminId == client.userId) return
         if (request.gA.size > MAX_G_A_BYTES) return log("chat ${request.id}: request with a g_a of ${request.gA.size} bytes dropped")
         val chat = chatsLock.withLock {
             if (byId.containsKey(request.id)) return
-            if (byId.values.count { it.record.state == SecretChatState.Requested } >= MAX_REQUESTED) {
-                return log("chat ${request.id}: request dropped, $MAX_REQUESTED wait to be accepted")
-            }
+            makeRoom(request.adminId)
             val record = SecretChatRecord(
                 id = request.id, accessHash = request.accessHash, peerUserId = request.adminId, creator = false,
                 state = SecretChatState.Requested, date = request.date, gA = request.gA,
             )
-            Chat(record).also { byId[record.id] = it }
+            Chat(record, nextOrder++).also { byId[record.id] = it }
         }
         chat.lock.withLock { save(chat) }
+    }
+
+    /**
+     * forgets the oldest chats over the limits before a new one comes: requests of user [requester]
+     * past [MAX_REQUESTED_PER_USER], requests past [MAX_REQUESTED], discarded chats the server knows
+     * of past [MAX_DISCARDED]. under [chatsLock]
+     */
+    private suspend fun makeRoom(requester: Long?) {
+        val oldestFirst = byId.values.sortedBy { it.order }
+        val requests = oldestFirst.filter { it.record.state == SecretChatState.Requested }
+        val own = requests.filter { requester != null && it.record.peerUserId == requester }
+        val out = own.take((own.size - MAX_REQUESTED_PER_USER + 1).coerceAtLeast(0)).toMutableList()
+        val others = requests - out.toSet()
+        out += others.take((others.size - MAX_REQUESTED + 1).coerceAtLeast(0))
+        val discarded = oldestFirst.filter { it.record.state == SecretChatState.Discarded && !it.record.discardPending }
+        out += discarded.take((discarded.size - MAX_DISCARDED).coerceAtLeast(0))
+        for (chat in out) {
+            val state = chat.record.state
+            // an accept that finished meanwhile keeps its chat
+            if (forgetLocked(chat) { it.state == state }) log("chat ${chat.record.id}: $state chat forgotten to make room")
+        }
     }
 
     private suspend fun ready(chat: Chat, key: ByteArray) {
@@ -746,16 +780,21 @@ public class SecretChats(
         }
     }
 
-    /** forgets [chat] here: its record, its stored state and its place in [chats] */
+    /** forgets [chat] here: its keys, its stored state and its place in [chats] */
     private suspend fun forget(chat: Chat) {
+        chatsLock.withLock { forgetLocked(chat) }
+    }
+
+    /** [forget] under [chatsLock], if [condition] holds for its record under its lock; true if forgotten */
+    private suspend fun forgetLocked(chat: Chat, condition: (SecretChatRecord) -> Boolean = { true }): Boolean {
         val id = chat.record.id
-        chatsLock.withLock {
-            chat.lock.withLock {
-                if (!byId.remove(id, chat)) return@withLock
-                published.remove(id)
-                storage.delete(id)
-                chatsFlow.update { list -> list.filter { it.id != id } }
-            }
+        return chat.lock.withLock {
+            if (!condition(chat.record) || !byId.remove(id, chat)) return@withLock false
+            chat.record.wipe()
+            published.remove(id)
+            storage.delete(id)
+            chatsFlow.update { list -> list.filter { it.id != id } }
+            true
         }
     }
 
@@ -1294,8 +1333,14 @@ public class SecretChats(
         /** bytes of those messages */
         const val MAX_HELD_BYTES = 512 * 1024
 
-        /** requests of other users waiting for [accept]; more are dropped */
+        /** requests of other users waiting for [accept]; a new one pushes out the oldest */
         const val MAX_REQUESTED = 16
+
+        /** requests of one user waiting for [accept]; a new one pushes out that user's oldest */
+        const val MAX_REQUESTED_PER_USER = 3
+
+        /** discarded chats kept; a new chat pushes out the oldest */
+        const val MAX_DISCARDED = 100
 
         /** `g_a` is below the 2048-bit `p` */
         const val MAX_G_A_BYTES = 256

@@ -131,18 +131,12 @@ class SecretChatsLimitsTest {
     }
 
     @Test
-    fun anOversizedGaAndTooManyWaitingRequestsAreDropped() = oneClient { cluster, alice, peer ->
+    fun anOversizedGaIsDropped() = oneClient { cluster, alice, peer ->
         val forged = cluster.secretChats.forgeRequest(PEER_ID, alice.userId, ByteArray(300) { 1 })
-        val requested = List(SecretChats.MAX_REQUESTED + 1) { peer.requestChat(alice.userId) }
-        // updates are handled in order: once the last one that fits is here, the others were handled
-        alice.await<SecretChatEvent.ChatChanged> { it.chat.id == requested[SecretChats.MAX_REQUESTED - 1] }
-        alice.drain(500)
-        val known = alice.chats.chats.value.map { it.id }.toSet()
-        assertFalse(forged in known)
-        assertEquals(requested.take(SecretChats.MAX_REQUESTED).toSet(), known)
-        // an accepted one makes room for the next
-        alice.chats.accept(requested[0])
-        val more = peer.requestChat(alice.userId)
-        alice.await<SecretChatEvent.ChatChanged> { it.chat.id == more && it.chat.state == SecretChatState.Requested }
+        val requested = peer.requestChat(alice.userId)
+        // updates are handled in order: once the next request is here, the forged one was handled
+        alice.await<SecretChatEvent.ChatChanged> { it.chat.id == requested }
+        assertEquals(setOf(requested), alice.chats.chats.value.map { it.id }.toSet())
+        assertFalse(forged in alice.chats.chats.value.map { it.id })
     }
 }

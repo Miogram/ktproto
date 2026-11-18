@@ -80,7 +80,7 @@ paths are from the repository's root; client files are under
 - [x] **L5** (fixed, journal 0174) `secret/SecretChats.kt:195-197`, `:907`: the update collector has no exception
   handler; an `IllegalArgumentException` from re-encoding an oversized message stops secret chats
   for the life of the process. trigger: the server together with a chat member
-- [ ] **L6** `secret/SecretChats.kt:639`: discarded chats pile up as records and files, and 16
+- [x] **L6** (fixed, journal 0175) `secret/SecretChats.kt:639`: discarded chats pile up as records and files, and 16
   undecided requests silently block every later one. trigger: any user who can send chat requests
 - [ ] **L7** `secret/SecretChats.kt:1085-1086`: a re-keying step is stored in two writes; a crash
   between them desyncs the chat silently and no timeout recovers it. trigger: a crash in a narrow
