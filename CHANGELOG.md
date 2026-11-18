@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - client: `pingProxy` refuses an answer over 4096 bytes before decoding it, like the key exchange (`MAX_PLAIN_ANSWER_BYTES`), so a pinged proxy or the plaintext leg to a socks5 proxy cannot cost 100 mb with one `resPQ` (review M1, journal 0161)
 - transport: a socks5 `CONNECT` sends an address with a `:` only as an ipv6 literal and refuses anything else instead of resolving it with the local resolver outside the proxy, and the client drops dc options that are no ip literal; `TcpConnection.factory` looks a name up within the connect timeout and outside the caller's scope, so a cancelled or timed out connect no longer waits for the os resolver, and never looks up an ip literal (review L11, L12, journal 0163)
 - client: `qrLogin` moves the home dc to the dc of a `loginTokenMigrateTo` only once that dc answered, so a flood wait the client answers itself no longer stores a dc that was never reached (review L13, journal 0164)
+- client: a dc's connections try the built-in addresses after those of the server's config, so a list of addresses that lead nowhere no longer strands the session until its storage is cleared (review L14, journal 0165)
 
 ## [0.4.7] - 2026-11-13
 

@@ -379,6 +379,18 @@ class DownloadTest {
     }
 
     @Test
+    fun aServerListThatLeadsNowhereFallsBackToTheBuiltInAddresses() = test { cluster, client ->
+        // the stored list replaced the built-in addresses, so the session dialed a dead port until storage was cleared
+        val dc = cluster.dc(2)
+        val dead = closedPort()
+        dc.dcOptions = listOf(DcOption(id = 2, ipAddress = "127.0.0.1", port = dead))
+        client.connect()
+        assertEquals(listOf(dead), client.dcs.filter { it.id == 2 }.map { it.port })
+        dc.dropConnections()
+        withTimeout(20_000) { client.invoke(GetConfig) }
+    }
+
+    @Test
     fun addressesAreTriedIpv4FirstAndMediaFirstForDownloads() {
         val options = listOf(
             DcOption(ipv6 = true, id = 2, ipAddress = "::2", port = 1),

@@ -667,11 +667,12 @@ public class TelegramClient(public val config: ClientConfig) {
     }
 
     /**
-     * dials the addresses of [dcId], media-only ones first for file sessions (https://core.telegram.org/api/files);
-     * through an mtproxy one address per handshake dc id, the proxy picks the dc's address itself
+     * dials the addresses of [dcId], media-only ones first for file sessions (https://core.telegram.org/api/files),
+     * the built-in ones of the config after those of the server, so a server's list that leads nowhere does not
+     * strand the session; through an mtproxy one address per handshake dc id, the proxy picks the dc's address itself
      */
     private fun dialer(dcId: Int, media: Boolean): Dialer {
-        val addresses = { viaProxy(candidates(stored.dcs, dcId, media).ifEmpty { candidates(config.dcs, dcId, media) }) }
+        val addresses = { viaProxy((candidates(stored.dcs, dcId, media) + candidates(config.dcs, dcId, media)).distinct()) }
         if (addresses().isEmpty()) throw MtProtoException("no address known for dc $dcId")
         return Dialer(addresses, { connectTo(it) }, ::log)
     }

@@ -113,9 +113,9 @@ paths are from the repository's root; client files are under
 - [x] **L13** `QrLogin.kt:63-69`, `TelegramClient.kt:367-374`: a flood wait made locally counts as
   "the dc answered", so a home dc that cannot be reached can still be stored during qr login.
   trigger: a hostile server (fixed, journal 0164)
-- [ ] **L14** `TelegramClient.kt:612`: the server's dc options replace the stored list with no
+- [x] **L14** `TelegramClient.kt:612`: the server's dc options replace the stored list with no
   fallback to the built-in addresses; a bad list makes the session useless until storage is
-  cleared. trigger: a hostile home dc
+  cleared. trigger: a hostile home dc (fixed, journal 0165)
 - [ ] **L15** `UpdatesManager.kt:516-534`, `ktproto-android/…/AndroidClient.kt:62`: a local pts
   ahead of the server's is never corrected, so later updates are dropped as duplicates; android
   always accepts a plaintext update-state file. trigger: a hostile server, or a writer of the app's
