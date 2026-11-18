@@ -23,6 +23,7 @@ import cn.ellerotta.ktproto.api.types.Message
 import cn.ellerotta.ktproto.api.types.PeerChannel
 import cn.ellerotta.ktproto.api.types.PeerUser
 import cn.ellerotta.ktproto.api.types.TypeInputPeer
+import cn.ellerotta.ktproto.api.types.User
 import cn.ellerotta.ktproto.api.types.auth.SentCode
 import cn.ellerotta.ktproto.api.types.messages.Chats
 import cn.ellerotta.ktproto.api.types.messages.Messages
@@ -289,6 +290,21 @@ class PeerCacheTest {
         client.invoke(ImportChatInvite("join"))
         assertEquals(InputPeerChannel(300, 300 * 11), peers.inputPeer(PeerChannel(300)))
         peers.close()
+        client.close()
+    }
+
+    @Test
+    fun theCacheKeepsFiftyThousandUsersUsedLast() = test { cluster ->
+        val client = loggedIn(cluster)
+        val peers = PeerCache(client)
+        peers.remember(listOf(User(id = 1, accessHash = 11, username = "first"), User(id = 2, accessHash = 22, username = "second")), emptyList())
+        // the second is used again, so the first is the one used longest ago
+        assertEquals(InputUser(2, 22), peers.inputUser(2))
+        peers.remember(List(49_999) { User(id = 100L + it, accessHash = 7) }, emptyList())
+        assertNull(peers.inputUser(1))
+        assertNull(peers.inputPeerByUsername("first"))
+        assertEquals(InputUser(2, 22), peers.inputUser(2))
+        assertEquals(InputUser(100, 7), peers.inputUser(100))
         client.close()
     }
 }

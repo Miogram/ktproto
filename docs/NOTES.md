@@ -632,6 +632,10 @@ there and writes its decision here
   a `:` is an ipv6 literal or refused, and dc options that are no ip literal are dropped. a name is
   looked up outside the connecting coroutine, within the connect timeout, since the lookup blocks
   and ignores both cancellation and a closed socket
+- update state ahead of the server (journal 0166, review L15 of 18 november): a pts, qts or seq above
+  the server's at two state checks in a row is replaced by the server's and caught up from with a
+  difference; one check is not proof, since a push applied right after the server's answer is ahead
+  of it for a moment. android ignores a plaintext update state file unless asked to migrate it
 
 ## blockers
 

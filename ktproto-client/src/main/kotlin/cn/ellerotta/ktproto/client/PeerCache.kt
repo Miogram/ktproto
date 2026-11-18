@@ -105,11 +105,27 @@ public class PeerCache(
     private data class Context(val peer: TypePeer, val msgId: Int)
 
     private val lock = Any()
-    private val users = HashMap<Long, Entry>()
-    private val channels = HashMap<Long, Entry>()
+    private val users = Peers()
+    private val channels = Peers()
     private val byUsername = HashMap<String, Entry>()
     private val byPhone = HashMap<String, Entry>()
     private var owner: Long? = null
+
+    /**
+     * users or channels, at most [MAX_PEERS] each: the one used longest ago goes, with its usernames and phone,
+     * so a server that names ever new peers cannot grow the cache, saved whole, without bound
+     */
+    private inner class Peers : LinkedHashMap<Long, Entry>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Entry>): Boolean {
+            if (size <= MAX_PEERS) return false
+            val entry = eldest.value
+            entry.phone?.let { if (byPhone[it] === entry) byPhone.remove(it) }
+            entry.usernames.forEach { if (byUsername[it] === entry) byUsername.remove(it) }
+            changed = true
+            return true
+        }
+    }
+
     private var version = 0L
     private var savedVersion = 0L
     private var changed = false
@@ -566,6 +582,10 @@ public class PeerCache(
     private companion object {
         const val FORMAT_VERSION = 1
         const val SAVE_INTERVAL = 1_000L
+
+        // far more than an account sees in practice: 2 to 4 mib saved
+        const val MAX_PEERS = 50_000
+
         const val CHANNEL = 1
         const val HAS_HASH = 2
         const val MIN_HASH = 4

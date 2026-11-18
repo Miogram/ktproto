@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - transport: a socks5 `CONNECT` sends an address with a `:` only as an ipv6 literal and refuses anything else instead of resolving it with the local resolver outside the proxy, and the client drops dc options that are no ip literal; `TcpConnection.factory` looks a name up within the connect timeout and outside the caller's scope, so a cancelled or timed out connect no longer waits for the os resolver, and never looks up an ip literal (review L11, L12, journal 0163)
 - client: `qrLogin` moves the home dc to the dc of a `loginTokenMigrateTo` only once that dc answered, so a flood wait the client answers itself no longer stores a dc that was never reached (review L13, journal 0164)
 - client: a dc's connections try the built-in addresses after those of the server's config, so a list of addresses that lead nowhere no longer strands the session until its storage is cleared (review L14, journal 0165)
+- client: `UpdatesManager` replaces a local pts, qts or seq that the periodic `updates.getState` check finds ahead of the server's twice in a row and catches up from there, so such a state no longer drops every later update as a duplicate; android: `androidUpdateStateStorage` ignores a plaintext update state file unless asked to migrate it (`migratePlaintext`, off by default) (review L15, journal 0166)
+- client: `UpdatesManager` keeps at most 1000 waiting pushes (more are dropped and fetched with a difference) and 10000 channels, `PeerCache` at most 50000 users and 50000 channels, the one used longest ago going first, so a server cannot grow them, saved whole, without bound (review L16, journal 0167)
 
 ## [0.4.7] - 2026-11-13
 

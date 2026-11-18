@@ -559,6 +559,25 @@ class UpdatesManagerTest {
     }
 
     @Test
+    fun aLocalStateAheadOfTheServerIsReplacedAtTheSecondCheck() = test(
+        // a planted or broken state far ahead: every later update looked like a duplicate
+        storage = InMemoryUpdateStateStorage().also { runBlocking { it.save(UpdateState(pts = 1_000_000, qts = 0, date = 0, seq = 0, channels = emptyMap())) } },
+        stateCheckMillis = 500,
+    ) { h ->
+        withTimeout(10_000) { h.manager.state.first { it!!.pts < 1_000_000 } }
+        h.updates.message(7, "after", container = true)
+        assertEquals(listOf("after"), withTimeout(5_000) { h.texts(1) })
+    }
+
+    @Test
+    fun theStateKeepsTenThousandChannelsAtMost() = test { h ->
+        repeat(10_001) { h.manager.rememberChannel(1_000L + it, 7L, 1) }
+        val state = withTimeout(10_000) { h.manager.state.first { 11_000L in it!!.channels } }!!
+        assertEquals(10_000, state.channels.size)
+        assertTrue(1_000L !in state.channels, "the first added went first")
+    }
+
+    @Test
     fun theCommonDifferenceIsCatchingUpUntilItEnds() = test { h ->
         h.updates.message(7, "before", container = true)
         assertEquals(listOf("before"), h.texts(1))

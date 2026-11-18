@@ -120,6 +120,8 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 
 /** what an [UpdatesManager] delivers */
@@ -199,6 +201,20 @@ public class UpdatesManager(
     private class Container(val updates: List<TypeUpdate>, val users: List<TypeUser>, val chats: List<TypeChat>, val date: Int, val seqStart: Int, val seq: Int)
 
     private val inbox = Inbox<Input>(Inbox.UNLIMITED)
+
+    // pushes in the inbox: past MAX_QUEUED_PUSHES more are dropped and one gap fetches what they held, so a server that
+    // pushes faster than they are handled (during a long getDifference, say) cannot grow the inbox without bound
+    private val queuedPushes = AtomicInteger()
+    private val pushesDropped = AtomicBoolean()
+
+    private fun received(input: Input): Input = input.also { if (it is Input.Push) queuedPushes.decrementAndGet() }
+
+    // channels by id, at most MAX_CHANNELS, the first added going first: a server that names ever new channels
+    // cannot grow the state, saved whole, without bound
+    private fun <V> bounded(): LinkedHashMap<Long, V> = object : LinkedHashMap<Long, V>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, V>): Boolean = size > MAX_CHANNELS
+    }
+
     private val eventFlow = MutableSharedFlow<UpdateEvent>(extraBufferCapacity = 1024)
     private val stateFlow = MutableStateFlow<UpdateState?>(null)
     private val catchingUpFlow = MutableStateFlow(false)
@@ -241,8 +257,8 @@ public class UpdatesManager(
     private var qts = 0
     private var date = 0
     private var seq = 0
-    private val channels = HashMap<Long, ChannelUpdateState>()
-    private val accessHashes = HashMap<Long, Long>()
+    private val channels = bounded<ChannelUpdateState>()
+    private val accessHashes = bounded<Long>()
     private val pending = HashMap<Long, MutableList<Entry>>()
     private val pendingSeq = mutableListOf<Container>()
     private val deadlines = HashMap<Long, Long>()
@@ -257,6 +273,10 @@ public class UpdatesManager(
     private var retryAt = 0L
     private var backoff = MIN_BACKOFF
     private var needCheck = false
+
+    // the last state check found the local state ahead of the server's
+    private var aheadAtLastCheck = false
+
     private var checkAt = 0L
     private var dirty = false
     private var lastSave = 0L
@@ -275,7 +295,13 @@ public class UpdatesManager(
         client.resultListeners += listener
         client.updateFollowers.incrementAndGet()
         following = true
-        started.launch(start = CoroutineStart.UNDISPATCHED) { client.updates().collect { inbox.send(Input.Push(it)) } }
+        started.launch(start = CoroutineStart.UNDISPATCHED) {
+            client.updates().collect {
+                if (queuedPushes.incrementAndGet() <= MAX_QUEUED_PUSHES) return@collect inbox.send(Input.Push(it))
+                queuedPushes.decrementAndGet()
+                if (pushesDropped.compareAndSet(false, true)) inbox.send(Input.Gap)
+            }
+        }
         started.launch(start = CoroutineStart.UNDISPATCHED) {
             client.events.collect { event ->
                 when (event) {
@@ -355,7 +381,7 @@ public class UpdatesManager(
                     onTimeout(wait) { null }
                 }
             }
-            if (input != null) handle(input)
+            if (input != null) handle(received(input))
             expire()
             flush()
         }
@@ -401,11 +427,14 @@ public class UpdatesManager(
                 }
                 if (input is Input.Push) process(input.updates) else (input as Input.Result).let { processResult(it.value, it.channel) }
             }
-            Input.Gap -> if (known) {
-                needDifference = true
-                // pushes of an open channel lost with the old connection: its poll comes right after the common difference, not
-                // after the timeout telegram gave last (telegram android loads the open chat's difference on a reconnect too)
-                polled.keys.forEach { polled[it] = now() }
+            Input.Gap -> {
+                pushesDropped.set(false)
+                if (known) {
+                    needDifference = true
+                    // pushes of an open channel lost with the old connection: its poll comes right after the common difference, not
+                    // after the timeout telegram gave last (telegram android loads the open chat's difference on a reconnect too)
+                    polled.keys.forEach { polled[it] = now() }
+                }
             }
             is Input.Login -> {
                 reset()
@@ -437,6 +466,7 @@ public class UpdatesManager(
 
     private fun reset() {
         known = false
+        aheadAtLastCheck = false
         pts = 0
         qts = 0
         date = 0
@@ -512,9 +542,21 @@ public class UpdatesManager(
                     val server = client.invoke(GetState)
                     needCheck = false
                     // pushes that came before the answer wait in the inbox: apply them before comparing
-                    while (true) handle(inbox.tryReceive().getOrNull() ?: break)
+                    while (true) handle(received(inbox.tryReceive().getOrNull() ?: break))
                     val behind = server.pts > pts || server.qts > qts || server.seq > seq
-                    if (loggedIn && known && !needState && behind) needDifference = true else scheduleCheck()
+                    // ahead of the server, every later update looks like a duplicate. a push applied above can be ahead of the
+                    // answer for a moment, so only a state still ahead at the next check is wrong: the server's values and a
+                    // difference from them replace it
+                    val ahead = server.pts < pts || server.qts < qts || server.seq < seq
+                    val wrong = ahead && aheadAtLastCheck
+                    aheadAtLastCheck = ahead && !wrong
+                    if (wrong && loggedIn && known && !needState) {
+                        pts = minOf(pts, server.pts)
+                        qts = minOf(qts, server.qts)
+                        seq = minOf(seq, server.seq)
+                        dirty = true
+                    }
+                    if (loggedIn && known && !needState && (behind || wrong)) needDifference = true else scheduleCheck()
                 }
             }
             backoff = MIN_BACKOFF
@@ -997,6 +1039,10 @@ public class UpdatesManager(
         private const val MAX_POLLED = 10
         private const val MAX_EARLY = 1_000
         private const val MAX_SEEN = 100_000
+
+        // far beyond the channels an account joins (500, 1000 with premium) and opens
+        private const val MAX_CHANNELS = 10_000
+        private const val MAX_QUEUED_PUSHES = 1_000
         private val PERSISTENT_TIMESTAMP_BROKEN = setOf("PERSISTENT_TIMESTAMP_INVALID", "PERSISTENT_TIMESTAMP_EMPTY")
         // client errors of getChannelDifference that the same call will get again: CHANNEL_PRIVATE, CHANNEL_INVALID, ...
         private val CHANNEL_REFUSED = setOf(400, 403, 406)

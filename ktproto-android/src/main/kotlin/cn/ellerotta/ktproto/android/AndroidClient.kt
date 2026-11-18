@@ -53,13 +53,15 @@ public fun androidSessionStorage(
  * [cn.ellerotta.ktproto.client.UpdatesManager]. it holds the ids and access hashes of the
  * account's channels, so [encrypted] files use aes-256-gcm under their own keystore key
  * `ktproto-updates-<name>`; a plaintext file of an older version is encrypted on the first load
+ * with [migratePlaintext] and ignored without it, since anyone who can write the app's files could
+ * plant one
  */
-public fun androidUpdateStateStorage(context: Context, name: String = "default", encrypted: Boolean = true): UpdateStateStorage {
+public fun androidUpdateStateStorage(context: Context, name: String = "default", encrypted: Boolean = true, migratePlaintext: Boolean = false): UpdateStateStorage {
     val session = sessionFile(context.noBackupFilesDir, name)
     val file = File(session.parentFile, "$name.updates")
     if (!encrypted) return FileUpdateStateStorage(file)
     val key by lazy { androidKeystoreKey("ktproto-updates-$name") }
-    return EncryptedUpdateStateStorage(file, migratePlaintext = true) { key }
+    return EncryptedUpdateStateStorage(file, migratePlaintext) { key }
 }
 
 /**
