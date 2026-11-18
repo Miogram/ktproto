@@ -72,7 +72,7 @@ paths are from the repository's root; client files are under
 - [x] **L2** (fixed, journal 0171) `secret/SecretChats.kt:348-359`: `discard()` and `delete()` wipe keys only after the
   server call succeeds; offline or on a server error the keys and kept plaintext stay in storage.
   trigger: the server, or being offline
-- [ ] **L3** `UpdatesManager.kt:676-678`, `secret/SecretChats.kt:835`: in a difference, encrypted
+- [x] **L3** (fixed, journal 0172) `UpdatesManager.kt:676-678`, `secret/SecretChats.kt:835`: in a difference, encrypted
   messages come before the `updateEncryption` that makes the chat ready, so the first messages are
   dropped and then acknowledged. trigger: no attacker, the order the server sends
 - [ ] **L4** `secret/SecretChats.kt:908-913`: if the app's event sink keeps throwing, the 33rd held

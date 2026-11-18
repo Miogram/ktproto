@@ -674,6 +674,15 @@ public class SecretChats(
         save(chat)
         // https://core.telegram.org/api/end-to-end#notifying-the-remote-client-about-your-local-layer
         sendServiceQuietly(chat, DecryptedMessageActionNotifyLayer(LAYER))
+        // what came before this update, as in a difference; a crash before the save below only decrypts them again, repeats are dropped
+        for (early in record.early.toList()) {
+            if (record.state != SecretChatState.Ready) break
+            receive(chat, early.date, early.bytes, if (early.file.isEmpty()) null else TypeEncryptedFile.decode(early.file))
+        }
+        if (record.early.isNotEmpty()) {
+            record.early.clear()
+            save(chat)
+        }
     }
 
     /** wipes [chat] for good; with [pending] the server has not heard of it yet, see [tellDiscarded] */
@@ -896,13 +905,15 @@ public class SecretChats(
             is EncryptedMessage -> Received(message.chatId, message.date, message.bytes, message.file)
             is EncryptedMessageService -> Received(message.chatId, message.date, message.bytes, null)
         }
-        val chat = byId[chatId] ?: return log("chat $chatId: message for an unknown chat dropped")
+        // a request() still adding its chat holds chatsLock
+        val chat = byId[chatId] ?: chatsLock.withLock { byId[chatId] } ?: return log("chat $chatId: message for an unknown chat dropped")
         chat.lock.withLock { receive(chat, date, bytes, file) }
     }
 
     private suspend fun receive(chat: Chat, date: Int, bytes: ByteArray, file: TypeEncryptedFile?) {
         val record = chat.record
         val chatId = record.id
+        if (record.state == SecretChatState.Waiting) return keepEarly(chat, date, bytes, file)
         if (record.state != SecretChatState.Ready) return log("chat $chatId: message for a ${record.state} chat dropped")
         val fingerprint = SecretChatCrypto.fingerprintOf(bytes) ?: return log("chat $chatId: short message dropped")
         // a key this side accepted in a re-keying: the other side committed it, its commit may still be on the way
@@ -927,6 +938,21 @@ public class SecretChats(
         }
         val fileBytes = (file as? EncryptedFile)?.toByteArray() ?: ByteArray(0)
         sequence(chat, layer, date, fileBytes)
+    }
+
+    /**
+     * keeps a message for a chat this side asked for that is not ready yet: in a difference the
+     * encrypted messages come before the `updateEncryption` that makes it ready. at most [MAX_HELD]
+     * messages ([MAX_HELD_BYTES]) are kept, later ones are dropped
+     */
+    private suspend fun keepEarly(chat: Chat, date: Int, bytes: ByteArray, file: TypeEncryptedFile?) {
+        val record = chat.record
+        val fileBytes = (file as? EncryptedFile)?.toByteArray() ?: ByteArray(0)
+        if (record.early.size >= MAX_HELD || record.early.sumOf { it.bytes.size + it.file.size } + bytes.size + fileBytes.size > MAX_HELD_BYTES) {
+            return log("chat ${record.id}: message before the chat is ready dropped, ${record.early.size} wait")
+        }
+        record.early += Early(date, bytes, fileBytes)
+        save(chat)
     }
 
     private class Received(val chatId: Int, val date: Int, val bytes: ByteArray, val file: TypeEncryptedFile?) {

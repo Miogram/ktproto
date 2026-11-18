@@ -40,6 +40,15 @@ internal class Held(
     val file: ByteArray,
 )
 
+/** an encrypted message for a chat this side asked for that came before the chat was ready, as in a difference */
+internal class Early(
+    val date: Int,
+    /** the encrypted message as received */
+    val bytes: ByteArray,
+    /** serialized `EncryptedFile`, empty for none */
+    val file: ByteArray,
+)
+
 /** a re-keying in progress, see https://core.telegram.org/api/end-to-end/pfs */
 internal class Rekey(
     val exchangeId: Long,
@@ -96,6 +105,8 @@ internal class SecretChatRecord(
     var rekey: Rekey? = null,
     /** discarded here, the server not told yet: [SecretChats] tells it on start and flush */
     var discardPending: Boolean = false,
+    /** messages that came before `updateEncryption` made the chat ready, decrypted once it is */
+    val early: MutableList<Early> = mutableListOf(),
 ) {
     /** the layer messages are sent with, as tdlib does: the lower of both, at least the first one of mtproto 2.0 */
     val layer: Int get() = maxOf(MIN_LAYER, minOf(LAYER, peerLayer))
@@ -118,6 +129,7 @@ internal class SecretChatRecord(
         rekey = null
         outgoing.clear()
         held.clear()
+        early.clear()
     }
 
     /** the stored form; an older [version] only for tests of reading it */
@@ -175,12 +187,19 @@ internal class SecretChatRecord(
             w.writeLong(rekey.fingerprint)
         }
         if (version >= 3) w.writeBool(discardPending)
+        if (version >= 4) {
+            w.writeBareVector(early) {
+                writeInt(it.date)
+                writeBytes(it.bytes)
+                writeBytes(it.file)
+            }
+        }
         return w.toByteArray()
     }
 
     companion object {
-        /** 2: [Outgoing.reply]; 3: [discardPending] */
-        const val VERSION = 3
+        /** 2: [Outgoing.reply]; 3: [discardPending]; 4: [early] */
+        const val VERSION = 4
 
         /** the peer's layer until it says otherwise, https://core.telegram.org/api/end-to-end#updating-to-new-layers */
         const val INITIAL_PEER_LAYER = 46
@@ -222,6 +241,7 @@ internal class SecretChatRecord(
             record.held += r.readBareVector { Held(readInt(), readLong(), readInt(), readBytes(), readBytes()) }
             if (r.readBool()) record.rekey = Rekey(r.readLong(), r.readInt(), r.readBytes(), r.readBytes(), r.readLong())
             if (version >= 3) record.discardPending = r.readBool()
+            if (version >= 4) record.early += r.readBareVector { Early(readInt(), readBytes(), readBytes()) }
             return record
         }
     }

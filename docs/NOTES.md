@@ -214,6 +214,11 @@ see [decisions/](decisions/) for ADRs
   the other side never sees a hole for it; the call still throws, so the app can mark it pending
 - the difference's `new_encrypted_messages` carry no qts; they are acknowledged by the qts the next
   difference passes, as the end-to-end page allows, not with `messages.receivedQueue`
+- a difference lists its `new_encrypted_messages` before the `updateEncryption` in
+  `other_updates` that makes a chat this side asked for ready: messages for such a waiting chat
+  are stored encrypted in its record (at most 32, 512 kib) and decrypted once the update comes, so
+  their acknowledgement loses nothing (journal 0172, review of 18 november L3). a message for an
+  unknown chat waits for a `request` still adding its chat
 - re-keying starts by itself on either side once a key has more than 100 uses (encrypted plus
   decrypted) or is a week old: both sides count the same messages, so they often ask at once,
   which the concurrent rule of the pfs page settles

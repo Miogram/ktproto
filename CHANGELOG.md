@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - client: secret chats resend at most 500 messages a minute across all chats (`MAX_RESEND_ALL_CHATS`), abort a chat once 64 protocol replies wait to go out (`MAX_UNSENT_REPLIES`) and store a chat once per run of sends instead of after every message; the stored chat format is 2, format 1 still reads (review M2, journal 0170)
 - tl: generated `toString` also hides `encryption_key` and `encryption_iv` of cdn files, login `codes`, `start_param`, `receipt`, `slug` and `*_slug`, and string `hash` fields (invite and confirmation hashes) (review L22, journal 0182)
 - client: `SecretChats.discard` and `delete` wipe the chat's keys and messages before `messages.discardEncryption`, so a server error or no network leaves nothing behind; a discard the server did not hear of is stored and told on the next `start` or `flush`, a delete forgets the chat anyway and throws; the stored chat format is 3 (review L2, journal 0171)
+- client: secret chat messages that come before the `updateEncryption` making their chat ready, as a difference orders them, are stored with the waiting chat and handled once it is ready instead of dropped and acknowledged; the stored chat format is 4 (review L3, journal 0172)
 
 ## [0.4.7] - 2026-11-13
 

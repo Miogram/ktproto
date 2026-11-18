@@ -52,9 +52,11 @@ class SecretChatStorageTest {
             outgoing.clear()
             outgoing += Outgoing(3, 11, byteArrayOf(1, 2, 3, 4), service = true, silent = false, file = ByteArray(0), sent = true, reply = true)
             discardPending = true
+            early += Early(300, byteArrayOf(7, 7, 7, 7), ByteArray(0))
         }
         val current = SecretChatRecord.decode(record.encode())
         assertTrue(current.outgoing.single().reply && current.discardPending)
+        assertEquals(300, current.early.single().date)
         for (version in 1 until SecretChatRecord.VERSION) {
             val decoded = SecretChatRecord.decode(record.encode(version))
             assertEquals(record.toChat(), decoded.toChat())
@@ -62,6 +64,7 @@ class SecretChatStorageTest {
             assertEquals(1, decoded.held.size)
             assertTrue(decoded.outgoing.single().let { it.sent && it.seq == 3 && it.reply == (version >= 2) }, "version $version")
             assertEquals(version >= 3, decoded.discardPending, "version $version")
+            assertEquals(if (version >= 4) 1 else 0, decoded.early.size, "version $version")
         }
     }
 
