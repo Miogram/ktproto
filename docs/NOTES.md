@@ -376,7 +376,11 @@ there and writes its decision here
   leaves that chat as it was: discarding the id would end the existing chat too. a received
   message is stored in its chat's record before the app hears of it and leaves the record only
   once the app's `onEvent` returned, so neither a process that dies nor an app that fails loses
-  it: it comes again with the next message or start, and the app drops a random id it has. a
+  it: it comes again with the next message or start, and the app drops a random id it has. an app
+  that keeps failing does not abort the chat (journal 0173, review of 18 november L4): with the
+  next message in order held, the gap limit does not apply; past 32 held ones a new message gets
+  the app another try and is dropped if it fails again, to be asked for with a resend request
+  once the app took the held ones. a
   queue of decrypted events in the record with an explicit confirm call was rejected: a second
   path next to the events and a call every app must remember
 - secret chat messages (journal 0135): the key fingerprint, `msg_key` (constant time, over the

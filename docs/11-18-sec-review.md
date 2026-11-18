@@ -75,7 +75,7 @@ paths are from the repository's root; client files are under
 - [x] **L3** (fixed, journal 0172) `UpdatesManager.kt:676-678`, `secret/SecretChats.kt:835`: in a difference, encrypted
   messages come before the `updateEncryption` that makes the chat ready, so the first messages are
   dropped and then acknowledged. trigger: no attacker, the order the server sends
-- [ ] **L4** `secret/SecretChats.kt:908-913`: if the app's event sink keeps throwing, the 33rd held
+- [x] **L4** (fixed, journal 0173) `secret/SecretChats.kt:908-913`: if the app's event sink keeps throwing, the 33rd held
   message aborts the chat and wipes the undelivered ones. trigger: a failure in the app
 - [ ] **L5** `secret/SecretChats.kt:195-197`, `:907`: the update collector has no exception
   handler; an `IllegalArgumentException` from re-encoding an oversized message stops secret chats

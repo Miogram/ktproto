@@ -982,7 +982,9 @@ public class SecretChats(
      * puts a decrypted message in its place of the sequence: repeated ones are dropped, the next one
      * and those held after it go to the app, one ahead of a gap is held and the gap asked for. a
      * gap over [MAX_GAP] or more than [MAX_HELD] messages ([MAX_HELD_BYTES]) held abort the chat,
-     * https://core.telegram.org/api/end-to-end/seq_no
+     * https://core.telegram.org/api/end-to-end/seq_no. messages held only because the app keeps
+     * failing on the next one do not: past the limit a new one is dropped and asked for again once
+     * the app took the held ones
      */
     private suspend fun sequence(chat: Chat, layer: DecryptedMessageLayer, date: Int, file: ByteArray) {
         val record = chat.record
@@ -1006,7 +1008,15 @@ public class SecretChats(
             // a gap nobody fills ends the chat instead of growing it, as telegram's apps do
             if (seq - record.inSeq > MAX_GAP) return abort(chat, "a gap of ${seq - record.inSeq} messages")
             val bytes = record.held.sumOf { it.payload.size + it.file.size } + payload.size + file.size
-            if (record.held.size >= MAX_HELD || bytes > MAX_HELD_BYTES) return abort(chat, "${record.held.size + 1} messages held after a gap")
+            if (record.held.size >= MAX_HELD || bytes > MAX_HELD_BYTES) {
+                if (record.held.none { it.seq == record.inSeq }) return abort(chat, "${record.held.size + 1} messages held after a gap")
+                // no gap: the app failed on the next one, so it gets another try first
+                val before = record.inSeq
+                drain(chat)
+                if (record.state != SecretChatState.Ready) return
+                if (record.inSeq == before) return log("chat ${record.id}: message $seq dropped, the app has not taken the ${record.held.size} held ones")
+                return sequence(chat, layer, date, file)
+            }
         }
         // stored before the app hears of it: the acknowledgement never comes before the app could keep it
         record.held += Held(seq, randomIdOf(layer.message), date, payload, file)
