@@ -94,6 +94,8 @@ internal class SecretChatRecord(
     val outgoing: MutableList<Outgoing> = mutableListOf(),
     val held: MutableList<Held> = mutableListOf(),
     var rekey: Rekey? = null,
+    /** discarded here, the server not told yet: [SecretChats] tells it on start and flush */
+    var discardPending: Boolean = false,
 ) {
     /** the layer messages are sent with, as tdlib does: the lower of both, at least the first one of mtproto 2.0 */
     val layer: Int get() = maxOf(MIN_LAYER, minOf(LAYER, peerLayer))
@@ -118,9 +120,10 @@ internal class SecretChatRecord(
         held.clear()
     }
 
-    fun encode(): ByteArray {
+    /** the stored form; an older [version] only for tests of reading it */
+    fun encode(version: Int = VERSION): ByteArray {
         val w = TlWriter()
-        w.writeInt(VERSION)
+        w.writeInt(version)
         w.writeInt(id)
         w.writeLong(accessHash)
         w.writeLong(peerUserId)
@@ -153,7 +156,7 @@ internal class SecretChatRecord(
             writeBool(it.silent)
             writeBytes(it.file)
             writeBool(it.sent)
-            writeBool(it.reply)
+            if (version >= 2) writeBool(it.reply)
         }
         w.writeBareVector(held) {
             writeInt(it.seq)
@@ -171,12 +174,13 @@ internal class SecretChatRecord(
             w.writeBytes(rekey.key)
             w.writeLong(rekey.fingerprint)
         }
+        if (version >= 3) w.writeBool(discardPending)
         return w.toByteArray()
     }
 
     companion object {
-        /** 2: [Outgoing.reply] */
-        private const val VERSION = 2
+        /** 2: [Outgoing.reply]; 3: [discardPending] */
+        const val VERSION = 3
 
         /** the peer's layer until it says otherwise, https://core.telegram.org/api/end-to-end#updating-to-new-layers */
         const val INITIAL_PEER_LAYER = 46
@@ -217,6 +221,7 @@ internal class SecretChatRecord(
             record.outgoing += r.readBareVector { Outgoing(readInt(), readLong(), readBytes(), readBool(), readBool(), readBytes(), readBool(), version >= 2 && readBool()) }
             record.held += r.readBareVector { Held(readInt(), readLong(), readInt(), readBytes(), readBytes()) }
             if (r.readBool()) record.rekey = Rekey(r.readLong(), r.readInt(), r.readBytes(), r.readBytes(), r.readLong())
+            if (version >= 3) record.discardPending = r.readBool()
             return record
         }
     }

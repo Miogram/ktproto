@@ -350,7 +350,11 @@ there and writes its decision here
   check out is dropped and logged, never shown; a sequence number of the wrong parity, an
   `in_seq_no` that goes back or past what this side sent, an unanswerable resend request and a key
   fingerprint that differs from the server's abort the chat as the seq_no and end-to-end pages
-  require; keys of discarded chats are zeroed; chat state on disk is encrypted on android
+  require; keys of discarded chats are zeroed; chat state on disk is encrypted on android. a
+  discard or delete wipes the chat here before `messages.discardEncryption` (journal 0171, review
+  of 18 november L2): a server error or no network no longer keeps keys and messages on disk; a
+  discard the server did not hear of is stored (`discardPending`) and told on the next `start` or
+  `flush`, a delete forgets the chat anyway and throws the server's error
 - secret chat limits (journal 0150, security review M3, M4, L9, L12, L13): the other side or the
   server cannot grow a chat's record or hold up the chats. a gap of more than 1000 messages, or a
   33rd message (or 512 kib) held after a gap, aborts the chat, as telegram's android app aborts at

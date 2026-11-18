@@ -185,7 +185,8 @@ chat has its own mutex over its record, and a second one that lets one sender at
 its unsent messages in sequence order, taking the record's lock only to pick and encrypt the next
 message and to mark it sent: one call at a time keeps the server's order (the seq_no page asks for
 `invokeAfterMsgs` chains), and no network call holds a record's lock except the user's own accept
-and discard. what updates make a chat send (resend answers, layer notifications, re-keying,
+(a discard wipes the chat under the lock first and tells the server after it, journal 0171). what
+updates make a chat send (resend answers, layer notifications, re-keying,
 aborts) goes out in the background, so a busy chat holds up neither the others nor the updates
 (journal 0150). a received message is stored with its chat before the app's `onEvent` sees it and
 leaves the record only after `onEvent` returned; `receivedQueue` comes after the store. the pure

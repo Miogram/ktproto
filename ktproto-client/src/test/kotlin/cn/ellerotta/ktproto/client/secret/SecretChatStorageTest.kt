@@ -47,21 +47,22 @@ class SecretChatStorageTest {
     }
 
     @Test
-    fun aVersion1RecordStillReads() {
+    fun olderRecordsStillRead() {
         val record = record().apply {
             outgoing.clear()
             outgoing += Outgoing(3, 11, byteArrayOf(1, 2, 3, 4), service = true, silent = false, file = ByteArray(0), sent = true, reply = true)
-            held.clear()
-            rekey = null
+            discardPending = true
         }
-        val current = record.encode()
-        assertTrue(SecretChatRecord.decode(current).outgoing.single().reply)
-        // version 1: no reply flag, the last field of each sent message, before the held ones and the re-keying
-        val v1 = current.copyOfRange(0, current.size - 12) + current.copyOfRange(current.size - 8, current.size)
-        v1[0] = 1
-        val decoded = SecretChatRecord.decode(v1)
-        assertEquals(record.toChat(), decoded.toChat())
-        assertTrue(decoded.outgoing.single().let { it.sent && !it.reply && it.seq == 3 })
+        val current = SecretChatRecord.decode(record.encode())
+        assertTrue(current.outgoing.single().reply && current.discardPending)
+        for (version in 1 until SecretChatRecord.VERSION) {
+            val decoded = SecretChatRecord.decode(record.encode(version))
+            assertEquals(record.toChat(), decoded.toChat())
+            assertEquals(99, decoded.rekey!!.exchangeId)
+            assertEquals(1, decoded.held.size)
+            assertTrue(decoded.outgoing.single().let { it.sent && it.seq == 3 && it.reply == (version >= 2) }, "version $version")
+            assertEquals(version >= 3, decoded.discardPending, "version $version")
+        }
     }
 
     @Test

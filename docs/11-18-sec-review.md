@@ -69,7 +69,7 @@ paths are from the repository's root; client files are under
 
 ### secret chats
 
-- [ ] **L2** `secret/SecretChats.kt:348-359`: `discard()` and `delete()` wipe keys only after the
+- [x] **L2** (fixed, journal 0171) `secret/SecretChats.kt:348-359`: `discard()` and `delete()` wipe keys only after the
   server call succeeds; offline or on a server error the keys and kept plaintext stay in storage.
   trigger: the server, or being offline
 - [ ] **L3** `UpdatesManager.kt:676-678`, `secret/SecretChats.kt:835`: in a difference, encrypted

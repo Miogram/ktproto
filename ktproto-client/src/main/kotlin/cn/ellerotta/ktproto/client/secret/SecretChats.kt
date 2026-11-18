@@ -145,7 +145,7 @@ public class SecretChats(
 
     /**
      * one chat: [record] is read and changed only under [lock], which no network call holds except
-     * the user's own accept and discard; [sending] lets one sender at a time go through the unsent
+     * the user's own accept; [sending] lets one sender at a time go through the unsent
      * messages in order
      */
     private class Chat(val record: SecretChatRecord) {
@@ -208,6 +208,7 @@ public class SecretChats(
         for (chat in byId.values.sortedBy { it.record.id }) {
             val unsent = chat.lock.withLock {
                 val record = chat.record
+                if (record.discardPending) tellDiscardedLater(chat)
                 if (record.state != SecretChatState.Ready) return@withLock false
                 if (record.held.any { it.seq == record.inSeq }) drain(chat)
                 record.outgoing.any { !it.sent }
@@ -348,30 +349,27 @@ public class SecretChats(
 
     /**
      * closes chat [chatId] (`messages.discardEncryption`) for both sides, deleting the history on
-     * the other side too with [deleteHistory]; its keys are wiped. it stays in [chats] as
-     * [SecretChatState.Discarded] until [delete]
+     * the other side too with [deleteHistory]. its keys and messages are wiped here first, so an
+     * error or no network leaves none behind: then it throws and the server hears of it with the
+     * next [start] or [flush]. it stays in [chats] as [SecretChatState.Discarded] until [delete]
      */
     public suspend fun discard(chatId: Int, deleteHistory: Boolean = false) {
         val chat = known(chatId) ?: return
-        chat.lock.withLock {
-            if (chat.record.state == SecretChatState.Discarded) return
-            try {
-                client.invoke(DiscardEncryption(deleteHistory = deleteHistory, chatId = chatId))
-            } catch (e: RpcException) {
-                if (e.errorMessage !in CLOSED_ERRORS) throw e
-            }
-            discarded(chat, deleteHistory)
-        }
+        chat.lock.withLock { if (chat.record.state != SecretChatState.Discarded) discarded(chat, deleteHistory, pending = true) }
+        tellDiscarded(chat)
     }
 
-    /** forgets chat [chatId] here, discarding it first if it is still open */
+    /**
+     * forgets chat [chatId] here, discarding it first if it is still open. it is forgotten even if
+     * the server cannot be told, which then throws; the chat stays open on the server until the
+     * other side closes it
+     */
     public suspend fun delete(chatId: Int) {
-        discard(chatId)
-        chatsLock.withLock {
-            byId.remove(chatId)
-            published.remove(chatId)
-            storage.delete(chatId)
-            chatsFlow.update { list -> list.filter { it.id != chatId } }
+        val chat = known(chatId) ?: return
+        try {
+            discard(chatId)
+        } finally {
+            forget(chat)
         }
     }
 
@@ -526,11 +524,18 @@ public class SecretChats(
         client.invoke(SetEncryptedTyping(peer, typing))
     }
 
-    /** sends the messages of every chat that failed to go out before, in order; throws the first failure */
+    /**
+     * sends the messages of every chat that failed to go out before, in order, and tells the server
+     * of chats discarded here it did not hear of; throws the first failure
+     */
     public suspend fun flush() {
         check(loaded) { "call start() first" }
         for (chat in byId.values.sortedBy { it.record.id }) {
-            if (chat.lock.withLock { chat.record.state } == SecretChatState.Ready) deliverAll(chat, null)
+            when (chat.lock.withLock { chat.record.state }) {
+                SecretChatState.Ready -> deliverAll(chat, null)
+                SecretChatState.Discarded -> tellDiscarded(chat)
+                else -> Unit
+            }
         }
     }
 
@@ -671,27 +676,61 @@ public class SecretChats(
         sendServiceQuietly(chat, DecryptedMessageActionNotifyLayer(LAYER))
     }
 
-    private suspend fun discarded(chat: Chat, historyDeleted: Boolean) {
+    /** wipes [chat] for good; with [pending] the server has not heard of it yet, see [tellDiscarded] */
+    private suspend fun discarded(chat: Chat, historyDeleted: Boolean, pending: Boolean = false) {
         val record = chat.record
         record.wipe()
         record.state = SecretChatState.Discarded
         record.historyDeleted = historyDeleted
+        record.discardPending = pending
         save(chat)
         emit(SecretChatEvent.ChatDiscarded(record.id, historyDeleted))
     }
 
     /** ends the chat after a failed security check or a broken limit, as the docs require; the server hears of it in the background */
     private suspend fun abort(chat: Chat, reason: String) {
-        val id = chat.record.id
-        log("chat $id: aborted, $reason")
-        discarded(chat, false)
+        log("chat ${chat.record.id}: aborted, $reason")
+        discarded(chat, false, pending = true)
+        tellDiscardedLater(chat)
+    }
+
+    /** tells the server [chat] was discarded here unless it knows; until it heard, the stored flag makes [start] and [flush] try again */
+    private suspend fun tellDiscarded(chat: Chat) {
+        val record = chat.record
+        if (!chat.lock.withLock { record.discardPending }) return
+        try {
+            client.invoke(DiscardEncryption(deleteHistory = record.historyDeleted, chatId = record.id))
+        } catch (e: RpcException) {
+            if (e.errorMessage !in CLOSED_ERRORS) throw e
+        }
+        chat.lock.withLock {
+            record.discardPending = false
+            save(chat)
+        }
+    }
+
+    /** [tellDiscarded] in the background; a failure waits for the next [start] or [flush] */
+    private fun tellDiscardedLater(chat: Chat) {
         scope.launch {
             try {
-                client.invoke(DiscardEncryption(chatId = id))
+                tellDiscarded(chat)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                log("chat $id: discardEncryption failed: ${e.message}")
+                log("chat ${chat.record.id}: discardEncryption failed, kept for later: ${e.message}")
+            }
+        }
+    }
+
+    /** forgets [chat] here: its record, its stored state and its place in [chats] */
+    private suspend fun forget(chat: Chat) {
+        val id = chat.record.id
+        chatsLock.withLock {
+            chat.lock.withLock {
+                if (!byId.remove(id, chat)) return@withLock
+                published.remove(id)
+                storage.delete(id)
+                chatsFlow.update { list -> list.filter { it.id != id } }
             }
         }
     }
