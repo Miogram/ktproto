@@ -61,3 +61,19 @@ ktproto-crypto (test)                         tests    44  skipped   0  failed  
 
 a re-keying that hangs for another reason (the other side never answers) still has no timeout:
 the record has no time of the step, and adding one is a format change
+
+## the whole review
+
+with this entry all 30 findings of `docs/11-18-sec-review.md` are fixed. the full check after it:
+
+```
+scripts/check-all.sh --no-integration
+BUILD SUCCESSFUL in 1m 13s
+tree shaking: ok (build/reports/tree-shaking.md)
+TOTAL                                         lines  93.7% (5907/6301)  branches  74.0% (3970/5363)
+scripts/test-summary.py   (stale integration results of a manual run removed first)
+TOTAL                                         tests   535  skipped   0  failed   0
+```
+
+the first run failed once in `FakeServerSessionTest.reconnectNowSkipsTheBackoff` (a 5 s timeout
+under the load of the whole build); the test passed three times alone and in the second full run

@@ -22,6 +22,9 @@ message or bypass an authentication check. 3 medium and 27 low findings: denial 
 data-loss edge cases and hardening. seven items of the review before are only partly fixed
 ("earlier review")
 
+all 30 boxes are ticked: the fixes are in journals 0161 to 0171, each with its tests, and
+`scripts/check-all.sh --no-integration` passes with them (journal 0171 has the last run)
+
 ## medium
 
 - [x] **M1 - `pingProxy` decodes an unauthenticated answer with no size cap**
