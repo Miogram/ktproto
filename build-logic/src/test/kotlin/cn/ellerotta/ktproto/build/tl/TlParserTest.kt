@@ -80,4 +80,42 @@ class TlParserTest {
     fun rejectsGarbage() {
         assertFailsWith<IllegalArgumentException> { TlParser.parse("this is not tl") }
     }
+
+    @Test
+    fun refusesLinesThatCouldLeaveTheGeneratedComment() {
+        // security review 11-18, M3: schema text ends up in kdoc and kotlin source
+        val hostile = listOf(
+            "evil#12345678 = X */ val a = 1 /* ;",
+            "evil#12345678 a:int = Foo`;",
+            "evil#12345678 a:int = Foo\$x;",
+            "evil#12345678 a:int = Foo\"x;",
+            "evil#12345678 a:int = Foo\\u002a;",
+            "evil#12345678 a:int = Fo(o);",
+        )
+        for (line in hostile) {
+            val error = assertFailsWith<IllegalArgumentException>(line) { TlParser.parse("---types---\n$line\n") }
+            assertTrue("line 2" in error.message.orEmpty(), error.message)
+        }
+    }
+
+    @Test
+    fun refusesNamesAndTypesOutsideTheGrammar() {
+        for (line in listOf(
+            "evil#12345678 a-b:int = Foo;",
+            "evil#12345678 a:int = Foo<>;",
+            "evil#12345678 a:flags.x?int = Foo;",
+            "evil#12345678 a:flags.40?int = Foo;",
+            "evil#12345678 a:!X- = Foo;",
+            "evil#12345678 a:4*[ int ] = Foo;",
+            "a.b.c#12345678 = Foo;",
+        )) assertFailsWith<IllegalArgumentException>(line) { TlParser.parse("---types---\n$line\n") }
+    }
+
+    @Test
+    fun theCommittedSchemasPass() {
+        for (name in listOf("api.tl", "mtproto.tl", "secret.tl")) {
+            val file = generateSequence(java.io.File("").absoluteFile) { it.parentFile }.map { java.io.File(it, "schema/$name") }.first { it.exists() }
+            assertTrue(TlParser.parse(file.readText()).constructors.isNotEmpty(), name)
+        }
+    }
 }

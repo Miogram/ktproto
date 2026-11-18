@@ -23,6 +23,19 @@ OFFICIAL_SECRET = "https://core.telegram.org/schema/end-to-end"
 SECRET_ROOT = "DecryptedMessageLayer"
 
 
+# what a tl line may hold besides a comment: the generator copies the text into kotlin source, so
+# anything that could end a comment or a string (`*/`, quotes, backticks, `$`) stops the update
+CODE_LINE = re.compile(r"[A-Za-z0-9_.#:?<>{}!%*\[\] =;-]+")
+
+
+def check_lines(text: str, source: str) -> str:
+    for number, line in enumerate(text.splitlines(), 1):
+        code = line.split("//", 1)[0].strip()
+        if code and not CODE_LINE.fullmatch(code):
+            raise SystemExit(f"{source}: line {number} is outside the tl grammar: {line!r}")
+    return text
+
+
 def fetch(url: str) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": "ktproto-schema-updater"})
     with urllib.request.urlopen(request, timeout=60) as response:
@@ -140,16 +153,18 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     tl, layer = api_schema(url)
+    check_lines(tl, url)
     if layer is None:
         raise SystemExit(f"layer number not found in {url}")
     (out_dir / "api.tl").write_text(f"// Source: {url}\n// LAYER {layer}\n" + tl, encoding="utf-8")
     print(f"api.tl: layer {layer}, {len(tl.splitlines())} lines from {url}")
 
-    mtproto = extract_tl(fetch(OFFICIAL_MTPROTO))
+    mtproto = check_lines(extract_tl(fetch(OFFICIAL_MTPROTO)), OFFICIAL_MTPROTO)
     (out_dir / "mtproto.tl").write_text(f"// Source: {OFFICIAL_MTPROTO}\n" + mtproto, encoding="utf-8")
     print(f"mtproto.tl: {len(mtproto.splitlines())} lines from {OFFICIAL_MTPROTO}")
 
     secret, secret_layer = secret_schema(extract_tl(fetch(OFFICIAL_SECRET)))
+    check_lines(secret, OFFICIAL_SECRET)
     (out_dir / "secret.tl").write_text(f"// Source: {OFFICIAL_SECRET}\n// LAYER {secret_layer}\n" + secret, encoding="utf-8")
     print(f"secret.tl: layer {secret_layer}, {len(secret.splitlines())} lines from {OFFICIAL_SECRET}")
 

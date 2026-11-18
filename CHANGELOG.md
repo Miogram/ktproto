@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- codegen: the tl parser and `scripts/update-schema.py` refuse schema lines with characters outside the tl grammar (`*/`, quotes, backticks, `$` among them) and names that are not identifiers, so a schema cannot put kotlin source into the generated code (security review 11-18, M3, journal 0162)
 - client: `pingProxy` refuses an answer over 4096 bytes before decoding it, as the key exchange does, so a proxy cannot make the ping allocate about 100 mb (security review 11-18, M1, journal 0161)
 - android: `androidKeystoreKey` makes the key in the tee when strongbox fails with any `ProviderException`, such as "Keystore key generation failed" on phones that report a strongbox but refuse its keys, not only with `StrongBoxUnavailableException` (journal 0159)
 

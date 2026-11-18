@@ -44,7 +44,7 @@ data-loss edge cases and hardening. seven items of the review before are only pa
     (telegram's real thresholds not verified); the earlier review's M4 is only partly fixed
   - fix: cap unsent protocol replies, a budget across chats, and no record rewrite for every sent
     message
-- [ ] **M3 - the tl code generator copies schema text into kotlin source unescaped**
+- [x] **M3 - the tl code generator copies schema text into kotlin source unescaped**
   `build-logic/…/tl/KotlinGenerator.kt:324-330`, `TlParser.kt:6`, `scripts/update-schema.py:47-61`:
   the whole schema line goes into a kdoc comment, the parser takes any characters in the result
   type, and `api.tl` lines are not checked against a grammar. a line with `*/` ends the comment and
@@ -55,6 +55,7 @@ data-loss edge cases and hardening. seven items of the review before are only pa
     confirmed; a payload that compiles end to end was not shown, and the committed schemas contain
     nothing suspicious
   - fix: check every line against a strict grammar and refuse `*/`, backticks, `$` and `"`
+  - fixed: journal 0162
 
 ## low
 

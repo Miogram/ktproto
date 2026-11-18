@@ -322,6 +322,8 @@ class KotlinGenerator(
     private fun docLink(kind: String, name: String) = "https://core.telegram.org/$kind/$name"
 
     private fun StringBuilder.kdoc(c: TlCombinator, kind: String) {
+        // the parser refuses these already; a second check where the text becomes source
+        require(c.line.none { it in "/`$\"\\\n\r" }) { "schema line not fit for a comment: ${c.line}" }
         append("/**\n")
         append(" * `${c.line}`\n")
         append(" *\n")
