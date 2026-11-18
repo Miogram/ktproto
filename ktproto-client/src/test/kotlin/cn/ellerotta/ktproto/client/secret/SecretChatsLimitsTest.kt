@@ -3,13 +3,9 @@ package cn.ellerotta.ktproto.client.secret
 import cn.ellerotta.ktproto.api.types.InputUser
 import cn.ellerotta.ktproto.crypto.SecurityCheckException
 import cn.ellerotta.ktproto.secret.types.DecryptedMessageActionResend
-import cn.ellerotta.ktproto.testing.FakeCluster
-import cn.ellerotta.ktproto.testing.FakeSecretPeer
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.Test
@@ -24,8 +20,6 @@ import kotlin.test.assertTrue
  * 10 november 2026, M3, M4, L9, L12, L13)
  */
 class SecretChatsLimitsTest {
-    private val peerId = 9_000L
-
     /** storage that remembers the most messages any saved chat held after a gap */
     private class WatchedStorage(private val inner: SecretChatStorage = InMemorySecretChatStorage()) : SecretChatStorage by inner {
         @Volatile var maxHeld = 0
@@ -34,34 +28,6 @@ class SecretChatsLimitsTest {
             maxHeld = maxOf(maxHeld, SecretChatRecord.decode(state).held.size)
             inner.save(chatId, state)
         }
-    }
-
-    private fun oneClient(storage: SecretChatStorage = InMemorySecretChatStorage(), block: suspend CoroutineScope.(FakeCluster, Side, FakeSecretPeer) -> Unit) = runBlocking {
-        FakeCluster().use { cluster ->
-            withTimeout(120_000) {
-                val alice = side(cluster, "22234", storage)
-                block(cluster, alice, cluster.secretChats.peer(peerId))
-                delay(50)
-                alice.stop()
-                alice.client.close()
-            }
-        }
-    }
-
-    /** a ready chat the peer asked for */
-    private suspend fun fromPeer(alice: Side, peer: FakeSecretPeer): Int {
-        val id = peer.requestChat(alice.userId)
-        alice.await<SecretChatEvent.ChatChanged> { it.chat.id == id && it.chat.state == SecretChatState.Requested }
-        alice.chats.accept(id)
-        peer.awaitReady(id)
-        withTimeout(10_000) { while (alice.chats.chat(id)!!.peerLayer != 144 || peer.peerLayer(id) != 144) delay(10) }
-        return id
-    }
-
-    private suspend fun awaitDiscarded(alice: Side, peer: FakeSecretPeer, id: Int) {
-        alice.await<SecretChatEvent.ChatDiscarded> { it.chatId == id }
-        assertEquals(SecretChatState.Discarded, alice.chats.chat(id)!!.state)
-        withTimeout(10_000) { while (!peer.isDiscarded(id)) delay(10) }
     }
 
     @Test
@@ -125,7 +91,7 @@ class SecretChatsLimitsTest {
         val id = fromPeer(alice, peer)
         val before = alice.chats.chat(id)!!
         cluster.secretChats.requestAnswerChatId = id
-        assertFailsWith<SecurityCheckException> { alice.chats.request(InputUser(peerId, 0)) }
+        assertFailsWith<SecurityCheckException> { alice.chats.request(InputUser(PEER_ID, 0)) }
         assertEquals(before, alice.chats.chat(id))
         assertEquals(listOf(id), alice.chats.chats.value.map { it.id })
         alice.chats.sendText(id, "same key")
@@ -166,7 +132,7 @@ class SecretChatsLimitsTest {
 
     @Test
     fun anOversizedGaAndTooManyWaitingRequestsAreDropped() = oneClient { cluster, alice, peer ->
-        val forged = cluster.secretChats.forgeRequest(peerId, alice.userId, ByteArray(300) { 1 })
+        val forged = cluster.secretChats.forgeRequest(PEER_ID, alice.userId, ByteArray(300) { 1 })
         val requested = List(SecretChats.MAX_REQUESTED + 1) { peer.requestChat(alice.userId) }
         // updates are handled in order: once the last one that fits is here, the others were handled
         alice.await<SecretChatEvent.ChatChanged> { it.chat.id == requested[SecretChats.MAX_REQUESTED - 1] }

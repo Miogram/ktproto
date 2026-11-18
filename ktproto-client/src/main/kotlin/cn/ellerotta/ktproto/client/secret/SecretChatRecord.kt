@@ -17,6 +17,8 @@ internal class Outgoing(
     /** serialized `InputEncryptedFile` to send with it, empty for none */
     var file: ByteArray,
     var sent: Boolean,
+    /** a protocol reply made while handling the other side's messages (layer, resend request, re-keying) */
+    val reply: Boolean = false,
 ) {
     /**
      * [payload] encrypted with the key in use when it took its place in the sequence, for its first
@@ -151,6 +153,7 @@ internal class SecretChatRecord(
             writeBool(it.silent)
             writeBytes(it.file)
             writeBool(it.sent)
+            writeBool(it.reply)
         }
         w.writeBareVector(held) {
             writeInt(it.seq)
@@ -172,7 +175,8 @@ internal class SecretChatRecord(
     }
 
     companion object {
-        private const val VERSION = 1
+        /** 2: [Outgoing.reply] */
+        private const val VERSION = 2
 
         /** the peer's layer until it says otherwise, https://core.telegram.org/api/end-to-end#updating-to-new-layers */
         const val INITIAL_PEER_LAYER = 46
@@ -182,7 +186,8 @@ internal class SecretChatRecord(
 
         fun decode(bytes: ByteArray): SecretChatRecord {
             val r = TlReader(bytes)
-            if (r.readInt() != VERSION) throw TlDecodeException("unsupported secret chat version")
+            val version = r.readInt()
+            if (version !in 1..VERSION) throw TlDecodeException("unsupported secret chat version")
             val record = SecretChatRecord(
                 id = r.readInt(),
                 accessHash = r.readLong(),
@@ -209,7 +214,7 @@ internal class SecretChatRecord(
                 peerInSeq = r.readInt(),
                 resendFrom = r.readInt(),
             )
-            record.outgoing += r.readBareVector { Outgoing(readInt(), readLong(), readBytes(), readBool(), readBool(), readBytes(), readBool()) }
+            record.outgoing += r.readBareVector { Outgoing(readInt(), readLong(), readBytes(), readBool(), readBool(), readBytes(), readBool(), version >= 2 && readBool()) }
             record.held += r.readBareVector { Held(readInt(), readLong(), readInt(), readBytes(), readBytes()) }
             if (r.readBool()) record.rekey = Rekey(r.readLong(), r.readInt(), r.readBytes(), r.readBytes(), r.readLong())
             return record

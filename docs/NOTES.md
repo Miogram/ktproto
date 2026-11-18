@@ -355,8 +355,11 @@ there and writes its decision here
   server cannot grow a chat's record or hold up the chats. a gap of more than 1000 messages, or a
   33rd message (or 512 kib) held after a gap, aborts the chat, as telegram's android app aborts at
   its 5th held message; a resend request is answered in the background by the chat's own sender,
-  at most 5 requests and 500 messages a minute per chat, never a range answered within that
-  minute again (telegram's app keeps the requested ranges for the same reason); at most 500 sent
+  at most 5 requests and 500 messages a minute per chat and 500 a minute of all chats together
+  (journal 0170, review of 18 november M2), never a range answered within that minute again
+  (telegram's app keeps the requested ranges for the same reason); more than 64 protocol replies
+  (layer, resend requests, re-keying) waiting to go out, as under a flood wait, abort the chat,
+  and the sender stores a chat once per run of sends, not per message; at most 500 sent
   messages (512 kib) wait for the other side's confirmation, the oldest sent ones are dropped
   (asked for later, the chat aborts as for any unanswerable resend); at most 16 requests of
   other users wait to be accepted and a `g_a` over 256 bytes is dropped on arrival. an answer to

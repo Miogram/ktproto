@@ -33,7 +33,7 @@ data-loss edge cases and hardening. seven items of the review before are only pa
   - effect: one answer with about 2 million fingerprints costs roughly 85–100 MB (computed), likely
     an `OutOfMemoryError` on android; the earlier review's M2 on a path its fix missed
   - fix: the same 4 KiB cap before `PlainMessage.decode`
-- [ ] **M2 - secret chats: the other party can still drive sustained sending**
+- [x] **M2 - secret chats: the other party can still drive sustained sending** (fixed, journal 0170)
   `ktproto-client/…/secret/SecretChats.kt:718-722`, `:805-812`, `:1043`: one resend request makes
   this side send up to 500 messages a minute per chat, each rewriting the stored record. the limit
   is per chat, so several chats multiply it, and unsent outgoing messages are never trimmed, so

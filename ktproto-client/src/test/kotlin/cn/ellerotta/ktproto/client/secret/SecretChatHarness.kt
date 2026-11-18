@@ -10,6 +10,7 @@ import cn.ellerotta.ktproto.client.TelegramClient
 import cn.ellerotta.ktproto.client.UpdatesManager
 import cn.ellerotta.ktproto.session.SessionConfig
 import cn.ellerotta.ktproto.testing.FakeCluster
+import cn.ellerotta.ktproto.testing.FakeSecretPeer
 import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
@@ -136,4 +137,37 @@ internal fun twoClients(
             bob.client.close()
         }
     }
+}
+
+/** the simulated other party of [oneClient] */
+internal const val PEER_ID = 9_000L
+
+/** runs [block] with one logged in account, alice (user 3234), and a simulated peer */
+internal fun oneClient(storage: SecretChatStorage = InMemorySecretChatStorage(), block: suspend CoroutineScope.(FakeCluster, Side, FakeSecretPeer) -> Unit) = runBlocking {
+    FakeCluster().use { cluster ->
+        withTimeout(120_000) {
+            val alice = side(cluster, "22234", storage)
+            block(cluster, alice, cluster.secretChats.peer(PEER_ID))
+            delay(50)
+            alice.stop()
+            alice.client.close()
+        }
+    }
+}
+
+/** a ready chat [peer] asked for, both sides past the layer notifications */
+internal suspend fun fromPeer(alice: Side, peer: FakeSecretPeer): Int {
+    val id = peer.requestChat(alice.userId)
+    alice.await<SecretChatEvent.ChatChanged> { it.chat.id == id && it.chat.state == SecretChatState.Requested }
+    alice.chats.accept(id)
+    peer.awaitReady(id)
+    withTimeout(10_000) { while (alice.chats.chat(id)!!.peerLayer != 144 || peer.peerLayer(id) != 144) delay(10) }
+    return id
+}
+
+/** waits until chat [id] is discarded here and on the server */
+internal suspend fun awaitDiscarded(alice: Side, peer: FakeSecretPeer, id: Int) {
+    alice.await<SecretChatEvent.ChatDiscarded> { it.chatId == id }
+    assertEquals(SecretChatState.Discarded, alice.chats.chat(id)!!.state)
+    withTimeout(10_000) { while (!peer.isDiscarded(id)) delay(10) }
 }

@@ -47,6 +47,24 @@ class SecretChatStorageTest {
     }
 
     @Test
+    fun aVersion1RecordStillReads() {
+        val record = record().apply {
+            outgoing.clear()
+            outgoing += Outgoing(3, 11, byteArrayOf(1, 2, 3, 4), service = true, silent = false, file = ByteArray(0), sent = true, reply = true)
+            held.clear()
+            rekey = null
+        }
+        val current = record.encode()
+        assertTrue(SecretChatRecord.decode(current).outgoing.single().reply)
+        // version 1: no reply flag, the last field of each sent message, before the held ones and the re-keying
+        val v1 = current.copyOfRange(0, current.size - 12) + current.copyOfRange(current.size - 8, current.size)
+        v1[0] = 1
+        val decoded = SecretChatRecord.decode(v1)
+        assertEquals(record.toChat(), decoded.toChat())
+        assertTrue(decoded.outgoing.single().let { it.sent && !it.reply && it.seq == 3 })
+    }
+
+    @Test
     fun wipingForgetsKeysAndMessages() {
         val record = record()
         val key = record.key
