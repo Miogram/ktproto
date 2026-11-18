@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - client: an app whose secret chat `onEvent` keeps failing no longer aborts the chat at the 33rd held message: past the limit a new message gives the app another try and is otherwise dropped, to be asked for again once the app took the held ones (review L4, journal 0173)
 - build: `scripts/update_deps.py` writes a new wrapper checksum only when the download is 64 hex digits and nothing else; `rewrite_wrapper` refuses anything else, so a bad origin cannot add lines to `gradle-wrapper.properties` (review L27, journal 0186)
 - client: a failure while `SecretChats` handles a batch of updates or a log out is logged and the next batch handled, instead of stopping secret chats for the life of the process; a received message is stored as the bytes that came instead of encoded again, which could throw (review L5, journal 0174)
+- build: ci sets the telegram api id and hash only on the integration test step, and runs that job only for pushes to `main`; the integration tests get them through the test jvm's environment instead of system properties on its command line (review L25, L26, journal 0185)
 
 ## [0.4.7] - 2026-11-13
 

@@ -149,9 +149,9 @@ paths are from the repository's root; client files are under
 - [x] **L24** (fixed, journal 0184) `samples/maven-consumer/settings.gradle.kts:10`, `README.md:72-74`:
   `cn.ellerotta.ktproto` resolves through `mavenLocal()` and then maven central with no content
   filter. trigger: whoever can publish under that group
-- [ ] **L25** `.github/workflows/ci.yml:37-39`: the api id and hash are job-wide, so they reach every
+- [x] **L25** (fixed, journal 0185) `.github/workflows/ci.yml:37-39`: the api id and hash are job-wide, so they reach every
   action step and any pushed ref. trigger: a collaborator with write access, or a compromised action
-- [ ] **L26** `integration-tests/build.gradle.kts:32-35`: the api hash goes in as a jvm system
+- [x] **L26** (fixed, journal 0185) `integration-tests/build.gradle.kts:32-35`: the api hash goes in as a jvm system
   property, visible on the process's command line. trigger: a local user on a shared build machine
 - [x] **L27** (fixed, journal 0186) `scripts/update_deps.py:444`, `:291`: the new wrapper checksum is written without
   checking it is 64 hex characters. trigger: a compromised download origin
