@@ -348,8 +348,9 @@ public class TelegramClient(public val config: ClientConfig) {
     /** calls [function] on [dcId], importing the authorization there first if the user is logged in */
     public suspend fun <R> invokeOn(dcId: Int, function: TlFunction<R>): R = invokeOn(dcId, function, Kind.Main)
 
-    // waitWhileOffline: a call while disconnect() holds the client offline waits for connect(), or fails without it
-    internal suspend fun <R> invokeOn(dcId: Int?, function: TlFunction<R>, kind: Kind, waitWhileOffline: Boolean = true): R {
+    // waitWhileOffline: a call while disconnect() holds the client offline waits for connect(), or fails without it.
+    // movesHome: [dcId] becomes the home dc once it answered, like the dc of a migration
+    internal suspend fun <R> invokeOn(dcId: Int?, function: TlFunction<R>, kind: Kind, waitWhileOffline: Boolean = true, movesHome: Boolean = false): R {
         ensureLoaded()
         var target = dcId ?: homeDcId
         var migrations = 0
@@ -357,7 +358,7 @@ public class TelegramClient(public val config: ClientConfig) {
         var keyResets = 0
         var reimports = 0
         // the dc of a PHONE_, NETWORK_ or USER_MIGRATE: the home dc once it answered a call
-        var newHome: Int? = null
+        var newHome: Int? = if (movesHome) dcId else null
         while (true) {
             if (offline.value) {
                 if (!waitWhileOffline) throw SessionClosedException("disconnected")

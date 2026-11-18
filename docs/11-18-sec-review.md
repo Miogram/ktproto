@@ -110,9 +110,9 @@ paths are from the repository's root; client files are under
 
 ### client
 
-- [ ] **L13** `QrLogin.kt:63-69`, `TelegramClient.kt:367-374`: a flood wait made locally counts as
+- [x] **L13** `QrLogin.kt:63-69`, `TelegramClient.kt:367-374`: a flood wait made locally counts as
   "the dc answered", so a home dc that cannot be reached can still be stored during qr login.
-  trigger: a hostile server
+  trigger: a hostile server (fixed, journal 0164)
 - [ ] **L14** `TelegramClient.kt:612`: the server's dc options replace the stored list with no
   fallback to the built-in addresses; a bad list makes the session useless until storage is
   cleared. trigger: a hostile home dc

@@ -1,12 +1,15 @@
 package cn.ellerotta.ktproto.client
 
+import cn.ellerotta.ktproto.api.functions.auth.ImportLoginToken
 import cn.ellerotta.ktproto.api.functions.users.GetUsers
 import cn.ellerotta.ktproto.api.types.InputUserSelf
 import cn.ellerotta.ktproto.api.types.UpdatesTooLong
 import cn.ellerotta.ktproto.api.types.User
+import cn.ellerotta.ktproto.session.FloodWaitException
 import cn.ellerotta.ktproto.session.MtProtoException
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.SessionConfig
+import cn.ellerotta.ktproto.testing.FakeAnswer
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CoroutineScope
@@ -117,5 +120,20 @@ class QrLoginTest {
         client.checkPassword("secret")
         assertEquals(5003L, client.userId)
         assertEquals(5003L, client.self())
+    }
+
+    @Test
+    fun aFloodWaitHeldBackLocallyMovesNoHomeDc() = test { cluster, client ->
+        // dc 1 closes auth.importLoginToken for 600 s, which the client then answers itself without any connection
+        cluster.dc(1).rpc.on(ImportLoginToken.CONSTRUCTOR_ID) { FakeAnswer.Error(420, "FLOOD_WAIT_600") }
+        assertFailsWith<FloodWaitException> { client.invokeOn(1, ImportLoginToken(ByteArray(16))) }
+        assertEquals(2, client.homeDcId)
+        val events = Channel<QrLogin>(Channel.UNLIMITED)
+        val login = async { runCatching { client.qrLogin().collect { events.send(it) } } }
+        val token = assertIs<QrLogin.Token>(events.receive())
+        // a dc the client has no address for, which never answered
+        cluster.acceptLoginToken(token.token, userId = 5004, userDc = 5)
+        assertIs<FloodWaitException>(login.await().exceptionOrNull())
+        assertEquals(2, client.homeDcId)
     }
 }

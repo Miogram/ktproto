@@ -12,9 +12,7 @@ import cn.ellerotta.ktproto.api.types.auth.LoginToken
 import cn.ellerotta.ktproto.api.types.auth.LoginTokenMigrateTo
 import cn.ellerotta.ktproto.api.types.auth.LoginTokenSuccess
 import cn.ellerotta.ktproto.api.types.auth.TypeLoginToken
-import cn.ellerotta.ktproto.session.MigrateException
 import cn.ellerotta.ktproto.session.MtProtoException
-import cn.ellerotta.ktproto.session.RpcException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -59,15 +57,9 @@ public fun TelegramClient.qrLogin(exceptIds: List<Long> = emptyList()): Flow<QrL
                     answer = invoke(ExportLoginToken(config.apiId, config.apiHash, exceptIds))
                 }
                 is LoginTokenMigrateTo -> {
-                    // the home dc moves once the named dc answered, so one that cannot be reached is not stored
-                    answer = try {
-                        invokeOn(current.dcId, ImportLoginToken(current.token))
-                    } catch (e: RpcException) {
-                        // SESSION_PASSWORD_NEEDED: checkPassword goes on there
-                        if (e !is MigrateException) setHomeDc(current.dcId)
-                        throw e
-                    }
-                    setHomeDc(current.dcId)
+                    // the home dc moves once the named dc answered, also with an error such as SESSION_PASSWORD_NEEDED,
+                    // for checkPassword to go on there; a dc that cannot be reached or a flood wait held back locally is not stored
+                    answer = invokeOn(current.dcId, ImportLoginToken(current.token), TelegramClient.Kind.Main, movesHome = true)
                     if (answer is LoginTokenMigrateTo) throw MtProtoException("login token migrated twice")
                 }
                 is LoginTokenSuccess -> {
