@@ -105,8 +105,9 @@ public class PeerCache(
     private data class Context(val peer: TypePeer, val msgId: Int)
 
     private val lock = Any()
-    private val users = HashMap<Long, Entry>()
-    private val channels = HashMap<Long, Entry>()
+    // in the order they were first learned; past MAX_PEERS the oldest goes
+    private val users = LinkedHashMap<Long, Entry>()
+    private val channels = LinkedHashMap<Long, Entry>()
     private val byUsername = HashMap<String, Entry>()
     private val byPhone = HashMap<String, Entry>()
     private var owner: Long? = null
@@ -244,7 +245,7 @@ public class PeerCache(
         }
     }
 
-    private fun learn(value: Any?) {
+    internal fun learn(value: Any?) {
         val self = client.userId ?: return
         when (value) {
             // messages.importChatInvite and channels.joinChannel wrap the updates of a join
@@ -335,9 +336,21 @@ public class PeerCache(
         is PeerChannel -> channels[peer.channelId]?.fullHash?.let { InputPeerChannel(peer.channelId, it) }
     }
 
+    /** the entry of [id] in [map], a new one if unknown; what a server sends cannot grow the cache past [MAX_PEERS] a kind */
+    private fun entryOf(map: LinkedHashMap<Long, Entry>, channel: Boolean, id: Long): Entry = map[id] ?: run {
+        changed = true
+        if (map.size >= MAX_PEERS) {
+            val oldest = map.values.first()
+            map.remove(oldest.id)
+            oldest.usernames.forEach { if (byUsername[it] === oldest) byUsername.remove(it) }
+            oldest.phone?.let { if (byPhone[it] === oldest) byPhone.remove(it) }
+        }
+        Entry(channel = channel, id = id).also { map[id] = it }
+    }
+
     private fun rememberUser(user: TypeUser) {
         if (user !is User) return
-        val entry = users.getOrPut(user.id) { changed = true; Entry(channel = false, id = user.id) }
+        val entry = entryOf(users, channel = false, user.id)
         // https://core.telegram.org/constructor/user: a min access hash only replaces a min one or none
         val phone = user.phone
         val minHash = user.min && (phone == null || phone.isNotEmpty())
@@ -352,7 +365,7 @@ public class PeerCache(
     private fun rememberChat(chat: TypeChat) {
         when (chat) {
             is Channel -> {
-                val entry = channels.getOrPut(chat.id) { changed = true; Entry(channel = true, id = chat.id) }
+                val entry = entryOf(channels, channel = true, chat.id)
                 chat.accessHash?.let { hash -> if (!chat.min || entry.accessHash == null || entry.minHash) setHash(entry, hash, chat.min) }
                 if (!chat.min || entry.min) {
                     setMin(entry, chat.min)
@@ -360,18 +373,18 @@ public class PeerCache(
                 }
             }
             is ChannelForbidden -> {
-                val entry = channels.getOrPut(chat.id) { changed = true; Entry(channel = true, id = chat.id) }
+                val entry = entryOf(channels, channel = true, chat.id)
                 setHash(entry, chat.accessHash, minHash = false)
                 setMin(entry, false)
             }
             // communities are addressed as InputChannel with their id (communities.*, inputNotifyCommunity)
             is Community -> {
-                val entry = channels.getOrPut(chat.id) { changed = true; Entry(channel = true, id = chat.id) }
+                val entry = entryOf(channels, channel = true, chat.id)
                 chat.accessHash?.let { hash -> if (!chat.min || entry.accessHash == null || entry.minHash) setHash(entry, hash, chat.min) }
                 if (!chat.min || entry.min) setMin(entry, chat.min)
             }
             is CommunityForbidden -> {
-                val entry = channels.getOrPut(chat.id) { changed = true; Entry(channel = true, id = chat.id) }
+                val entry = entryOf(channels, channel = true, chat.id)
                 chat.accessHash?.let { setHash(entry, it, minHash = false) }
                 setMin(entry, false)
             }
@@ -556,16 +569,19 @@ public class PeerCache(
     private fun restore(saved: Saved) {
         reset(saved.owner)
         for (entry in saved.entries) {
-            (if (entry.channel) channels else users)[entry.id] = entry
+            val map = if (entry.channel) channels else users
+            if (map.size >= MAX_PEERS) continue
+            map[entry.id] = entry
             entry.usernames.forEach { byUsername[it] = entry }
             entry.phone?.let { byPhone[it] = entry }
         }
         savedVersion = version
     }
 
-    private companion object {
+    internal companion object {
         const val FORMAT_VERSION = 1
         const val SAVE_INTERVAL = 1_000L
+        const val MAX_PEERS = 100_000
         const val CHANNEL = 1
         const val HAS_HASH = 2
         const val MIN_HASH = 4

@@ -7,6 +7,7 @@ import cn.ellerotta.ktproto.api.functions.communities.GetJoinedCommunities
 import cn.ellerotta.ktproto.api.functions.messages.GetDialogs
 import cn.ellerotta.ktproto.api.functions.messages.GetHistory
 import cn.ellerotta.ktproto.api.functions.messages.ImportChatInvite
+import cn.ellerotta.ktproto.api.types.User
 import cn.ellerotta.ktproto.api.types.ChatPhotoEmpty
 import cn.ellerotta.ktproto.api.types.CodeSettings
 import cn.ellerotta.ktproto.api.types.Community
@@ -43,6 +44,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -289,6 +291,21 @@ class PeerCacheTest {
         client.invoke(ImportChatInvite("join"))
         assertEquals(InputPeerChannel(300, 300 * 11), peers.inputPeer(PeerChannel(300)))
         peers.close()
+        client.close()
+    }
+
+    @Test
+    fun aServerCannotGrowTheCachePastItsLimit() = test { cluster ->
+        // security review 11-18, L16: the oldest peer goes once the limit is reached
+        val client = loggedIn(cluster)
+        val cache = PeerCache(client)
+        val limit = PeerCache.MAX_PEERS
+        cache.learn(List(limit + 1) { User(id = 1_000_000L + it, accessHash = 7L + it, username = "u$it") })
+        assertNull(cache.inputUser(1_000_000L), "the first learned went")
+        assertNull(cache.inputPeerByUsername("u0"))
+        assertNotNull(cache.inputPeerByUsername("u1"))
+        assertNotNull(cache.inputUser(1_000_000L + limit))
+        assertNotNull(cache.inputUser(1_000_001L))
         client.close()
     }
 }

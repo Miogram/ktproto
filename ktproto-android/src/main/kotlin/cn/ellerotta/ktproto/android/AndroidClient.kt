@@ -52,14 +52,22 @@ public fun androidSessionStorage(
  * update state file `ktproto/<name>.updates` next to the session, for
  * [cn.ellerotta.ktproto.client.UpdatesManager]. it holds the ids and access hashes of the
  * account's channels, so [encrypted] files use aes-256-gcm under their own keystore key
- * `ktproto-updates-<name>`; a plaintext file of an older version is encrypted on the first load
+ * `ktproto-updates-<name>`. a plaintext file of an older version loads as no state, so the next
+ * start asks telegram for its state, unless [migratePlaintext] is set: then it is encrypted on the
+ * first load. a writer of the app's files could otherwise plant a state that hides updates, so
+ * only an app that stored plaintext states before should turn it on, and only until its users moved
  */
-public fun androidUpdateStateStorage(context: Context, name: String = "default", encrypted: Boolean = true): UpdateStateStorage {
+public fun androidUpdateStateStorage(
+    context: Context,
+    name: String = "default",
+    encrypted: Boolean = true,
+    migratePlaintext: Boolean = false,
+): UpdateStateStorage {
     val session = sessionFile(context.noBackupFilesDir, name)
     val file = File(session.parentFile, "$name.updates")
     if (!encrypted) return FileUpdateStateStorage(file)
     val key by lazy { androidKeystoreKey("ktproto-updates-$name") }
-    return EncryptedUpdateStateStorage(file, migratePlaintext = true) { key }
+    return EncryptedUpdateStateStorage(file, migratePlaintext) { key }
 }
 
 /**

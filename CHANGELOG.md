@@ -9,12 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- android: `androidUpdateStateStorage(migratePlaintext)`; a plaintext update state file is no longer migrated unless asked (journal 0168)
 - session: `FloodWaitException.local`, true for the error the client makes for the rest of an earlier wait without asking the server (journal 0167)
 - client: `StorageUnavailableException`, thrown by the encrypted storages when the key store fails instead of loading as no session (journal 0166)
 - docs: the security review of 18 november 2026 in `docs/11-18-sec-review.md`: no high, 3 medium and 27 low findings, each with a box for its fix (journal 0160)
 
 ### Fixed
 
+- client: a local update state ahead of the server's is replaced by the server's at the periodic state check; the updates manager follows at most 10,000 channels and queues at most 4,096 pushes, and the peer cache keeps at most 100,000 users and channels (security review 11-18, L15, L16, journal 0168)
 - client: a flood wait the client made itself no longer moves the home dc during `qrLogin`; the built-in addresses are dialed after the server's, so a list of dead addresses no longer strands the session; the config's lifetime is measured on the device's clock, so a clock ahead of the server's no longer fetches it every second; flood waits that add up past `Int.MAX_VALUE` seconds fail the call (security review 11-18, L13, L14, L17, L18, journal 0167)
 - client: a key store error no longer reads as "no session" and so no longer makes the client replace a stored login; temporary copies a killed process left are deleted (by a logout at once); `SessionStorage.applyDcUpdate` shares the client's save lock and goes through a running client; a logout drops the stored config with the user's `autologin_token` (security review 11-18, L1, L19, L20, L21, journal 0166)
 - codegen, client: `toString` hides cdn file keys and ivs, invite hashes and links, slugs, bot start parameters and payloads, url auth match codes, channel access hashes in `UpdateState`, the texts of a `PushNotification`, and the start parameters, invoice slugs and passport parameters of links (security review 11-18, L22 and L23, journal 0165)

@@ -119,12 +119,13 @@ paths are from the repository's root; client files are under
 - [x] **L14** `TelegramClient.kt:612`: the server's dc options replace the stored list with no
   fallback to the built-in addresses; a bad list makes the session useless until storage is
   cleared. trigger: a hostile home dc
-- [ ] **L15** `UpdatesManager.kt:516-534`, `ktproto-android/…/AndroidClient.kt:62`: a local pts
+- [x] **L15** `UpdatesManager.kt:516-534`, `ktproto-android/…/AndroidClient.kt:62`: a local pts
   ahead of the server's is never corrected, so later updates are dropped as duplicates; android
   always accepts a plaintext update-state file. trigger: a hostile server, or a writer of the app's
   files
-- [ ] **L16** `UpdatesManager.kt:201`, `PeerCache.kt:108-111`: the updates inbox, the channel map
-  and the peer cache grow without bound and are persisted whole. trigger: a hostile server
+- [x] **L16** `UpdatesManager.kt:201`, `PeerCache.kt:108-111`: the updates inbox, the channel map
+  and the peer cache grow without bound and are persisted whole. trigger: a hostile server. L15
+  and L16 fixed: journal 0168
 - [x] **L17** `TelegramClient.kt:644-648`: with the config's `expires` in the past by the device
   clock, `help.getConfig` is fetched and the session rewritten every second. trigger: no attacker,
   a wrong device clock

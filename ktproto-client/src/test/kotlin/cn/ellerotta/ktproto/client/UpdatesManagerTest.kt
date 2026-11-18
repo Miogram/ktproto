@@ -549,6 +549,18 @@ class UpdatesManagerTest {
     }
 
     @Test
+    fun aLocalStateAheadOfTheServersIsCorrectedByTheStateCheck() = test(
+        // security review 11-18, L15: a stored pts far ahead drops every update up to it as seen
+        storage = InMemoryUpdateStateStorage(UpdateState(pts = 100_000, qts = 0, date = 1_700_000_000, seq = 0)),
+        stateCheckMillis = 500,
+    ) { h ->
+        withTimeout(10_000) { h.manager.state.first { it?.pts == h.updates.pts } }
+        withTimeout(5_000) { while (h.next() != UpdateEvent.Resync) continue }
+        h.updates.message(7, "after", container = true)
+        assertEquals(listOf("after"), withTimeout(5_000) { h.texts(1) })
+    }
+
+    @Test
     fun thePeriodicStateCheckWithNothingMissedSendsOnlyGetState() = test(stateCheckMillis = 500) { h ->
         val states = h.updates.stateRequests.get()
         val saved = h.manager.state.value
