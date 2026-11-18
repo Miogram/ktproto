@@ -7,7 +7,10 @@ pluginManagement {
 
 dependencyResolutionManagement {
     repositories {
-        mavenLocal()
+        exclusiveContent {
+            forRepository { mavenLocal() }
+            filter { includeGroup("cn.ellerotta.ktproto") }
+        }
         mavenCentral()
     }
 }

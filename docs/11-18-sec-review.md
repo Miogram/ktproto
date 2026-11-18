@@ -146,7 +146,7 @@ paths are from the repository's root; client files are under
 
 ### build and ci
 
-- [ ] **L24** `samples/maven-consumer/settings.gradle.kts:10`, `README.md:72-74`:
+- [x] **L24** (fixed, journal 0184) `samples/maven-consumer/settings.gradle.kts:10`, `README.md:72-74`:
   `cn.ellerotta.ktproto` resolves through `mavenLocal()` and then maven central with no content
   filter. trigger: whoever can publish under that group
 - [ ] **L25** `.github/workflows/ci.yml:37-39`: the api id and hash are job-wide, so they reach every

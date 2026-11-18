@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - client: `SecretChats.discard` and `delete` wipe the chat's keys and messages before `messages.discardEncryption`, so a server error or no network leaves nothing behind; a discard the server did not hear of is stored and told on the next `start` or `flush`, a delete forgets the chat anyway and throws; the stored chat format is 3 (review L2, journal 0171)
 - client: secret chat messages that come before the `updateEncryption` making their chat ready, as a difference orders them, are stored with the waiting chat and handled once it is ready instead of dropped and acknowledged; the stored chat format is 4 (review L3, journal 0172)
 - client: `ChannelUpdateState.toString` hides the access hash, `PushNotification.toString` prints `loc_args` as a count and hides `message`, `custom` and `raw`, and `TelegramLink.Username`, `MainWebApp`, `WebApp` and `AttachMenu` hide the bot start parameters (review L23, journal 0183)
+- build: `samples/maven-consumer` and the install section of README take `mavenLocal()` only for the group `cn.ellerotta.ktproto` (`exclusiveContent`), so maven central cannot serve that group and maven local nothing else (review L24, journal 0184)
 
 ## [0.4.7] - 2026-11-13
 

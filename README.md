@@ -70,10 +70,27 @@ scripts/check-all.sh            # everything: coverage, r8 proof, integration te
 ## install
 
 every `ktproto-*` module publishes to maven local (`./gradlew publishToMavenLocal`, jar or aar,
-sources jar, pom); add `mavenLocal()` to the repositories and depend on
+sources jar, pom); add `mavenLocal()` for the group `cn.ellerotta.ktproto` only and depend on
 `cn.ellerotta.ktproto:ktproto-android:0.4.7` (or `ktproto-client` on the jvm,
-`ktproto-testing` for the fake dcs). `scripts/check-published.sh` builds
-`samples/maven-consumer` against the published artifacts only. or use it as an included build:
+`ktproto-testing` for the fake dcs). the project is not on maven central, so without the filter
+anyone who publishes that group there, or anything else in `~/.m2`, could be picked up:
+
+```kotlin
+// settings.gradle.kts of your app
+dependencyResolutionManagement {
+    repositories {
+        exclusiveContent {
+            forRepository { mavenLocal() }
+            filter { includeGroup("cn.ellerotta.ktproto") }
+        }
+        google()
+        mavenCentral()
+    }
+}
+```
+
+`scripts/check-published.sh` builds `samples/maven-consumer` (with the same filter) against the
+published artifacts only. or use it as an included build:
 
 ```kotlin
 // settings.gradle.kts of your app
