@@ -806,9 +806,10 @@ public class SecretChats(
     /**
      * gives [message] the next sequence numbers, encrypts it with the key in use and keeps it until
      * the other side confirms it; the oldest sent ones go past [MAX_UNCONFIRMED] or
-     * [MAX_UNCONFIRMED_BYTES]. under the chat's lock
+     * [MAX_UNCONFIRMED_BYTES]. stores the chat unless the caller does with the rest of its step
+     * ([save] false). under the chat's lock
      */
-    private suspend fun enqueue(chat: Chat, message: TypeDecryptedMessage, file: TypeInputEncryptedFile?, silent: Boolean, reply: Boolean = false): Outgoing {
+    private suspend fun enqueue(chat: Chat, message: TypeDecryptedMessage, file: TypeInputEncryptedFile?, silent: Boolean, reply: Boolean = false, save: Boolean = true): Outgoing {
         val record = chat.record
         val seq = record.outSeq++
         val x = record.xOut()
@@ -828,7 +829,7 @@ public class SecretChats(
             record.outgoing.remove(oldest)
             bytes -= oldest.payload.size + oldest.file.size
         }
-        save(chat)
+        if (save) save(chat)
         return outgoing
     }
 
@@ -842,13 +843,13 @@ public class SecretChats(
     /**
      * like [sendService] while handling updates: it goes out in the background, a failed send waits
      * for the next one. [MAX_UNSENT_REPLIES] waiting already abort the chat instead, so the other
-     * side cannot grow the queue while sends lag
+     * side cannot grow the queue while sends lag. [save] as for [enqueue]
      */
-    private suspend fun sendServiceQuietly(chat: Chat, action: TypeDecryptedMessageAction) {
+    private suspend fun sendServiceQuietly(chat: Chat, action: TypeDecryptedMessageAction, save: Boolean = true) {
         if (chat.record.outgoing.count { it.reply && !it.sent } >= MAX_UNSENT_REPLIES) {
             return abort(chat, "$MAX_UNSENT_REPLIES protocol replies wait to go out")
         }
-        enqueue(chat, DecryptedMessageService(random.nextLong(), action), null, false, reply = true)
+        enqueue(chat, DecryptedMessageService(random.nextLong(), action), null, false, reply = true, save = save)
         schedule(chat)
     }
 
@@ -1173,7 +1174,9 @@ public class SecretChats(
         }
     }
 
-    // re-keying, https://core.telegram.org/api/end-to-end/pfs
+    // re-keying, https://core.telegram.org/api/end-to-end/pfs. each step is stored in one write, the new stage with the message
+    // that announces it: a crash between two writes would leave a stage the other side never hears of, or a sent commit without
+    // the switch to its key, and no timeout ends either
 
     /** starts re-keying chat [chatId] now unless one is already running; it also starts by itself after 100 messages or a week */
     public suspend fun rekey(chatId: Int) {
@@ -1194,7 +1197,6 @@ public class SecretChats(
         val exchangeId = random.nextLong()
         val (a, gA) = SecretChatDh.newExponent(record.g, record.prime, ByteArray(0), random)
         record.rekey = Rekey(exchangeId, Rekey.REQUESTED, a, ByteArray(0), 0)
-        save(chat)
         sendServiceQuietly(chat, DecryptedMessageActionRequestKey(exchangeId, gA))
     }
 
@@ -1207,7 +1209,7 @@ public class SecretChats(
             when {
                 current.exchangeId > action.exchangeId -> return
                 current.exchangeId == action.exchangeId -> return endRekey(chat)
-                else -> endRekey(chat)
+                else -> endRekey(chat, save = false)
             }
         }
         val (b, gB) = SecretChatDh.newExponent(record.g, record.prime, ByteArray(0), random)
@@ -1221,7 +1223,6 @@ public class SecretChats(
         }
         val fingerprint = SecretChatCrypto.keyFingerprint(key)
         record.rekey = Rekey(action.exchangeId, Rekey.ACCEPTED, ByteArray(0), key, fingerprint)
-        save(chat)
         sendServiceQuietly(chat, DecryptedMessageActionAcceptKey(action.exchangeId, gB, fingerprint))
     }
 
@@ -1233,18 +1234,18 @@ public class SecretChats(
             SecretChatDh.sharedKey(action.gB, current.exponent, record.prime)
         } catch (_: SecurityCheckException) {
             log("chat ${record.id}: re-keying g_b failed the checks")
-            endRekey(chat)
+            endRekey(chat, save = false)
             return sendServiceQuietly(chat, DecryptedMessageActionAbortKey(action.exchangeId))
         }
         val fingerprint = SecretChatCrypto.keyFingerprint(key)
         if (fingerprint != action.keyFingerprint) {
             key.fill(0)
             log("chat ${record.id}: re-keying fingerprint mismatch")
-            endRekey(chat)
+            endRekey(chat, save = false)
             return sendServiceQuietly(chat, DecryptedMessageActionAbortKey(action.exchangeId))
         }
         // the commit is the last message under the old key (encrypted as it is queued), everything after it uses the new one
-        sendServiceQuietly(chat, DecryptedMessageActionCommitKey(action.exchangeId, fingerprint))
+        sendServiceQuietly(chat, DecryptedMessageActionCommitKey(action.exchangeId, fingerprint), save = false)
         if (record.state != SecretChatState.Ready) return key.fill(0)
         switchKey(chat, key)
     }
@@ -1254,14 +1255,14 @@ public class SecretChats(
         val current = record.rekey
         if (current == null || current.stage != Rekey.ACCEPTED || current.exchangeId != action.exchangeId) return
         if (current.fingerprint != action.keyFingerprint) return abort(chat, "re-keying commit names another key")
-        switchKey(chat, current.key)
+        switchKey(chat, current.key, save = false)
         if (record.held.isEmpty()) forgetOldKey(record)
         // the other side drops the old key once something arrives under the new one
         sendServiceQuietly(chat, DecryptedMessageActionNoop)
     }
 
-    /** the new [key] takes over, the old one stays until no message can need it */
-    private suspend fun switchKey(chat: Chat, key: ByteArray) {
+    /** the new [key] takes over, the old one stays until no message can need it; [save] as for [enqueue] */
+    private suspend fun switchKey(chat: Chat, key: ByteArray, save: Boolean = true) {
         val record = chat.record
         record.oldKey.fill(0)
         record.oldKey = record.key
@@ -1272,15 +1273,15 @@ public class SecretChats(
         record.keySince = now()
         record.rekey?.exponent?.fill(0)
         record.rekey = null
-        save(chat)
+        if (save) save(chat)
         log("chat ${record.id}: re-keyed")
     }
 
-    private suspend fun endRekey(chat: Chat) {
+    private suspend fun endRekey(chat: Chat, save: Boolean = true) {
         val record = chat.record
         record.rekey?.let { it.exponent.fill(0); it.key.fill(0) }
         record.rekey = null
-        save(chat)
+        if (save) save(chat)
     }
 
     private fun forgetOldKey(record: SecretChatRecord) {

@@ -221,7 +221,11 @@ see [decisions/](decisions/) for ADRs
   unknown chat waits for a `request` still adding its chat
 - re-keying starts by itself on either side once a key has more than 100 uses (encrypted plus
   decrypted) or is a week old: both sides count the same messages, so they often ask at once,
-  which the concurrent rule of the pfs page settles
+  which the concurrent rule of the pfs page settles. each step is stored in one write, the new
+  stage together with the message that announces it, the queued commit together with the switch
+  to the new key (journal 0176, review of 18 november L7): a crash between two writes left a stage
+  the other side never heard of, or a commit without the switch, which desynced the chat with no
+  timeout to end it
 - a log out (`AuthorizationChanged(null)`) clears every chat: their keys belonged to the
   authorization
 

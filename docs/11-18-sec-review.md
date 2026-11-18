@@ -82,7 +82,7 @@ paths are from the repository's root; client files are under
   for the life of the process. trigger: the server together with a chat member
 - [x] **L6** (fixed, journal 0175) `secret/SecretChats.kt:639`: discarded chats pile up as records and files, and 16
   undecided requests silently block every later one. trigger: any user who can send chat requests
-- [ ] **L7** `secret/SecretChats.kt:1085-1086`: a re-keying step is stored in two writes; a crash
+- [x] **L7** (fixed, journal 0176) `secret/SecretChats.kt:1085-1086`: a re-keying step is stored in two writes; a crash
   between them desyncs the chat silently and no timeout recovers it. trigger: a crash in a narrow
   window
 - [ ] **L8** `ktproto-crypto/…/SecretChatCrypto.kt:55`, `:76`: each encrypted or decrypted message
