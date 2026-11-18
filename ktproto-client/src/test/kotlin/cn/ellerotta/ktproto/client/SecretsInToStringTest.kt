@@ -45,4 +45,33 @@ class SecretsInToStringTest {
         assertEquals(TelegramLink.LoginCode("12345"), TelegramLink.LoginCode("12345"))
         assertFalse(TelegramLink.LoginCode("12345") == TelegramLink.LoginCode("54321"))
     }
+
+    @Test
+    fun startParametersChannelAccessHashesAndPushTextsAreHidden() {
+        val links = listOf(
+            TelegramLink.Username("bot", start = "ref_s3cret", startGroup = "") to
+                "Username(username=bot, text=null, profile=false, start=<hidden>, startGroup=<hidden>, startChannel=false, admin=[])",
+            TelegramLink.Username("durov") to
+                "Username(username=durov, text=null, profile=false, start=null, startGroup=null, startChannel=false, admin=[])",
+            TelegramLink.MainWebApp("bot", "s3cret", "compact") to "MainWebApp(bot=bot, startParameter=<hidden>, mode=compact)",
+            TelegramLink.WebApp("bot", "app", "s3cret") to "WebApp(bot=bot, appName=app, startParameter=<hidden>, mode=null)",
+            TelegramLink.AttachMenu("bot", "s3cret", setOf("users")) to
+                "AttachMenu(bot=bot, startParameter=<hidden>, choose=[users], chatUsername=null, chatPhone=null)",
+        )
+        for ((link, text) in links) assertEquals(text, link.toString())
+
+        val state = UpdateState(pts = 1, qts = 2, date = 3, seq = 4, channels = mapOf(10L to ChannelUpdateState(5, -8_765_432_109_876L)))
+        assertEquals("UpdateState(pts=1, qts=2, date=3, seq=4, channels={10=ChannelUpdateState(pts=5, accessHash=<hidden>)})", state.toString())
+        assertEquals("ChannelUpdateState(pts=5, accessHash=null)", ChannelUpdateState(5, null).toString())
+
+        val push = PushNotification(
+            locKey = "MESSAGE_TEXT", locArgs = listOf("Ann Lee", "meet at 8"), userId = 1, fromId = 2, chatId = null, channelId = null,
+            msgId = 3, messages = emptyList(), maxId = null, chatFromId = null, topMsgId = null, mention = false, silent = true,
+            badge = 4, sound = "default", message = "Ann Lee: meet at 8",
+            custom = mapOf("from_id" to "2"), raw = mapOf("loc_args" to listOf("Ann Lee", "meet at 8")),
+        ).toString()
+        assertContains(push, "locKey=MESSAGE_TEXT, locArgs=<2 hidden>, userId=1, fromId=2")
+        assertContains(push, "message=<hidden>, custom=<hidden>, raw=<hidden>")
+        for (secret in listOf("Ann", "meet")) assertFalse(secret in push, push)
+    }
 }

@@ -468,7 +468,10 @@ there and writes its decision here
 - since journal 0182 (review L22 of 18 november) generated `toString` hides `encryption_key` and
   `encryption_iv` (the key of a cdn file), `codes` (login codes), `start_param`, `receipt`, `slug`
   and every `*_slug`, and `hash` when it is a `string` (invite and confirmation hashes; the
-  `hash:long` of cached lists stays)
+  `hash:long` of cached lists stays); since journal 0183 (review L23) the hand-written
+  `ChannelUpdateState` hides its access hash, `PushNotification` prints its `loc_args` as a count
+  and hides `message`, `custom` and `raw`, and the bot and mini app links of `TelegramLink` hide
+  their start parameters
 - the home dc is stored only after a call on it worked (journal 0151): a `PHONE_`, `NETWORK_` or
   `USER_MIGRATE_X` and qr login's `auth.loginTokenMigrateTo` used to store the named dc before the
   dial, so a dc without an address (`NETWORK_MIGRATE_999`) left a session that failed every call,

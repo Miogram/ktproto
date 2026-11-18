@@ -9,7 +9,8 @@ import java.util.Base64
  * a telegram deep link (`tg:` uris, `t.me`, `telegram.me` and `telegram.dog` links), read by
  * [parseTelegramLink]. nothing here touches the network: usernames, hashes and slugs still have
  * to be resolved with the methods each link type names. `toString` hides the bearer secrets (invite
- * hashes and slugs, tokens, login codes, gift codes, proxy secrets and passwords), so a link in a log does not carry them
+ * hashes and slugs, tokens, login codes, gift codes, proxy secrets and passwords) and the start
+ * parameters of bots and mini apps, so a link in a log does not carry them
  *
  * see https://core.telegram.org/api/links
  */
@@ -38,7 +39,11 @@ public sealed interface TelegramLink {
         val startGroup: String? = null,
         val startChannel: Boolean = false,
         val admin: Set<String> = emptySet(),
-    ) : TelegramLink
+    ) : TelegramLink {
+        override fun toString(): String =
+            "Username(username=$username, text=$text, profile=$profile, start=${hidden(start)}, startGroup=${hidden(startGroup)}, " +
+                "startChannel=$startChannel, admin=$admin)"
+    }
 
     /** the direct messages of a channel, see https://core.telegram.org/api/links#monoforum-links */
     public data class Monoforum(val username: String) : TelegramLink
@@ -205,10 +210,14 @@ public sealed interface TelegramLink {
     }
 
     /** the main mini app of a bot, see https://core.telegram.org/api/links#main-mini-app-links */
-    public data class MainWebApp(val bot: String, val startParameter: String? = null, val mode: String? = null) : TelegramLink
+    public data class MainWebApp(val bot: String, val startParameter: String? = null, val mode: String? = null) : TelegramLink {
+        override fun toString(): String = "MainWebApp(bot=$bot, startParameter=${hidden(startParameter)}, mode=$mode)"
+    }
 
     /** a direct link mini app, see https://core.telegram.org/api/links#direct-mini-app-links */
-    public data class WebApp(val bot: String, val appName: String, val startParameter: String? = null, val mode: String? = null) : TelegramLink
+    public data class WebApp(val bot: String, val appName: String, val startParameter: String? = null, val mode: String? = null) : TelegramLink {
+        override fun toString(): String = "WebApp(bot=$bot, appName=$appName, startParameter=${hidden(startParameter)}, mode=$mode)"
+    }
 
     /**
      * a bot attachment or side menu entry, opened in the chat of [chatUsername] or [chatPhone]
@@ -222,7 +231,10 @@ public sealed interface TelegramLink {
         val choose: Set<String> = emptySet(),
         val chatUsername: String? = null,
         val chatPhone: String? = null,
-    ) : TelegramLink
+    ) : TelegramLink {
+        override fun toString(): String =
+            "AttachMenu(bot=$bot, startParameter=${hidden(startParameter)}, choose=$choose, chatUsername=$chatUsername, chatPhone=$chatPhone)"
+    }
 
     /** a stars balance check, [balance] clamped to 1..10^12, see https://core.telegram.org/api/links#stars-topup-link */
     public data class StarsTopup(val balance: Long, val purpose: String? = null) : TelegramLink

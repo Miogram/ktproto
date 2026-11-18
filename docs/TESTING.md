@@ -415,7 +415,9 @@ simulated peer
   required parameters, links the page says to ignore) as null, and 20000 random strings without an exception
 - `SecretsInToStringTest` (journal 0151): `ClientConfig` hides the api hash, `TransportProxy` the
   mtproxy secret and socks5 password, `TelegramLink` login codes, tokens, invite hashes and slugs,
-  gift codes, the phone confirmation hash and proxy secrets and passwords
+  gift codes, the phone confirmation hash and proxy secrets and passwords; bot and mini app start
+  parameters, a channel's access hash in `UpdateState` and the names and texts of a
+  `PushNotification` (journal 0183)
 - `QrLoginTest` against `FakeCluster`, whose `acceptLoginToken` plays the scanning phone: a
   token accepted on the same dc, one for an account on another dc (home dc moves, the token is
   imported there), expired tokens replaced, and a cloud password checked after the scan on the
