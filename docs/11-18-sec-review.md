@@ -140,12 +140,12 @@ paths are from the repository's root; client files are under
 
 ### logs
 
-- [ ] **L22** `build-logic/…/tl/KotlinGenerator.kt:449-466`: generated `toString` still prints the
+- [x] **L22** `build-logic/…/tl/KotlinGenerator.kt:449-466`: generated `toString` still prints the
   cdn `encryption_key` and `encryption_iv`, login codes, invite hashes and gift slugs when
   request-body logging is on. trigger: a reader of logs
-- [ ] **L23** `UpdateState.kt:13`, `Push.kt:169-188`, `Links.kt:189-211`: hand-written `toString`
+- [x] **L23** `UpdateState.kt:13`, `Push.kt:169-188`, `Links.kt:189-211`: hand-written `toString`
   prints channel access hashes, push text and bot start parameters if an app logs these objects.
-  trigger: a reader of logs
+  trigger: a reader of logs. L22 and L23 fixed: journal 0165
 
 ### build and ci
 

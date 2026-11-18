@@ -6,13 +6,19 @@ import cn.ellerotta.ktproto.api.functions.auth.ImportBotAuthorization
 import cn.ellerotta.ktproto.api.functions.auth.ImportLoginToken
 import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
+import cn.ellerotta.ktproto.api.functions.messages.CheckUrlAuthMatchCode
+import cn.ellerotta.ktproto.api.functions.messages.ImportChatInvite
+import cn.ellerotta.ktproto.api.functions.messages.StartBot
 import cn.ellerotta.ktproto.api.types.Authorization
 import cn.ellerotta.ktproto.api.types.ChatInviteExported
 import cn.ellerotta.ktproto.api.types.CodeSettings
 import cn.ellerotta.ktproto.api.types.DataJSON
 import cn.ellerotta.ktproto.api.types.InputCheckPasswordSRP
 import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
+import cn.ellerotta.ktproto.api.types.InputInvoiceSlug
 import cn.ellerotta.ktproto.api.types.InputPaymentCredentials
+import cn.ellerotta.ktproto.api.types.InputPeerSelf
+import cn.ellerotta.ktproto.api.types.InputUserSelf
 import cn.ellerotta.ktproto.api.types.InputPhoneContact
 import cn.ellerotta.ktproto.api.types.Message
 import cn.ellerotta.ktproto.api.types.PasswordKdfAlgoUnknown
@@ -29,6 +35,7 @@ import cn.ellerotta.ktproto.api.types.auth.SentCodeTypeFirebaseSms
 import cn.ellerotta.ktproto.api.types.auth.SentCodeTypeSms
 import cn.ellerotta.ktproto.api.types.storage.FileJpeg
 import cn.ellerotta.ktproto.api.types.upload.File
+import cn.ellerotta.ktproto.api.types.upload.FileCdnRedirect
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -118,5 +125,21 @@ class HiddenFieldsTest {
         for (text in listOf(credentials, email, firebase)) {
             for (secret in listOf("4242", "@b.c", "01020304")) assertFalse(secret in text, text)
         }
+    }
+
+    @Test
+    fun cdnKeysInviteHashesSlugsAndStartParametersAreHidden() {
+        // security review 11-18, L22
+        val redirect = FileCdnRedirect(2, bytes, byteArrayOf(9, 9, 9, 9), byteArrayOf(8, 8, 8, 8), emptyList()).toString()
+        assertEquals("FileCdnRedirect(dcId=2, fileToken=<hidden>, encryptionKey=<hidden>, encryptionIv=<hidden>, fileHashes=[])", redirect)
+        assertEquals("ImportChatInvite(hash=<hidden>)", ImportChatInvite("AbCdEf").toString())
+        assertEquals("InputInvoiceSlug(slug=<hidden>)", InputInvoiceSlug("g1ftsl0g").toString())
+        val start = StartBot(InputUserSelf, InputPeerSelf, 1, "ref_s3cret").toString()
+        assertContains(start, "startParam=<hidden>")
+        assertFalse("ref_s3cret" in start, start)
+        assertEquals("CheckUrlAuthMatchCode(url=<hidden>, matchCode=<hidden>)", CheckUrlAuthMatchCode("https://a.b", "42").toString())
+        // a cache hash stays readable
+        assertContains(Authorization(hash = 5, deviceModel = "d", platform = "p", systemVersion = "s", apiId = 1, appName = "a", appVersion = "1",
+            dateCreated = 1, dateActive = 2, ip = "i", country = "c", region = "r").toString(), "hash=5")
     }
 }

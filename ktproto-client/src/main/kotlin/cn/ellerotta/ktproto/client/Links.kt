@@ -9,7 +9,8 @@ import java.util.Base64
  * a telegram deep link (`tg:` uris, `t.me`, `telegram.me` and `telegram.dog` links), read by
  * [parseTelegramLink]. nothing here touches the network: usernames, hashes and slugs still have
  * to be resolved with the methods each link type names. `toString` hides the bearer secrets (invite
- * hashes and slugs, tokens, login codes, gift codes, proxy secrets and passwords), so a link in a log does not carry them
+ * hashes and slugs, tokens, login codes, gift codes, invoice slugs, bot start parameters, passport
+ * parameters, proxy secrets and passwords), so a link in a log does not carry them
  *
  * see https://core.telegram.org/api/links
  */
@@ -38,7 +39,11 @@ public sealed interface TelegramLink {
         val startGroup: String? = null,
         val startChannel: Boolean = false,
         val admin: Set<String> = emptySet(),
-    ) : TelegramLink
+    ) : TelegramLink {
+        override fun toString(): String =
+            "Username(username=$username, text=$text, profile=$profile, start=${hidden(start)}, startGroup=${hidden(startGroup)}, " +
+                "startChannel=$startChannel, admin=$admin)"
+    }
 
     /** the direct messages of a channel, see https://core.telegram.org/api/links#monoforum-links */
     public data class Monoforum(val username: String) : TelegramLink
@@ -180,13 +185,17 @@ public sealed interface TelegramLink {
     }
 
     /** an invoice slug, see https://core.telegram.org/api/links#invoice-links */
-    public data class Invoice(val slug: String) : TelegramLink
+    public data class Invoice(val slug: String) : TelegramLink {
+        override fun toString(): String = "Invoice(slug=<hidden>)"
+    }
 
     /** a language pack, see https://core.telegram.org/api/links#language-pack-links */
     public data class LanguagePack(val slug: String) : TelegramLink
 
     /** a telegram passport request with its parameters, see https://core.telegram.org/api/links#telegram-passport-links */
-    public data class Passport(val parameters: Map<String, String>) : TelegramLink
+    public data class Passport(val parameters: Map<String, String>) : TelegramLink {
+        override fun toString(): String = "Passport(parameters=<keys ${parameters.keys.sorted()}>)"
+    }
 
     /** a phone ownership confirmation, see https://core.telegram.org/api/links#phone-confirmation-links */
     public data class ConfirmPhone(val phone: String, val hash: String) : TelegramLink {
@@ -205,10 +214,14 @@ public sealed interface TelegramLink {
     }
 
     /** the main mini app of a bot, see https://core.telegram.org/api/links#main-mini-app-links */
-    public data class MainWebApp(val bot: String, val startParameter: String? = null, val mode: String? = null) : TelegramLink
+    public data class MainWebApp(val bot: String, val startParameter: String? = null, val mode: String? = null) : TelegramLink {
+        override fun toString(): String = "MainWebApp(bot=$bot, startParameter=${hidden(startParameter)}, mode=$mode)"
+    }
 
     /** a direct link mini app, see https://core.telegram.org/api/links#direct-mini-app-links */
-    public data class WebApp(val bot: String, val appName: String, val startParameter: String? = null, val mode: String? = null) : TelegramLink
+    public data class WebApp(val bot: String, val appName: String, val startParameter: String? = null, val mode: String? = null) : TelegramLink {
+        override fun toString(): String = "WebApp(bot=$bot, appName=$appName, startParameter=${hidden(startParameter)}, mode=$mode)"
+    }
 
     /**
      * a bot attachment or side menu entry, opened in the chat of [chatUsername] or [chatPhone]
@@ -222,7 +235,10 @@ public sealed interface TelegramLink {
         val choose: Set<String> = emptySet(),
         val chatUsername: String? = null,
         val chatPhone: String? = null,
-    ) : TelegramLink
+    ) : TelegramLink {
+        override fun toString(): String =
+            "AttachMenu(bot=$bot, startParameter=${hidden(startParameter)}, choose=$choose, chatUsername=$chatUsername, chatPhone=$chatPhone)"
+    }
 
     /** a stars balance check, [balance] clamped to 1..10^12, see https://core.telegram.org/api/links#stars-topup-link */
     public data class StarsTopup(val balance: Long, val purpose: String? = null) : TelegramLink
@@ -258,7 +274,7 @@ public fun parseTelegramLink(url: String): TelegramLink? {
     }
 }
 
-// what toString prints for a bearer secret of a link: invite hashes, tokens, codes, proxy keys
+// what toString prints for a bearer secret of a link: invite hashes, tokens, codes, proxy keys, invoice slugs, bot start parameters
 private fun hidden(value: String?): String = if (value == null) "null" else "<hidden>"
 
 private val WEB_HOSTS = setOf("t.me", "telegram.me", "telegram.dog")

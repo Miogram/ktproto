@@ -433,7 +433,8 @@ class KotlinGenerator(
             val t = propertyType(f, owner)
             val tlName = f.param.name
             val value = when {
-                hidden(tlName) || (tlName in hiddenBytesFields && t.startsWith("kotlin.ByteArray")) -> "$runtimePackage.tlHidden(this.${f.name})"
+                hidden(tlName) || (tlName in hiddenBytesFields && t.startsWith("kotlin.ByteArray")) ||
+                    (tlName in hiddenStringFields && t.startsWith("kotlin.String")) -> "$runtimePackage.tlHidden(this.${f.name})"
                 tlName in maskedPhones && t.startsWith("kotlin.String") -> "$runtimePackage.tlMaskPhone(this.${f.name})"
                 t.startsWith("kotlin.ByteArray") -> "$runtimePackage.tlBytesToString(this.${f.name})"
                 t.startsWith("kotlin.collections.List<kotlin.ByteArray>") -> "$runtimePackage.tlBytesListToString(this.${f.name})"
@@ -457,13 +458,18 @@ class KotlinGenerator(
         "bytes", "file_reference", "data", "hint", "email_unconfirmed_pattern", "login_email_pattern", "email_pattern",
         "link", "url", "access_hash", "ip", "message", "caption", "file_name", "first_name", "last_name", "title",
         "address", "lat", "long", "venue_id", "thumb", "performer", "waveform",
+        "encryption_key", "encryption_iv", "invite_hash", "chat_invite_hash", "invite_link", "start_param",
+        "payload", "bot_payload", "digital_credential_payload", "match_code", "match_codes", "beginning", "receipt",
     )
+
+    // bearer strings by name only as text: `hash:string` is an invite or confirmation hash, `hash:long` a cache key
+    private val hiddenStringFields = setOf("hash")
 
     // file keys and ivs of secret chat media, hidden only as bytes: the api's `key:string` fields are names
     private val hiddenBytesFields = setOf("key", "iv", "random_bytes")
 
     private fun hidden(name: String) =
-        name in hiddenFields || name.endsWith("token") || name.endsWith("tokens") || name.endsWith("secret")
+        name in hiddenFields || name.endsWith("token") || name.endsWith("tokens") || name.endsWith("secret") || name.endsWith("slug")
 
     private val maskedPhones = setOf("phone", "phone_number")
 

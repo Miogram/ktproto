@@ -186,6 +186,13 @@ public data class PushNotification(
     val custom: Map<String, Any?>,
     val raw: Map<String, Any?>,
 ) {
+    // the texts, names and the json carry message contents: only their sizes and keys are printed
+    override fun toString(): String =
+        "PushNotification(locKey=$locKey, locArgs=<${locArgs.size} hidden>, userId=$userId, fromId=$fromId, chatId=$chatId, " +
+            "channelId=$channelId, msgId=$msgId, messages=$messages, maxId=$maxId, chatFromId=$chatFromId, topMsgId=$topMsgId, " +
+            "mention=$mention, silent=$silent, badge=$badge, sound=$sound, message=${if (message == null) "null" else "<hidden>"}, " +
+            "custom=<keys ${custom.keys.sorted()}>, raw=<keys ${raw.keys.sorted()}>)"
+
     public companion object {
         /** bytes of the secret passed to `account.registerDevice` */
         public const val SECRET_SIZE: Int = 256

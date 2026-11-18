@@ -9,8 +9,10 @@ import java.io.File
 import java.security.GeneralSecurityException
 import javax.crypto.SecretKey
 
-/** pts and access hash of a channel the account follows */
-public data class ChannelUpdateState(val pts: Int, val accessHash: Long?)
+/** pts and access hash of a channel the account follows; `toString` hides the access hash */
+public data class ChannelUpdateState(val pts: Int, val accessHash: Long?) {
+    override fun toString(): String = "ChannelUpdateState(pts=$pts, accessHash=${if (accessHash == null) "null" else "<hidden>"})"
+}
 
 /**
  * where the account is in the update sequence, see https://core.telegram.org/api/updates
