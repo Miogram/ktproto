@@ -153,7 +153,7 @@ paths are from the repository's root; client files are under
   action step and any pushed ref. trigger: a collaborator with write access, or a compromised action
 - [ ] **L26** `integration-tests/build.gradle.kts:32-35`: the api hash goes in as a jvm system
   property, visible on the process's command line. trigger: a local user on a shared build machine
-- [ ] **L27** `scripts/update_deps.py:444`, `:291`: the new wrapper checksum is written without
+- [x] **L27** (fixed, journal 0186) `scripts/update_deps.py:444`, `:291`: the new wrapper checksum is written without
   checking it is 64 hex characters. trigger: a compromised download origin
 
 ## earlier review

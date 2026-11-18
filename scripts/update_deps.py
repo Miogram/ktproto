@@ -284,7 +284,18 @@ def rewrite_catalog(text, changes):
     return "".join(out)
 
 
+def wrapper_sha(body):
+    """the sha-256 in a downloaded `.sha256` file, or None for anything that is not 64 hex digits"""
+    try:
+        text = body.decode("ascii").strip().lower()
+    except UnicodeDecodeError:
+        return None
+    return text if re.fullmatch(r"[0-9a-f]{64}", text) else None
+
+
 def rewrite_wrapper(text, old, new, sha=None):
+    if sha is not None and not re.fullmatch(r"[0-9a-f]{64}", sha):
+        raise ValueError(f"not a sha-256: {sha!r}")
     text = re.sub(r"(distributionUrl=.*gradle-)" + re.escape(old) + r"(-(?:bin|all)\.zip)",
                   lambda m: m.group(1) + new + m.group(2), text)
     if sha:
@@ -339,7 +350,18 @@ def self_test():
     props = "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.8.0-bin.zip\n"
     if rewrite_wrapper(props, "9.8.0", "9.9.0") != props.replace("9.8.0", "9.9.0"):
         bad.append("wrapper rewrite")
-    total = len(ORDER) - 1 + len(EQUAL) + len(PICKS) + 2
+    sha = "ab" * 32
+    shas = [(f"{sha}\n".encode(), sha), (sha.upper().encode(), sha), (b"ab" * 31, None), (f"{sha}0".encode(), None),
+            (f"{sha}\ndistributionUrl=x".encode(), None), (f"{sha[:-1]}g".encode(), None), (b"<html>", None), (b"\xff" * 64, None)]
+    for body, want in shas:
+        if wrapper_sha(body) != want:
+            bad.append(f"wrapper checksum {body!r}: want {want}")
+    try:
+        rewrite_wrapper("distributionSha256Sum=x\n", "9.8.0", "9.9.0", "x\ndistributionUrl=https\\://evil")
+        bad.append("wrapper rewrite took a bad checksum")
+    except ValueError:
+        pass
+    total = len(ORDER) - 1 + len(EQUAL) + len(PICKS) + 2 + len(shas) + 1
     for b in bad:
         print(f"self test: {b}", file=sys.stderr)
     if bad:
@@ -441,7 +463,10 @@ def main(argv):
             if body is None:
                 print(f"wrapper left alone: checksum {reason}", file=sys.stderr)
                 return
-            sha = body.decode().strip()
+            sha = wrapper_sha(body)
+            if sha is None:
+                print("wrapper left alone: the checksum download is not a sha-256", file=sys.stderr)
+                return
         with open(args.wrapper, "w", encoding="utf-8") as f:
             f.write(rewrite_wrapper(props, wrapper[0], wrapper[1], sha))
         print(f"updated {args.wrapper}")
