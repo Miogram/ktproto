@@ -209,3 +209,5 @@ compared on 18 november 2026 (journal 0187):
   https://services.gradle.org/versions/all, so it is a genuine gradle wrapper jar that version bumps
   did not regenerate, not a foreign one; the wrapper downloads 9.9.1 and checks it against
   `distributionSha256Sum` either way
+- regenerated with `./gradlew wrapper --gradle-version 9.9.1` (journal 0188): the jar's sha256 is now
+  the published `621008af…`, and `gradlew.bat` is 9.9.1's
