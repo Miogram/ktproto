@@ -570,6 +570,10 @@ there and writes its decision here
   a cdn that never answers `upload.getCdnFile` fails like any other cdn failure and the download
   goes on at the master dc. 30 s covers two 512 kb parts on one of four cdn sessions at 256 kb/s,
   below which a download goes back to 128 kb parts (journal 0152); a cdn slower than that only costs speed
+- schema text (journal 0180, review M3 of 18 november) goes into kdoc lines and identifiers of the
+  generated code, so `TlParser` and `scripts/update-schema.py` take only a strict tl grammar: ascii
+  names, the tl punctuation, and no `/`, `*/`, backtick, `$`, quote or backslash. a schema that
+  needs more fails the build instead of reaching the source
 
 ## blockers
 

@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - android: `androidKeystoreKey` makes the key in the tee when strongbox fails with any `ProviderException`, such as "Keystore key generation failed" on phones that report a strongbox but refuse its keys, not only with `StrongBoxUnavailableException` (journal 0159)
 
+### Security
+
+- tl: the parser and `scripts/update-schema.py` take only lines of a strict tl grammar (names `[A-Za-z_][A-Za-z0-9_]*`, no `/`, `*/`, backtick, `$`, quote or backslash), so schema text cannot end a kdoc comment or reach generated source as code (review M3, journal 0180)
+
 ## [0.4.7] - 2026-11-13
 
 ### Added

@@ -80,4 +80,31 @@ class TlParserTest {
     fun rejectsGarbage() {
         assertFailsWith<IllegalArgumentException> { TlParser.parse("this is not tl") }
     }
+
+    @Test
+    fun rejectsTextThatCouldEscapeIntoGeneratedSource() {
+        val lines = listOf(
+            "a#1 = A*/fun x() {}/**;",
+            "a#1 x:int = Vector<A>*/;",
+            "a#1 = `A`;",
+            "a#1 = A\$x;",
+            "a#1 x:string = \"A\";",
+            "a#1 `x`:int = A;",
+            "a#1 x\$y:int = A;",
+            "a#1 x:flags.0?\"int\" = A;",
+            "a#1 x:fl\$ags.0?int = A;",
+            "a#1 x:flags.32?int = A;",
+            "a#1 x:!\$X = A;",
+            "a#1 {\$X:Type} x:!X = X;",
+            "a.b.c#1 = A;",
+            "a#1 x:int = A\\u0041;",
+            "a#1 = A ;  ",
+        )
+        for (line in lines.dropLast(1)) {
+            assertFailsWith<IllegalArgumentException>(line) { TlParser.parse(line) }
+        }
+        assertEquals(listOf("a"), TlParser.parse(lines.last()).constructors.map { it.name })
+        // the part after `//` is a comment and never reaches the output
+        assertEquals("a#1 = A;", TlParser.parse("a#1 = A; // */ `\$\"").constructors.single().line)
+    }
 }

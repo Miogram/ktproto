@@ -5,6 +5,12 @@ object TlParser {
     private val layerRegex = Regex("""^//\s*LAYER\s+(\d+)""")
     private val combinatorRegex = Regex("""^([A-Za-z_][\w.]*)(?:#([0-9a-fA-F]{1,8}))?\s*(.*?)\s*=\s*(.+?)\s*;$""")
 
+    // schema text ends up in kdoc and identifiers of generated source, so a line may hold only these characters:
+    // no `/`, `*/`, backtick, `$`, quote or backslash can reach the generated code
+    private val allowedChars = Regex("""^[A-Za-z0-9_.#:?%<>!{}\[\]* =;]*$""")
+    private val identifier = Regex("""^[A-Za-z_][A-Za-z0-9_]*$""")
+    private val qualifiedName = Regex("""^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$""")
+
     /** parses [text] */
     fun parse(text: String): TlSchema {
         var layer: Int? = null
@@ -32,26 +38,32 @@ object TlParser {
 
     /** parses one combinator line; returns null for built-in pseudo constructors */
     fun parseLine(line: String, isFunction: Boolean): TlCombinator? {
+        require(allowedChars.matches(line)) { "unexpected characters" }
         val match = combinatorRegex.matchEntire(line)
             ?: throw IllegalArgumentException("not a combinator")
         val (name, idHex, paramsText, resultText) = match.destructured
         if (idHex.isEmpty()) return null // int ? = Int; vector ...; message ...
         // vector#1cb5c415 {t:Type} # [ t ] = Vector t; is handled by the runtime
         if (name == "vector") return null
+        require(qualifiedName.matches(name)) { "bad name $name" }
         val id = idHex.toLong(16).toInt()
         val typeParams = ArrayList<String>()
         val params = ArrayList<TlParam>()
         for (token in paramsText.split(' ').filter { it.isNotBlank() }) {
             if (token.startsWith("{")) {
                 val inner = token.removePrefix("{").removeSuffix("}")
-                val (paramName, paramType) = inner.split(':', limit = 2)
-                require(paramType == "Type") { "unsupported type parameter $token" }
+                val paramName = inner.substringBefore(':')
+                val paramType = inner.substringAfter(':', "")
+                require(token.endsWith("}") && identifier.matches(paramName) && paramType == "Type") {
+                    "unsupported type parameter $token"
+                }
                 typeParams += paramName
                 continue
             }
             val colon = token.indexOf(':')
             require(colon > 0) { "unsupported parameter syntax '$token'" }
             val paramName = token.substring(0, colon)
+            require(identifier.matches(paramName)) { "bad parameter name $paramName" }
             var typeText = token.substring(colon + 1)
             var condition: TlCondition? = null
             val question = typeText.indexOf('?')
@@ -59,7 +71,10 @@ object TlParser {
                 val cond = typeText.substring(0, question)
                 val dot = cond.indexOf('.')
                 require(dot > 0) { "bad condition $cond" }
-                condition = TlCondition(cond.substring(0, dot), cond.substring(dot + 1).toInt())
+                val flagsField = cond.substring(0, dot)
+                val bit = cond.substring(dot + 1).toIntOrNull()
+                require(identifier.matches(flagsField) && bit != null && bit in 0..31) { "bad condition $cond" }
+                condition = TlCondition(flagsField, bit)
                 typeText = typeText.substring(question + 1)
             }
             params += TlParam(paramName, parseType(typeText), condition)
@@ -78,7 +93,11 @@ object TlParser {
     /** parses a type expression such as `Vector<long>`, `%Message`, `!X` or `#` */
     fun parseType(text: String): TlTypeRef {
         if (text == "#") return TlTypeRef.Nat
-        if (text.startsWith("!")) return TlTypeRef.Bang(text.substring(1))
+        if (text.startsWith("!")) {
+            val param = text.substring(1)
+            require(identifier.matches(param)) { "bad type $text" }
+            return TlTypeRef.Bang(param)
+        }
         var t = text
         var bare = false
         if (t.startsWith("%")) {
@@ -96,6 +115,7 @@ object TlParser {
             name = t
             args = emptyList()
         }
+        require(qualifiedName.matches(name)) { "bad type $text" }
         val simple = name.substringAfterLast('.')
         if (simple.first().isLowerCase()) bare = true
         return TlTypeRef.Named(name, bare, args)

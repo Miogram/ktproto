@@ -68,6 +68,34 @@ def api_schema(url: str):
     return raw_tl(page)
 
 
+# the generator copies schema lines into kdoc and identifiers, so every line must fit this grammar: no `/`,
+# `*/`, backtick, `$`, quote or backslash reaches the generated source
+IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
+NAME = rf"{IDENT}(?:\.{IDENT})?"
+TYPE = rf"(?:#|!{IDENT}|%?{NAME}(?:<%?{NAME}(?:<%?{NAME}>)?>)?)"
+PARAM = rf"(?:\{{{IDENT}:Type\}}|{IDENT}:(?:{IDENT}\.(?:[0-9]|[12][0-9]|3[01])\?)?{TYPE})"
+COMBINATOR = re.compile(rf"{NAME}#[0-9a-f]{{1,8}}(?: {PARAM})* = {TYPE};")
+# built-in pseudo constructors, which the generator skips: no id, or the vector line
+BUILTIN = re.compile(r"[a-z][A-Za-z0-9_]*(?: [A-Za-z0-9_#?:{}\[\]*%<>]+)* = [A-Z][A-Za-z0-9_]*(?: [a-z])?;")
+VECTOR = "vector#1cb5c415 {t:Type} # [ t ] = Vector t;"
+REFUSED = ("*/", "`", "$", '"', "\\")
+
+
+def check_tl(text: str, name: str) -> str:
+    for number, line in enumerate(text.splitlines(), 1):
+        if any(bad in line for bad in REFUSED):
+            raise SystemExit(f"{name}:{number}: refused character in: {line}")
+        code = line.strip()
+        if not code or code.startswith("//") or code in ("---functions---", "---types---", VECTOR):
+            continue
+        if COMBINATOR.fullmatch(code):
+            continue
+        if BUILTIN.fullmatch(code) and "#" not in code.split(" ", 1)[0]:
+            continue
+        raise SystemExit(f"{name}:{number}: not a tl combinator: {line}")
+    return text
+
+
 def pinned_url(path: pathlib.Path):
     if not path.exists():
         return None
@@ -142,14 +170,15 @@ def main() -> None:
     tl, layer = api_schema(url)
     if layer is None:
         raise SystemExit(f"layer number not found in {url}")
+    check_tl(tl, "api.tl")
+    mtproto = check_tl(extract_tl(fetch(OFFICIAL_MTPROTO)), "mtproto.tl")
+    secret, secret_layer = secret_schema(extract_tl(fetch(OFFICIAL_SECRET)))
+    check_tl(secret, "secret.tl")
+
     (out_dir / "api.tl").write_text(f"// Source: {url}\n// LAYER {layer}\n" + tl, encoding="utf-8")
     print(f"api.tl: layer {layer}, {len(tl.splitlines())} lines from {url}")
-
-    mtproto = extract_tl(fetch(OFFICIAL_MTPROTO))
     (out_dir / "mtproto.tl").write_text(f"// Source: {OFFICIAL_MTPROTO}\n" + mtproto, encoding="utf-8")
     print(f"mtproto.tl: {len(mtproto.splitlines())} lines from {OFFICIAL_MTPROTO}")
-
-    secret, secret_layer = secret_schema(extract_tl(fetch(OFFICIAL_SECRET)))
     (out_dir / "secret.tl").write_text(f"// Source: {OFFICIAL_SECRET}\n// LAYER {secret_layer}\n" + secret, encoding="utf-8")
     print(f"secret.tl: layer {secret_layer}, {len(secret.splitlines())} lines from {OFFICIAL_SECRET}")
 
