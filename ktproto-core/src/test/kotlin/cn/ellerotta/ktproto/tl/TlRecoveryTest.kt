@@ -6,9 +6,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
 class TlRecoveryTest {
-    // a tiny schema: `plain#1 x:int = T; nested#2 inner:I = T; inner#3 z:int = I;`
+    // a tiny schema: `plain#1 x:int = T; nested#2 inner:I = T; inner#3 z:int = I; pair#4 x:int y:int = T;`
     private sealed interface T
     private data class Plain(val x: Int) : T
+    private data class Pair(val x: Int, val y: Int) : T
     private data class Nested(val z: Int) : T
     private class Skipped(val bytes: ByteArray, val unknown: Int) : T
 
@@ -19,10 +20,11 @@ class TlRecoveryTest {
                 reader.expectConstructor(INNER, "I")
                 Nested(reader.readInt())
             }
+            PAIR -> Pair(reader.readInt(), reader.readInt())
             else -> throw TlDecodeException.unexpectedConstructor(id, "T")
         }
 
-        override fun isConstructor(id: Int): Boolean = id == PLAIN || id == NESTED
+        override fun isConstructor(id: Int): Boolean = id == PLAIN || id == NESTED || id == PAIR
 
         override fun undecodable(bytes: ByteArray, unknownConstructorId: Int): T = Skipped(bytes, unknownConstructorId)
     }
@@ -98,10 +100,47 @@ class TlRecoveryTest {
         assertEquals(UNKNOWN, e.constructorId)
     }
 
+    @Test
+    fun anEndThatIsNotTheOnlyOneIsNotTaken() {
+        // the unknown element ends with bytes its sender chose, `pair` here: from them `pair(1, 2)` decodes
+        // to the limit as well as the real next element `plain(2)` does
+        val bytes = vector(3) { plain(1); writeInt(NESTED); writeInt(UNKNOWN); writeInt(PAIR); plain(2) }.toByteArray()
+        val e = assertFailsWith<TlDecodeException> { TlReader(bytes).readRecovering { readVector(TDecoder, followedByVector = false) } }
+        assertEquals(UNKNOWN, e.constructorId)
+    }
+
+    @Test
+    fun aLargeValueIsDecodedAFewTimesAtMost() {
+        // 4 mib of elements that each hold an unknown constructor: every candidate end fails again further on
+        val count = (1 shl 19) - 1
+        val bytes = vector(count) { repeat(count) { writeInt(NESTED); writeInt(UNKNOWN) } }.toByteArray()
+        var decodes = 0
+        assertFailsWith<TlDecodeException> {
+            TlReader(bytes).readRecovering {
+                decodes++
+                readVector(TDecoder, followedByVector = false)
+            }
+        }
+        // 64 mib of re-decoding is 16 attempts of 4 mib, after the first decode; it used to be 256
+        assertEquals(17, decodes)
+    }
+
+    @Test
+    fun theVectorsOfOneReaderHoldAMillionElementsAtMost() {
+        // 4 mib of ints behind a gzip of a few kib would cost about 25 bytes each when boxed
+        val half = MAX_TL_VECTOR_ELEMENTS / 2
+        val bytes = TlWriter().apply { repeat(2) { writeVector(List(half) { 0 }) { writeInt(it) } }; writeVector(listOf(0)) { writeInt(it) } }.toByteArray()
+        val reader = TlReader(bytes)
+        repeat(2) { assertEquals(half, reader.readVector { readInt() }.size) }
+        val e = assertFailsWith<TlDecodeException> { reader.readVector { readInt() } }
+        assertEquals("more than $MAX_TL_VECTOR_ELEMENTS vector elements at ${bytes.size - 4}", e.message)
+    }
+
     private companion object {
         const val PLAIN = 1
         const val NESTED = 2
         const val INNER = 3
+        const val PAIR = 4
         const val UNKNOWN = 0x0badc0de
     }
 }

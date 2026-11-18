@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - tl: the parser and `scripts/update-schema.py` take only lines of a strict tl grammar (names `[A-Za-z_][A-Za-z0-9_]*`, no `/`, `*/`, backtick, `$`, quote or backslash), so schema text cannot end a kdoc comment or reach generated source as code (review M3, journal 0180)
+- core: `TlReader.readRecovering` skips an element with an unknown constructor only when exactly one end of it decodes, so bytes a chat peer chose inside it cannot become a message, and re-decodes about 64 mib at most; one reader decodes at most 1048576 vector elements (`MAX_TL_VECTOR_ELEMENTS`), so a small `gzip_packed` of boxed ints costs no 200 mib (review L9, L10, journal 0162)
 
 ## [0.4.7] - 2026-11-13
 

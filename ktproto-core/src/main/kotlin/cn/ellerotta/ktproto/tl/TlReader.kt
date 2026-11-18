@@ -22,6 +22,9 @@ public class TlReader(
     // levels of recursive types being decoded, see nested
     private var depth = 0
 
+    // vector elements announced so far, see vectorCapacity
+    private var elements = 0L
+
     /**
      * runs [decode] one level deeper in a recursive type (`RichText`, `PageBlock`, `JSONValue`); more
      * than [MAX_TL_NESTING] levels fail with [TlDecodeException] instead of overflowing the stack
@@ -159,13 +162,16 @@ public class TlReader(
      * checks a vector's [count] against the bytes left and returns the capacity to presize its list with:
      * every element takes at least 4 bytes (TL values are 4-byte aligned), and at most
      * [MAX_VECTOR_PRESIZE] slots are allocated before elements arrive, so a count costs no memory its
-     * elements do not
+     * elements do not. the vectors of one reader hold at most [MAX_TL_VECTOR_ELEMENTS] elements together,
+     * since a boxed element costs several times its 4 bytes
      */
     @PublishedApi
     internal fun vectorCapacity(count: Int): Int {
         if (count < 0 || count > remaining / 4) {
             throw TlDecodeException("invalid vector size $count with $remaining bytes left")
         }
+        elements += count
+        if (elements > MAX_TL_VECTOR_ELEMENTS) throw TlDecodeException("more than $MAX_TL_VECTOR_ELEMENTS vector elements at $position")
         return minOf(count, MAX_VECTOR_PRESIZE)
     }
 
@@ -207,11 +213,13 @@ public class TlReader(
      * element of a vector read with a [TlRecoverableDecoder] holds an unknown constructor, the end of
      * that element is searched: the next 4-byte position where another element (or the vector after
      * it) starts and from which everything decodes exactly up to the limit. the element becomes the
-     * type's stand-in and [onSkip] gets its range; without such a position the first error is thrown
+     * type's stand-in and [onSkip] gets its range; without such a position, with two of them, or when
+     * the search would re-decode more than about 64 mib, the first error is thrown
      */
     public fun <T> readRecovering(onSkip: ((start: Int, end: Int, unknownConstructorId: Int) -> Unit)? = null, decode: TlReader.() -> T): T {
         check(skips == null) { "readRecovering does not nest" }
         val start = position
+        val startElements = elements
         skips = emptyMap()
         try {
             val signal = try {
@@ -219,7 +227,8 @@ public class TlReader(
             } catch (e: RecoverySignal) {
                 e
             }
-            val found = search(start, emptyMap(), signal, decode, intArrayOf(MAX_ATTEMPTS)) ?: throw signal.cause
+            val budget = intArrayOf((MAX_RECOVERY_BYTES / maxOf(limit - start, 1)).coerceIn(MIN_ATTEMPTS, MAX_ATTEMPTS))
+            val found = search(start, startElements, emptyMap(), signal, decode, budget) ?: throw signal.cause
             if (onSkip != null) {
                 val used = found.skips.entries.sortedBy { it.key }
                 var end = start
@@ -236,41 +245,52 @@ public class TlReader(
         }
     }
 
-    // depth first over the possible ends of the innermost failed element, then of the elements around it
-    private fun <T> search(start: Int, done: Map<Int, Skip>, signal: RecoverySignal, decode: TlReader.() -> T, budget: IntArray): Found<T>? {
+    // depth first over the possible ends of the innermost failed element, then of the elements around it.
+    // an end is taken only when no other candidate end of that element decodes as well: an element of
+    // unknown layout may hold bytes another party chose, a message text say, that look like what follows
+    private fun <T> search(start: Int, startElements: Long, done: Map<Int, Skip>, signal: RecoverySignal, decode: TlReader.() -> T, budget: IntArray): Found<T>? {
         for (frame in signal.frames) {
-            var tried = 0
-            fun attempt(end: Int): Found<T>? {
-                tried++
+            var found: Found<T>? = null
+            for (end in candidateEnds(frame)) {
+                // a candidate not tried cannot be ruled out
+                if (budget[0] <= 0) return null
                 budget[0]--
                 val next = done + (frame.start to Skip(end, signal.unknownConstructorId))
                 position = start
+                elements = startElements
                 skips = next
-                return try {
+                val result = try {
                     val value = decode()
                     if (remaining == 0) Found(value, next) else null
                 } catch (e: RecoverySignal) {
-                    search(start, next, e, decode, budget)
+                    search(start, startElements, next, e, decode, budget)
                 } catch (_: TlDecodeException) {
                     null
-                }
+                } ?: continue
+                if (found != null) return null
+                found = result
             }
-            // a vector at the very end, e.g. a function result, ends at the limit
-            if (frame.last && !frame.followedByVector && budget[0] > 0) attempt(limit)?.let { return it }
-            var end = frame.failedAt
-            while (end + 4 <= limit && tried < MAX_CANDIDATES && budget[0] > 0) {
-                val id = intAt(end)
-                val plausible = when {
-                    !frame.last -> frame.decoder.isConstructor(id)
-                    frame.followedByVector -> id == TlConstants.VECTOR
-                    else -> true
-                }
-                if (plausible) attempt(end)?.let { return it }
-                end += 4
-            }
+            if (found != null) return found
         }
         return null
     }
+
+    // at most MAX_CANDIDATES possible ends of a failed element: the limit for a vector at the very end (a
+    // function result, say), then each later 4-byte position where what follows the element could start
+    private fun candidateEnds(frame: Frame): Sequence<Int> = sequence {
+        if (frame.last && !frame.followedByVector) yield(limit)
+        var end = frame.failedAt
+        while (end + 4 <= limit) {
+            val id = intAt(end)
+            val plausible = when {
+                !frame.last -> frame.decoder.isConstructor(id)
+                frame.followedByVector -> id == TlConstants.VECTOR
+                else -> true
+            }
+            if (plausible) yield(end)
+            end += 4
+        }
+    }.take(MAX_CANDIDATES)
 
     private fun intAt(index: Int): Int =
         (buffer[index].toInt() and 0xFF) or
@@ -288,7 +308,13 @@ public class TlReader(
 /** levels of recursive types one value may nest, far beyond what telegram sends (formatted text, instant view blocks, json) */
 public const val MAX_TL_NESTING: Int = 128
 
+/** vector elements one reader decodes in all, far beyond what telegram sends in one result */
+public const val MAX_TL_VECTOR_ELEMENTS: Int = 1 shl 20
+
+// decodes one recovery may try: MAX_RECOVERY_BYTES of re-decoding, but at least MIN_ATTEMPTS
 private const val MAX_ATTEMPTS = 256
+private const val MIN_ATTEMPTS = 4
+private const val MAX_RECOVERY_BYTES = 64 * 1024 * 1024
 private const val MAX_CANDIDATES = 8
 
 // list slots allocated for a vector before its elements are read; a longer vector grows as they arrive

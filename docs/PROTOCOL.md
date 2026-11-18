@@ -37,8 +37,11 @@ types of the generator):
    a vector follows) or the end of the value
 3. each candidate is checked by decoding the whole value again with that element replaced; it is
    taken only when everything after it decodes with the right element counts and ends exactly at
-   the end of the result. more failed elements are searched the same way (depth first, at most 8
-   candidates per element and 256 decodes in total)
+   the end of the result, and no other candidate of the same element does (bytes inside the
+   unknown element may come from a chat peer, journal 0162). more failed elements are searched the
+   same way (depth first, at most 8 candidates per element and 64 mib of decoding in total: between
+   4 and 256 decodes by the size of the result); a budget spent before every candidate was tried
+   fails the result
 4. the element becomes `TypeMessage.Undecodable` / `TypeUpdate.Undecodable` with its bytes (so the
    result serializes back unchanged), the unknown constructor, and for messages `id` and `out` read
    from their fixed offsets; the session logs the range and the constructor
