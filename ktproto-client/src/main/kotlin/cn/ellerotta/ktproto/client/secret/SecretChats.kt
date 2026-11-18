@@ -199,11 +199,11 @@ public class SecretChats(
         }
         if (updates != null) {
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                updates.events.collect { if (it is UpdateEvent.Batch) handle(it.updates) }
+                updates.events.collect { if (it is UpdateEvent.Batch) guarded("updates") { handle(it.updates) } }
             }
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            client.events.collect { if (it is ClientEvent.AuthorizationChanged && it.userId == null) clear() }
+            client.events.collect { if (it is ClientEvent.AuthorizationChanged && it.userId == null) guarded("log out") { clear() } }
         }
         for (chat in byId.values.sortedBy { it.record.id }) {
             val unsent = chat.lock.withLock {
@@ -565,6 +565,21 @@ public class SecretChats(
 
     private fun log(message: String) {
         client.config.logger?.log("secret chats: $message")
+    }
+
+    /**
+     * runs [block] for a collector, which must outlive one failure (storage, a bug): the failure is
+     * logged and the next batch handled. what was stored stays; what was not comes again with the
+     * chat's next message or the next [start]
+     */
+    private suspend fun guarded(what: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("$what failed: $e")
+        }
     }
 
     private fun now(): Long = System.currentTimeMillis() / 1000
@@ -937,7 +952,7 @@ public class SecretChats(
             return legacy(chat, plain)
         }
         val fileBytes = (file as? EncryptedFile)?.toByteArray() ?: ByteArray(0)
-        sequence(chat, layer, date, fileBytes)
+        sequence(chat, layer, plain, date, fileBytes)
     }
 
     /**
@@ -986,7 +1001,7 @@ public class SecretChats(
      * failing on the next one do not: past the limit a new one is dropped and asked for again once
      * the app took the held ones
      */
-    private suspend fun sequence(chat: Chat, layer: DecryptedMessageLayer, date: Int, file: ByteArray) {
+    private suspend fun sequence(chat: Chat, layer: DecryptedMessageLayer, plain: ByteArray, date: Int, file: ByteArray) {
         val record = chat.record
         if (layer.randomBytes.size < MIN_RANDOM_BYTES) return log("chat ${record.id}: message with too few random bytes dropped")
         val x = record.xOut()
@@ -1003,7 +1018,8 @@ public class SecretChats(
             resend(chat, action)
             if (record.state != SecretChatState.Ready) return
         }
-        val payload = layer.toByteArray()
+        // the bytes as received: decoding them again gives the same message, encoding it again could fail
+        val payload = plain
         if (seq > record.inSeq) {
             // a gap nobody fills ends the chat instead of growing it, as telegram's apps do
             if (seq - record.inSeq > MAX_GAP) return abort(chat, "a gap of ${seq - record.inSeq} messages")
@@ -1015,7 +1031,7 @@ public class SecretChats(
                 drain(chat)
                 if (record.state != SecretChatState.Ready) return
                 if (record.inSeq == before) return log("chat ${record.id}: message $seq dropped, the app has not taken the ${record.held.size} held ones")
-                return sequence(chat, layer, date, file)
+                return sequence(chat, layer, plain, date, file)
             }
         }
         // stored before the app hears of it: the acknowledgement never comes before the app could keep it

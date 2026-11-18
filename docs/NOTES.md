@@ -380,7 +380,10 @@ there and writes its decision here
   that keeps failing does not abort the chat (journal 0173, review of 18 november L4): with the
   next message in order held, the gap limit does not apply; past 32 held ones a new message gets
   the app another try and is dropped if it fails again, to be asked for with a resend request
-  once the app took the held ones. a
+  once the app took the held ones. the collectors of `start` log a failed batch (storage, a bug)
+  and go on with the next one instead of ending secret chats for the process, and a received
+  message is kept as the bytes that came, not encoded again (journal 0174, review of 18 november
+  L5). a
   queue of decrypted events in the record with an explicit confirm call was rejected: a second
   path next to the events and a call every app must remember
 - secret chat messages (journal 0135): the key fingerprint, `msg_key` (constant time, over the

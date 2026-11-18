@@ -77,7 +77,7 @@ paths are from the repository's root; client files are under
   dropped and then acknowledged. trigger: no attacker, the order the server sends
 - [x] **L4** (fixed, journal 0173) `secret/SecretChats.kt:908-913`: if the app's event sink keeps throwing, the 33rd held
   message aborts the chat and wipes the undelivered ones. trigger: a failure in the app
-- [ ] **L5** `secret/SecretChats.kt:195-197`, `:907`: the update collector has no exception
+- [x] **L5** (fixed, journal 0174) `secret/SecretChats.kt:195-197`, `:907`: the update collector has no exception
   handler; an `IllegalArgumentException` from re-encoding an oversized message stops secret chats
   for the life of the process. trigger: the server together with a chat member
 - [ ] **L6** `secret/SecretChats.kt:639`: discarded chats pile up as records and files, and 16
