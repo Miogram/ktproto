@@ -87,7 +87,8 @@ runs the JUnit Platform tests of every module. results are written to
   `Object`, keyword escaping, clash detection, sample coverage, the `Undecodable` stand-in of a
   recoverable type (fixed offsets of `id` and `out`) and `followedByVector` of its vector fields,
   secret fields printed through `tlHidden` and phones through `tlMaskPhone` in `toString`, file
-  keys and ivs of secret media hidden while `key:string` stays visible
+  keys and ivs of secret media hidden while `key:string` stays visible; invite hashes and links,
+  payloads, match codes, the beginning of a login word and every name ending in `slug` (journal 0190)
 - `VersionSourceTest`: names with and without a commit and the dirty mark, the generated
   `KtprotoVersion` source with and without git
 
@@ -128,6 +129,9 @@ exits with status 1 if anything failed
 - `HiddenFieldsTest.temporaryPasswordsPaymentDataEmailPatternsAndIntegrityNoncesAreHidden`
   (journal 0151): `tmp_password`, `DataJSON.data`, `email_pattern` and `play_integrity_nonce`;
   `first_name` and `last_name` of a contact hidden too
+- `HiddenFieldsTest.matchCodesLoginWordsCredentialPayloadsAndSlugsAreHidden` (journal 0190): url login
+  match codes, `SentCodeTypeSmsWord.beginning`, `FirebasePnvIntent.digitalCredentialPayload` and an
+  invoice slug
 - `NestingDepthTest`: `textBold` nested up to `MAX_TL_NESTING` decodes, one level more and a
   million levels (4 mb) fail with `TlDecodeException` instead of a `StackOverflowError`, two
   values near the limit side by side both decode, a nested `jsonArray` and a `pageBlockParagraph`
@@ -418,7 +422,7 @@ simulated peer
   mtproxy secret and socks5 password, `TelegramLink` login codes, tokens, invite hashes and slugs,
   gift codes, the phone confirmation hash and proxy secrets and passwords; bot and mini app start
   parameters, a channel's access hash in `UpdateState` and the names and texts of a
-  `PushNotification` (journal 0183)
+  `PushNotification` (journal 0183); invoice slugs and the values of passport parameters (journal 0190)
 - `QrLoginTest` against `FakeCluster`, whose `acceptLoginToken` plays the scanning phone: a
   token accepted on the same dc, one for an account on another dc (home dc moves, the token is
   imported there), expired tokens replaced, and a cloud password checked after the scan on the

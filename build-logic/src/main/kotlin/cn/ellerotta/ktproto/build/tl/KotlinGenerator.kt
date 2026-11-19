@@ -444,9 +444,10 @@ class KotlinGenerator(
     }
 
     // fields whose values never reach toString, and so no log: key material, login codes and hashes, tokens, passwords,
-    // file contents, the password hint and email patterns, invite links and urls, access hashes, ips of sessions, message texts,
-    // payment credentials, store receipts and attestation nonces, the keys of cdn files, bot start parameters, and what a
-    // secret chat message carries besides its text (captions, names, titles, places, thumbnails, file names, audio). by
+    // file contents, the password hint and email patterns, invite links, invite hashes and urls, access hashes, ips of
+    // sessions, message texts, payment credentials, invoice and bot payloads, store receipts and attestation nonces, the keys
+    // of cdn files, bot start parameters, url login match codes, the first letters of a word or phrase login code, and what
+    // a secret chat message carries besides its text (captions, names, titles, places, thumbnails, file names, audio). by
     // name, in every schema: a name means the same thing everywhere
     private val hiddenFields = setOf(
         "phone_code_hash", "phone_code", "code", "api_hash", "password", "new_password_hash", "current_password_hash",
@@ -457,7 +458,8 @@ class KotlinGenerator(
         "bytes", "file_reference", "data", "hint", "email_unconfirmed_pattern", "login_email_pattern", "email_pattern",
         "link", "url", "access_hash", "ip", "message", "caption", "file_name", "first_name", "last_name", "title",
         "address", "lat", "long", "venue_id", "thumb", "performer", "waveform", "encryption_key", "encryption_iv",
-        "start_param", "codes", "receipt",
+        "start_param", "codes", "receipt", "invite_hash", "chat_invite_hash", "invite_link", "payload", "bot_payload",
+        "digital_credential_payload", "match_code", "match_codes", "beginning",
     )
 
     // file keys and ivs of secret chat media, hidden only as bytes: the api's `key:string` fields are names
@@ -466,10 +468,9 @@ class KotlinGenerator(
     // invite and confirmation hashes are strings (`messages.importChatInvite`); the `hash:long` of cached lists is not secret
     private val hiddenStringFields = setOf("hash")
 
-    // slugs open gift codes, invoices, chat lists and business links
+    // slugs (`slug`, `gift_code_slug`, any name ending in it) open gift codes, invoices, chat lists, auctions and business links
     private fun hidden(name: String) =
-        name in hiddenFields || name.endsWith("token") || name.endsWith("tokens") || name.endsWith("secret") ||
-            name == "slug" || name.endsWith("_slug")
+        name in hiddenFields || name.endsWith("token") || name.endsWith("tokens") || name.endsWith("secret") || name.endsWith("slug")
 
     private val maskedPhones = setOf("phone", "phone_number")
 

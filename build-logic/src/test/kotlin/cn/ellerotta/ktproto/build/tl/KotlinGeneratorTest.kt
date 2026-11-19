@@ -148,4 +148,29 @@ class KotlinGeneratorTest {
         assertTrue(hidden("codes", first = true), "login codes")
         assertTrue(hidden("receipt", first = true), "a store receipt")
     }
+
+    @Test
+    fun inviteLinksPayloadsMatchCodesAndEverySlugAreHidden() {
+        val tl = """
+            groupCall#1 invite_link:string = GroupCall;
+            subscription#2 flags:# chat_invite_hash:flags.0?string invoiceslug:flags.1?string = Subscription;
+            payment#3 payload:bytes bot_payload:bytes = Payment;
+            intent#4 digital_credential_payload:string = Intent;
+            urlAuth#5 flags:# match_codes:flags.0?Vector<string> = UrlAuth;
+            sentCodeTypeSmsWord#6 flags:# beginning:flags.0?string = SentCodeType;
+            ---functions---
+            phone.joinGroupCall#7 invite_hash:string = GroupCall;
+            messages.checkUrlAuthMatchCode#8 url:string match_code:string = UrlAuth;
+        """.trimIndent()
+        val code = generate(tl).generate().values.joinToString("\n")
+        fun hidden(name: String, first: Boolean = false) =
+            "sb.append(\"${if (first) "" else ", "}$name=\").append(cn.ellerotta.ktproto.tl.tlHidden(this.$name))" in code
+        assertTrue(hidden("inviteLink", first = true) && hidden("inviteHash", first = true), "a group call invite")
+        assertTrue(hidden("chatInviteHash", first = true), "a chat invite hash")
+        assertTrue(hidden("invoiceslug"), "a slug without an underscore")
+        assertTrue(hidden("payload", first = true) && hidden("botPayload"), "invoice and bot payloads")
+        assertTrue(hidden("digitalCredentialPayload", first = true), "a digital credential request")
+        assertTrue(hidden("matchCodes", first = true) && hidden("matchCode"), "url login match codes")
+        assertTrue(hidden("beginning", first = true), "the first letters of a login word")
+    }
 }

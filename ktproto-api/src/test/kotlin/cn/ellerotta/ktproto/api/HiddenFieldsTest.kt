@@ -6,12 +6,14 @@ import cn.ellerotta.ktproto.api.functions.auth.ImportBotAuthorization
 import cn.ellerotta.ktproto.api.functions.auth.ImportLoginToken
 import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
+import cn.ellerotta.ktproto.api.functions.messages.CheckUrlAuthMatchCode
 import cn.ellerotta.ktproto.api.types.Authorization
 import cn.ellerotta.ktproto.api.types.ChatInviteExported
 import cn.ellerotta.ktproto.api.types.CodeSettings
 import cn.ellerotta.ktproto.api.types.DataJSON
 import cn.ellerotta.ktproto.api.types.InputCheckPasswordSRP
 import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
+import cn.ellerotta.ktproto.api.types.InputInvoiceSlug
 import cn.ellerotta.ktproto.api.types.InputPaymentCredentials
 import cn.ellerotta.ktproto.api.types.InputPhoneContact
 import cn.ellerotta.ktproto.api.types.Message
@@ -22,11 +24,13 @@ import cn.ellerotta.ktproto.api.types.WebPageEmpty
 import cn.ellerotta.ktproto.api.types.account.Password
 import cn.ellerotta.ktproto.api.types.account.TmpPassword
 import cn.ellerotta.ktproto.api.types.auth.ExportedAuthorization
+import cn.ellerotta.ktproto.api.types.auth.FirebasePnvIntent
 import cn.ellerotta.ktproto.api.types.auth.LoginToken
 import cn.ellerotta.ktproto.api.types.auth.SentCode
 import cn.ellerotta.ktproto.api.types.auth.SentCodeTypeEmailCode
 import cn.ellerotta.ktproto.api.types.auth.SentCodeTypeFirebaseSms
 import cn.ellerotta.ktproto.api.types.auth.SentCodeTypeSms
+import cn.ellerotta.ktproto.api.types.auth.SentCodeTypeSmsWord
 import cn.ellerotta.ktproto.api.types.storage.FileJpeg
 import cn.ellerotta.ktproto.api.types.upload.File
 import kotlin.test.Test
@@ -118,5 +122,13 @@ class HiddenFieldsTest {
         for (text in listOf(credentials, email, firebase)) {
             for (secret in listOf("4242", "@b.c", "01020304")) assertFalse(secret in text, text)
         }
+    }
+
+    @Test
+    fun matchCodesLoginWordsCredentialPayloadsAndSlugsAreHidden() {
+        assertEquals("CheckUrlAuthMatchCode(url=<hidden>, matchCode=<hidden>)", CheckUrlAuthMatchCode("https://a.b", "42").toString())
+        assertEquals("SentCodeTypeSmsWord(beginning=<hidden>)", SentCodeTypeSmsWord(beginning = "ab").toString())
+        assertEquals("FirebasePnvIntent(nonce=<hidden>, digitalCredentialPayload=<hidden>)", FirebasePnvIntent("n0nce", "{\"request\":1}").toString())
+        assertEquals("InputInvoiceSlug(slug=<hidden>)", InputInvoiceSlug("1nv01ce").toString())
     }
 }

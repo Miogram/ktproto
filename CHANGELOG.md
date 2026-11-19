@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - client: the config expires its own lifetime (`expires - date`) after it arrived by the device's clock, so a clock that differs from the server's no longer fetches `help.getConfig` and rewrites the session every second; flood waits add up as a `Long`, so a huge `FLOOD_WAIT_X` after a short one fails the call instead of wrapping below the threshold and sleeping (review L17, L18, journal 0168)
 - client: a logout forgets the stored and the kept config with the user's `autologin_token`; the next connect fetches a new one (review L21, journal 0169)
 - client: `EncryptedUpdateStateStorage`, `EncryptedPeerStorage` and `EncryptedSecretChatStorage` throw a key failure that may pass (a busy key store) from `load` and keep the file, like `EncryptedSessionStorage`; `UpdatesManager` reads the state again with backoff instead of stopping, `PeerCache.start` and `SecretChats.start` throw with nothing started, so a busy key store no longer replaces the peers by an empty cache or drops a secret chat and its messages (journal 0189)
+- tl: generated `toString` also hides `invite_hash`, `chat_invite_hash`, `invite_link`, `payload`, `bot_payload`, `digital_credential_payload`, `match_code`, `match_codes`, `beginning` (the start of a login word) and every name ending in `slug`; `TelegramLink.Invoice` hides its slug and `TelegramLink.Passport` the values of its parameters (journal 0190)
 
 ## [0.4.7] - 2026-11-13
 

@@ -9,8 +9,9 @@ import java.util.Base64
  * a telegram deep link (`tg:` uris, `t.me`, `telegram.me` and `telegram.dog` links), read by
  * [parseTelegramLink]. nothing here touches the network: usernames, hashes and slugs still have
  * to be resolved with the methods each link type names. `toString` hides the bearer secrets (invite
- * hashes and slugs, tokens, login codes, gift codes, proxy secrets and passwords) and the start
- * parameters of bots and mini apps, so a link in a log does not carry them
+ * hashes and slugs, tokens, login codes, gift codes, invoice slugs, proxy secrets and passwords), the
+ * start parameters of bots and mini apps and the values of passport requests, so a link in a log does
+ * not carry them
  *
  * see https://core.telegram.org/api/links
  */
@@ -185,13 +186,17 @@ public sealed interface TelegramLink {
     }
 
     /** an invoice slug, see https://core.telegram.org/api/links#invoice-links */
-    public data class Invoice(val slug: String) : TelegramLink
+    public data class Invoice(val slug: String) : TelegramLink {
+        override fun toString(): String = "Invoice(slug=<hidden>)"
+    }
 
     /** a language pack, see https://core.telegram.org/api/links#language-pack-links */
     public data class LanguagePack(val slug: String) : TelegramLink
 
-    /** a telegram passport request with its parameters, see https://core.telegram.org/api/links#telegram-passport-links */
-    public data class Passport(val parameters: Map<String, String>) : TelegramLink
+    /** a telegram passport request with its parameters, only their names in `toString`, see https://core.telegram.org/api/links#telegram-passport-links */
+    public data class Passport(val parameters: Map<String, String>) : TelegramLink {
+        override fun toString(): String = "Passport(parameters=${parameters.mapValues { "<hidden>" }})"
+    }
 
     /** a phone ownership confirmation, see https://core.telegram.org/api/links#phone-confirmation-links */
     public data class ConfirmPhone(val phone: String, val hash: String) : TelegramLink {

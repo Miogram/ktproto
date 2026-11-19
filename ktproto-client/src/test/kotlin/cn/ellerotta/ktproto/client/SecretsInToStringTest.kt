@@ -39,6 +39,9 @@ class SecretsInToStringTest {
             TelegramLink.MtProxy("1.2.3.4", 443, "dd00ff") to "MtProxy(server=1.2.3.4, port=443, secret=<hidden>)",
             TelegramLink.SocksProxy("1.2.3.4", 1080, "u", "hunter2") to "SocksProxy(server=1.2.3.4, port=1080, user=u, password=<hidden>)",
             TelegramLink.ConfirmPhone("79991234567", "c0nfirm") to "ConfirmPhone(phone=79991234567, hash=<hidden>)",
+            TelegramLink.Invoice("1nv01ce") to "Invoice(slug=<hidden>)",
+            TelegramLink.Passport(mapOf("bot_id" to "1", "nonce" to "n0nce", "callback_url" to "https://a.b/cb")) to
+                "Passport(parameters={bot_id=<hidden>, nonce=<hidden>, callback_url=<hidden>})",
         )
         for ((link, text) in links) assertEquals(text, link.toString())
         // equality is still the data class's
