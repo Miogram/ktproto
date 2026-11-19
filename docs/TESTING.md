@@ -83,13 +83,15 @@ runs the JUnit Platform tests of every module. results are written to
 `./gradlew -p build-logic test`
 
 - `TlParserTest`: flags, conditional fields, namespaces, high constructor numbers, generics,
-  bare types, built-in skipping, sections and the layer header
+  bare types, built-in skipping, sections and the layer header; the committed `schema/*.tl` parse
+  (journal 0193)
 - `KotlinGeneratorTest`: generated layout, namespaces, generic functions, transitive skipping of
   `Object`, keyword escaping, clash detection, sample coverage, the `Undecodable` stand-in of a
   recoverable type (fixed offsets of `id` and `out`) and `followedByVector` of its vector fields,
   secret fields printed through `tlHidden` and phones through `tlMaskPhone` in `toString`, file
   keys and ivs of secret media hidden while `key:string` stays visible; invite hashes and links,
-  payloads, match codes, the beginning of a login word and every name ending in `slug` (journal 0190)
+  payloads, match codes, the beginning of a login word and every name ending in `slug` (journal 0190);
+  a schema line with `*/`, a backtick, quotes or `$` refused by the generator itself (journal 0193)
 - `VersionSourceTest`: names with and without a commit and the dirty mark, the generated
   `KtprotoVersion` source with and without git
 

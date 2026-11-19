@@ -173,4 +173,13 @@ class KotlinGeneratorTest {
         assertTrue(hidden("matchCodes", first = true) && hidden("matchCode"), "url login match codes")
         assertTrue(hidden("beginning", first = true), "the first letters of a login word")
     }
+
+    @Test
+    fun aLineThatCouldLeaveTheKdocIsRefusedByTheGeneratorToo() {
+        val schema = TlParser.parse("config#1 x:int = Config;")
+        for (line in listOf("config#1 x:int = Config; */ fun x() {} /**", "config#1 x:int = `Config`;", "config#1 x:int = \"\$x\";")) {
+            val bad = schema.copy(constructors = schema.constructors.map { it.copy(line = line) })
+            assertFailsWith<IllegalArgumentException>(line) { KotlinGenerator(bad, "p", "test.tl").generate() }
+        }
+    }
 }

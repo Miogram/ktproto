@@ -612,7 +612,8 @@ there and writes its decision here
 - schema text (journal 0180, review M3 of 18 november) goes into kdoc lines and identifiers of the
   generated code, so `TlParser` and `scripts/update-schema.py` take only a strict tl grammar: ascii
   names, the tl punctuation, and no `/`, `*/`, backtick, `$`, quote or backslash. a schema that
-  needs more fails the build instead of reaching the source
+  needs more fails the build instead of reaching the source; `KotlinGenerator` checks each line
+  again before it writes the kdoc (journal 0193)
 - recovery from an unknown constructor (journal 0162, review L9 and L10 of 18 november) takes an
   element's end only when no other candidate end decodes too, since the unknown element may hold
   bytes a chat peer chose, and re-decodes at most about 64 mib (4 to 256 decodes by size). the

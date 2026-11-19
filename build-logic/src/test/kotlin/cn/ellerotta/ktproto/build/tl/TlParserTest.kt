@@ -1,5 +1,6 @@
 package cn.ellerotta.ktproto.build.tl
 
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -106,5 +107,14 @@ class TlParserTest {
         assertEquals(listOf("a"), TlParser.parse(lines.last()).constructors.map { it.name })
         // the part after `//` is a comment and never reaches the output
         assertEquals("a#1 = A;", TlParser.parse("a#1 = A; // */ `\$\"").constructors.single().line)
+    }
+
+    @Test
+    fun theCommittedSchemasPass() {
+        // the strict grammar must not refuse a line telegram ships: an update of the schema would stop the build
+        val schemas = generateSequence(File("").absoluteFile) { it.parentFile }.map { File(it, "schema") }.first { File(it, "api.tl").exists() }
+        for (name in listOf("api.tl", "mtproto.tl", "secret.tl")) {
+            assertTrue(TlParser.parse(File(schemas, name).readText()).constructors.isNotEmpty(), name)
+        }
     }
 }

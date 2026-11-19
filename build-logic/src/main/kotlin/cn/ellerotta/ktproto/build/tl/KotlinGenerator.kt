@@ -322,6 +322,9 @@ class KotlinGenerator(
     private fun docLink(kind: String, name: String) = "https://core.telegram.org/$kind/$name"
 
     private fun StringBuilder.kdoc(c: TlCombinator, kind: String) {
+        // the parser refuses these already (journal 0180); checked again where schema text becomes source: a `/` could
+        // end the comment, a backtick the code span, and `$`, quotes and backslashes have meaning in kotlin source
+        require(c.line.none { it in "/`\$\"\\\n\r" }) { "schema line not fit for a comment: ${c.line}" }
         append("/**\n")
         append(" * `${c.line}`\n")
         append(" *\n")
