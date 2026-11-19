@@ -22,7 +22,7 @@ public class TlReader(
     // levels of recursive types being decoded, see nested
     private var depth = 0
 
-    // vector elements announced so far, see vectorCapacity
+    // vectors and vector elements announced so far, see vectorCapacity
     private var elements = 0L
 
     /**
@@ -163,15 +163,16 @@ public class TlReader(
      * every element takes at least 4 bytes (TL values are 4-byte aligned), and at most
      * [MAX_VECTOR_PRESIZE] slots are allocated before elements arrive, so a count costs no memory its
      * elements do not. the vectors of one reader hold at most [MAX_TL_VECTOR_ELEMENTS] elements together,
-     * since a boxed element costs several times its 4 bytes
+     * since a boxed element costs several times its 4 bytes; each vector counts as one more, since an
+     * empty one costs a list of its own for its 4 byte count
      */
     @PublishedApi
     internal fun vectorCapacity(count: Int): Int {
         if (count < 0 || count > remaining / 4) {
             throw TlDecodeException("invalid vector size $count with $remaining bytes left")
         }
-        elements += count
-        if (elements > MAX_TL_VECTOR_ELEMENTS) throw TlDecodeException("more than $MAX_TL_VECTOR_ELEMENTS vector elements at $position")
+        elements += count + 1L
+        if (elements > MAX_TL_VECTOR_ELEMENTS) throw TlDecodeException("more than $MAX_TL_VECTOR_ELEMENTS vectors and vector elements at $position")
         return minOf(count, MAX_VECTOR_PRESIZE)
     }
 
@@ -308,7 +309,7 @@ public class TlReader(
 /** levels of recursive types one value may nest, far beyond what telegram sends (formatted text, instant view blocks, json) */
 public const val MAX_TL_NESTING: Int = 128
 
-/** vector elements one reader decodes in all, far beyond what telegram sends in one result */
+/** vectors and vector elements one reader decodes in all, far beyond what telegram sends in one result */
 public const val MAX_TL_VECTOR_ELEMENTS: Int = 1 shl 20
 
 // decodes one recovery may try: MAX_RECOVERY_BYTES of re-decoding, but at least MIN_ATTEMPTS

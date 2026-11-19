@@ -67,11 +67,12 @@ runs the JUnit Platform tests of every module. results are written to
   8 mib input that unpacks to 5 bytes allocating less than 4 mib (not four times its length)
 - `TlRecoveryTest`: `readRecovering` over a tiny hand-written schema: strict outside of it, an
   element replaced before the next one, a last element ending at the limit or at the next
-  vector, the first error when no end decodes, no recovery outside recoverable vectors
+  vector, the first error when no end decodes, no recovery outside recoverable vectors; two vectors
+  of half the element cap less their own count read and a third, empty one fails (journal 0192)
 - `TlVectorBoundsTest` (journal 0148): a 16 mib frame announcing 16777212 longs and a count of a
   quarter of the bytes with a bad third element each allocate under 1 mib (the thread's
   allocation counter) before `TlDecodeException`, recoverable vectors too; long vectors still
-  decode
+  decode; 524289 empty vectors in one fail, 200000 ints still read (journal 0192)
 - `TlFormatTest`: byte previews, `tlHidden` (`<hidden>`, `null` for an absent value) and
   `tlMaskPhone` (first digits and the last two, short numbers masked whole)
 - `KtprotoVersionTest`: `KtprotoVersion.VERSION` is `version` of `gradle.properties` (read

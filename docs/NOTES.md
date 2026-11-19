@@ -617,7 +617,8 @@ there and writes its decision here
   element's end only when no other candidate end decodes too, since the unknown element may hold
   bytes a chat peer chose, and re-decodes at most about 64 mib (4 to 256 decodes by size). the
   vectors of one reader hold at most 1048576 elements: the 4 bytes of a boxed int cost about 24
-  on the heap, and 32 mib unpacked from a small `gzip_packed` were about 200 mib
+  on the heap, and 32 mib unpacked from a small `gzip_packed` were about 200 mib. each vector counts
+  as one element more, so empty vectors, a list each, are bounded too (journal 0192)
 - session files (journal 0181, review L1, L19 and L20 of 18 november): only a bad gcm tag, an
   unknown format or contents that do not decode make `EncryptedSessionStorage` give up on a file,
   and then it moves the file aside to `<file>.unreadable` instead of letting the next save replace

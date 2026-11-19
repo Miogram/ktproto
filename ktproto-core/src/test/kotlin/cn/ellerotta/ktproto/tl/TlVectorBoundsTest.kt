@@ -80,6 +80,18 @@ class TlVectorBoundsTest {
         assertEquals(emptyList(), TlReader(TlWriter().apply { writeInt(0) }.toByteArray()).readBareVector { readInt() })
     }
 
+    @Test
+    fun aValueTakesAtMostAMillionVectorsAndElements() {
+        // half a million empty vectors are 4 mib, a list object each; they used to count as no element at all
+        val count = MAX_TL_VECTOR_ELEMENTS / 2 + 1
+        val many = TlWriter().apply { writeVector(List(count) { 0 }) { writeVector(emptyList<Int>()) { writeInt(it) } } }.toByteArray()
+        val e = assertFailsWith<TlDecodeException> { TlReader(many).readVector { readVector { readInt() } } }
+        assertTrue("vectors and vector elements" in e.message.orEmpty(), e.message)
+        // a vector of a real size still reads
+        val ids = TlWriter().apply { writeVector(List(200_000) { it }) { writeInt(it) } }.toByteArray()
+        assertEquals(200_000, TlReader(ids).readVector { readInt() }.size)
+    }
+
     private object BoolDecoder : TlRecoverableDecoder<Boolean> {
         override fun decode(reader: TlReader): Boolean = reader.readBool()
 

@@ -127,13 +127,13 @@ class TlRecoveryTest {
 
     @Test
     fun theVectorsOfOneReaderHoldAMillionElementsAtMost() {
-        // 4 mib of ints behind a gzip of a few kib would cost about 25 bytes each when boxed
-        val half = MAX_TL_VECTOR_ELEMENTS / 2
-        val bytes = TlWriter().apply { repeat(2) { writeVector(List(half) { 0 }) { writeInt(it) } }; writeVector(listOf(0)) { writeInt(it) } }.toByteArray()
+        // 4 mib of ints behind a gzip of a few kib would cost about 25 bytes each when boxed; each vector counts once too
+        val half = MAX_TL_VECTOR_ELEMENTS / 2 - 1
+        val bytes = TlWriter().apply { repeat(2) { writeVector(List(half) { 0 }) { writeInt(it) } }; writeVector(emptyList<Int>()) { writeInt(it) } }.toByteArray()
         val reader = TlReader(bytes)
         repeat(2) { assertEquals(half, reader.readVector { readInt() }.size) }
         val e = assertFailsWith<TlDecodeException> { reader.readVector { readInt() } }
-        assertEquals("more than $MAX_TL_VECTOR_ELEMENTS vector elements at ${bytes.size - 4}", e.message)
+        assertEquals("more than $MAX_TL_VECTOR_ELEMENTS vectors and vector elements at ${bytes.size}", e.message)
     }
 
     private companion object {
