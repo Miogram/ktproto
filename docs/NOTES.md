@@ -544,7 +544,8 @@ there and writes its decision here
   phone numbers of contacts. the phone numbers are personal data, so `androidPeerStorage`
   encrypts the file like the session (aes-256-gcm, own keystore key `ktproto-peers-<name>`,
   file name as associated data) and keeps it in `noBackupFilesDir`; `FilePeerStorage` is the
-  plaintext jvm variant. a file that does not decrypt loads as an empty cache
+  plaintext jvm variant. a file that can never decrypt loads as an empty cache; a key store that
+  fails now is thrown from `PeerCache.start`, so an empty cache never replaces the file (journal 0189)
 - since format 2 (journal 0111) both files are encrypted under a random aes-256 key of their own,
   stored wrapped by the keystore key: the keystore unwraps 32 bytes once per process instead of
   running aes over the whole file (a phone's strongbox took 4.5 s for the peer cache). the file key

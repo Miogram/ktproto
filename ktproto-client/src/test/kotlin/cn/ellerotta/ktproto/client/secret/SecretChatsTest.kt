@@ -6,7 +6,10 @@ import cn.ellerotta.ktproto.secret.types.MessageEntityBold
 import cn.ellerotta.ktproto.secret.types.MessageEntitySpoiler
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.testing.FakeSecretChats
+import java.io.File
 import java.nio.file.Files
+import java.security.KeyStoreException
+import javax.crypto.KeyGenerator
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
@@ -163,6 +166,48 @@ class SecretChatsTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun aStartWhileTheKeyStoreIsBusyFailsAndKeepsTheChat() {
+        val dir = Files.createTempDirectory("ktproto-secret").toFile()
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val storage = Reopened { busy -> EncryptedSecretChatStorage(dir) { if (busy) throw KeyStoreException("keystore busy") else key } }
+        try {
+            twoClients(aliceStorage = storage) { _, alice, bob ->
+                val id = readyChat(alice, bob)
+                val before = alice.chats.chat(id)!!
+                alice.stop()
+                // before, the chat was skipped and the chats started without it, so its messages were dropped
+                storage.reopen(busy = true)
+                assertFailsWith<KeyStoreException> { alice.restart() }
+                assertTrue(File(dir, "$id.chat").exists())
+                storage.reopen(busy = false)
+                alice.start()
+                assertEquals(before, alice.chats.chat(id))
+                bob.chats.sendText(id, "to the new alice")
+                assertEquals(listOf("to the new alice"), alice.texts(1))
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    /** a storage opened anew by [reopen], as after a restart of the app: no file key is cached yet */
+    private class Reopened(private val open: (busy: Boolean) -> SecretChatStorage) : SecretChatStorage {
+        @Volatile private var current = open(false)
+
+        fun reopen(busy: Boolean) {
+            current = open(busy)
+        }
+
+        override suspend fun load(): Map<Int, ByteArray> = current.load()
+
+        override suspend fun save(chatId: Int, state: ByteArray): Unit = current.save(chatId, state)
+
+        override suspend fun delete(chatId: Int): Unit = current.delete(chatId)
+
+        override suspend fun clear(): Unit = current.clear()
     }
 
     @Test

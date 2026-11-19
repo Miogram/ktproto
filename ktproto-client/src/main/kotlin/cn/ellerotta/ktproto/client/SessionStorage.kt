@@ -299,11 +299,7 @@ public class EncryptedSessionStorage(
 
     // null for a file that can never open; a failure that may pass (the key store) throws
     private fun sealed(bytes: ByteArray): StoredSession? = try {
-        StoredSession.decode(envelope.open(bytes))
-    } catch (_: AEADBadTagException) {
-        null
-    } catch (_: UnreadableFileException) {
-        null
+        envelope.openReadable(bytes)?.let { StoredSession.decode(it) }
     } catch (_: TlDecodeException) {
         null
     }
@@ -356,6 +352,15 @@ internal class GcmEnvelope(private val fileName: String, private val key: () -> 
             WRAPPED -> openWrapped(bytes, header)
             else -> throw UnreadableFileException("unsupported encrypted file")
         }
+    }
+
+    /** the plaintext, or null for a file no retry can open ([open] fails with [AEADBadTagException] or [UnreadableFileException]); any other failure, e.g. of a busy key store, is thrown */
+    fun openReadable(bytes: ByteArray): ByteArray? = try {
+        open(bytes)
+    } catch (_: AEADBadTagException) {
+        null
+    } catch (_: UnreadableFileException) {
+        null
     }
 
     private fun openWrapped(bytes: ByteArray, header: Int): ByteArray {

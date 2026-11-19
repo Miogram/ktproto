@@ -38,6 +38,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.nio.file.Files
+import java.security.KeyStoreException
 import javax.crypto.KeyGenerator
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -226,6 +227,29 @@ class PeerCacheTest {
         storage.save(bytes.copyOf(1000))
         assertEquals(2, uses, "the old file, then one wrap; the save uses the file key")
         assertContentEquals(bytes.copyOf(1000), EncryptedPeerStorage(file) { key }.load())
+    }
+
+    @Test
+    fun aKeyStoreThatFailsNowLeavesThePeersForTheNextStart() = test { cluster ->
+        val file = tempFile()
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        cluster.updates.message(501, "hi", push = false)
+        val client = loggedIn(cluster)
+        val peers = PeerCache(client, EncryptedPeerStorage(file) { key }).also { it.start() }
+        client.dialogs()
+        peers.close()
+        val stored = file.readBytes()
+
+        // before, the cache started empty and its next save replaced the peers
+        var busy = true
+        val restarted = PeerCache(client, EncryptedPeerStorage(file) { if (busy) throw KeyStoreException("keystore busy") else key })
+        assertFailsWith<KeyStoreException> { restarted.start() }
+        assertContentEquals(stored, file.readBytes())
+        busy = false
+        restarted.start()
+        assertEquals(InputPeerUser(501, 501 * 3), restarted.inputPeer(PeerUser(501)))
+        restarted.close()
+        client.close()
     }
 
     @Test

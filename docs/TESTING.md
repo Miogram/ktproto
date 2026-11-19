@@ -383,7 +383,8 @@ simulated peer
   no temporary file; temporary files a killed process left go on load once a minute old and all with
   a logout, other files of the folder stay (journal 0181)
 - `EncryptedUpdateStateStorageTest` (journal 0151): no access hash in the clear, tampering, another
-  key and a renamed file load as no state, a plaintext file migrated only with `migratePlaintext`
+  key and a renamed file load as no state, a plaintext file migrated only with `migratePlaintext`, a
+  key store that fails now thrown from `load` with the file kept (journal 0189)
 - `PerfectForwardSecrecyTest` against `FakeCluster`: the login belongs to the permanent key and
   survives lost temporary keys, a phone migration and a download on another dc bind keys to that
   dc's permanent key, an unknown permanent key is replaced (`AuthKeyReset`, new login), a key
@@ -502,6 +503,8 @@ simulated peer
   (`stateCheckMillis` 1 s: a message the fake did not push found by `updates.getState` and
   fetched with one `updates.getDifference`; 500 ms with nothing missed: three `updates.getState`,
   no difference, the saved state unchanged), a restart that catches up from a state file,
+  a stored state the storage fails to read once read again after a second and caught up with
+  `updates.getDifference`, not started over with `updates.getState` (journal 0189),
   log out clearing the state, a session ended elsewhere seen by its own `getDifference` (the
   client logs out, the manager clears the state), state encoding, and a check that every update of `schema/api.tl`
   with `pts_count` or `qts` is put into the right box; after the server dropped the connections
@@ -520,7 +523,8 @@ simulated peer
   only mentioned by name (`messageEntityMentionName`) reached through that message, and
   `photoPeer` (min users by their min hash, full ones by theirs, self, the channel), a restart
   from the peer file (before `connect`), another account on the same file, an encrypted file with
-  the right and a wrong key, log out clearing the peers and their file, and peers learned from
+  the right and a wrong key, a key store that fails now failing `start` with the file kept and the
+  next `start` loading the peers (journal 0189), log out clearing the peers and their file, and peers learned from
   `UpdatesManager` events (containers, channel posts, a difference), communities and community
   forbidden from `communities.getJoinedCommunities` as `InputChannel`s, and a supergroup joined
   through `messages.importChatInvite` (`messages.chatInviteJoinResultOk`); a format 1 peer file (300 kb under the key itself) read, written again in format 2, the next save without the key
@@ -552,7 +556,8 @@ simulated peer
   a message lost by the server is asked for with `decryptedMessageActionResend` and the three
   arrive in order; repeated and tampered messages dropped; ttl, read, screenshot, delete, clear
   history, typing and read history; a restart over `FileSecretChatStorage`; messages and a request
-  missed while offline come with `updates.getDifference`
+  missed while offline come with `updates.getDifference`; a `start` while the key store of
+  `EncryptedSecretChatStorage` is busy fails, and the next one has the chat working (journal 0189)
 - `SecretFilesTest`: a small and a big file through `sendFile`, the server holding them encrypted,
   download with the media's key, a stored file sent again by id, a wrong key or size refused, parts
   encrypted out of order equal to the whole
@@ -572,7 +577,8 @@ simulated peer
   unchanged; a message whose `onEvent` never returned comes again after a restart, one whose
   `onEvent` threw comes with the next message; a 300 byte `g_a` and a 17th waiting request dropped
 - `SecretChatStorageTest`: the stored state round trips, wiping zeroes keys, file storage per
-  chat, encrypted storage without keys in the clear, tampered, renamed and foreign files skipped
+  chat, encrypted storage without keys in the clear, tampered, renamed and foreign files skipped, a
+  key store that fails now thrown from `load` with no chat left out (journal 0189)
 
 ## integration tests (telegram test servers)
 

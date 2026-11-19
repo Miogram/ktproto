@@ -3,12 +3,14 @@ package cn.ellerotta.ktproto.client.secret
 import kotlinx.coroutines.test.runTest
 import java.io.File
 import java.nio.file.Files
+import java.security.KeyStoreException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -112,6 +114,16 @@ class SecretChatStorageTest {
         // only 77 opens: 78 is tampered and 79 carries the name of another chat
         assertEquals(setOf(77), EncryptedSecretChatStorage(dir) { key }.load().keys)
         assertTrue(EncryptedSecretChatStorage(dir) { newKey() }.load().isEmpty())
+    }
+
+    @Test
+    fun aKeyStoreThatFailsNowLeavesNoChatOut() = runTest {
+        EncryptedSecretChatStorage(dir) { key }.save(77, record().encode())
+        val good = File(dir, "77.chat").readBytes()
+        // before, the chat was skipped: the client went on without it and dropped its messages
+        assertFailsWith<KeyStoreException> { EncryptedSecretChatStorage(dir) { throw KeyStoreException("keystore busy") }.load() }
+        assertContentEquals(good, File(dir, "77.chat").readBytes())
+        assertEquals(setOf(77), EncryptedSecretChatStorage(dir) { key }.load().keys, "the next try opens it")
     }
 
     private fun ByteArray.containsSlice(slice: ByteArray): Boolean =

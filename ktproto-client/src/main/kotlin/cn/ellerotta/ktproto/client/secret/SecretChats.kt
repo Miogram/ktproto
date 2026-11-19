@@ -183,7 +183,9 @@ public class SecretChats(
      * loads the stored chats, gives [onEvent] what it did not take before and sends what failed to
      * go out. with [updates] it follows its batches, pushed and from `updates.getDifference`: call
      * this before [UpdatesManager.start]. a log out (the client's `AuthorizationChanged` to no user)
-     * clears the chats, their keys died with the authorization
+     * clears the chats, their keys died with the authorization. what [SecretChatStorage.load] throws
+     * is thrown here with nothing started: start the manager only after this returned, or the
+     * messages of the chats not loaded yet would be dropped; a later call loads them again
      */
     public suspend fun start(updates: UpdatesManager? = null) {
         chatsLock.withLock {

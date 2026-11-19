@@ -4,11 +4,14 @@ import cn.ellerotta.ktproto.tl.TlWriter
 import kotlinx.coroutines.test.runTest
 import java.io.File
 import java.nio.file.Files
+import java.security.KeyStoreException
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 
@@ -57,5 +60,15 @@ class EncryptedUpdateStateStorageTest {
 
         file.writeBytes(byteArrayOf(1, 2, 3))
         assertNull(EncryptedUpdateStateStorage(file, migratePlaintext = true) { key }.load(), "garbage is no state")
+    }
+
+    @Test
+    fun aKeyStoreThatFailsNowLeavesTheFileAlone() = runTest {
+        EncryptedUpdateStateStorage(file) { key }.save(state)
+        val good = file.readBytes()
+        // before, this loaded as no state and the manager started over from updates.getState
+        assertFailsWith<KeyStoreException> { EncryptedUpdateStateStorage(file) { throw KeyStoreException("keystore busy") }.load() }
+        assertContentEquals(good, file.readBytes())
+        assertEquals(state, EncryptedUpdateStateStorage(file) { key }.load(), "the next try opens it")
     }
 }

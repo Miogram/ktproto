@@ -5,7 +5,6 @@ import cn.ellerotta.ktproto.client.GcmEnvelope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.security.GeneralSecurityException
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.SecretKey
 
@@ -16,7 +15,7 @@ import javax.crypto.SecretKey
  * implementations must be safe to call from any thread
  */
 public interface SecretChatStorage {
-    /** every stored chat by id */
+    /** every stored chat by id; throws if a stored chat cannot be read now but may be later (a busy key store), never leaves it out */
     public suspend fun load(): Map<Int, ByteArray>
 
     /** stores the state of chat [chatId], replacing the previous one */
@@ -76,7 +75,8 @@ public class FileSecretChatStorage(private val directory: File) : SecretChatStor
  * [cn.ellerotta.ktproto.client.EncryptedSessionStorage]: `KTPE`, the format version, the file's
  * own key wrapped by [key] (for example a non-exportable android keystore key), the iv and the
  * ciphertext, with the file name authenticated so one chat's file does not open as another's. a
- * file that fails to decrypt is skipped
+ * file that can never decrypt is skipped; any other failure of the key is thrown from [load], so a
+ * chat is not missing while the key store is busy
  */
 public class EncryptedSecretChatStorage(private val directory: File, private val key: () -> SecretKey) : SecretChatStorage {
     private class Entry(val file: AtomicFile, val envelope: GcmEnvelope)
@@ -92,11 +92,9 @@ public class EncryptedSecretChatStorage(private val directory: File, private val
         chatIds(directory).mapNotNull { id ->
             val entry = entry(id)
             val bytes = entry.file.read() ?: return@mapNotNull null
-            try {
-                id to entry.envelope.open(bytes).also { if (!entry.envelope.isCurrent(bytes)) entry.file.write(entry.envelope.seal(it)) }
-            } catch (_: GeneralSecurityException) {
-                null
-            }
+            val plain = entry.envelope.openReadable(bytes) ?: return@mapNotNull null
+            if (!entry.envelope.isCurrent(bytes)) entry.file.write(entry.envelope.seal(plain))
+            id to plain
         }.toMap()
     }
 

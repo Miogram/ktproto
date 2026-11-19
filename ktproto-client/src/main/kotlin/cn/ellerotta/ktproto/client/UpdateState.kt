@@ -6,7 +6,6 @@ import cn.ellerotta.ktproto.tl.TlWriter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.security.GeneralSecurityException
 import javax.crypto.SecretKey
 
 /** pts and access hash of a channel the account follows */
@@ -69,7 +68,7 @@ public data class UpdateState(
 
 /** persists an [UpdateState]; implementations must be safe to call from any thread */
 public interface UpdateStateStorage {
-    /** returns the stored state or null */
+    /** returns the stored state or null; throws if a stored state cannot be read now but may be later (a busy key store): [UpdatesManager] tries again */
     public suspend fun load(): UpdateState?
 
     /** stores [state], replacing the previous one */
@@ -115,10 +114,11 @@ public class FileUpdateStateStorage(file: File) : UpdateStateStorage {
 
 /**
  * stores the update state in [file] encrypted with aes-256-gcm, its own key wrapped by [key], in the
- * format of [EncryptedSessionStorage]; a file that fails to decrypt loads as no state (the manager
- * starts from `updates.getState`), one of an older format is sealed again. a plaintext file of
- * [FileUpdateStateStorage] is encrypted on the first load with [migratePlaintext]: the state carries
- * no key and no login, so a planted one costs at most a catch-up from a wrong point
+ * format of [EncryptedSessionStorage]; a file that can never decrypt loads as no state (the manager
+ * starts from `updates.getState`), any other failure of the key is thrown and leaves the file, one of
+ * an older format is sealed again. a plaintext file of [FileUpdateStateStorage] is encrypted on the
+ * first load with [migratePlaintext]: the state carries no key and no login, so a planted one costs at
+ * most a catch-up from a wrong point
  */
 public class EncryptedUpdateStateStorage(
     file: File,
@@ -135,9 +135,8 @@ public class EncryptedUpdateStateStorage(
                 if (!migratePlaintext) return@withContext null
                 return@withContext UpdateState.decode(bytes).also { writer.write(envelope.seal(it.encode())) }
             }
-            UpdateState.decode(envelope.open(bytes)).also { if (!envelope.isCurrent(bytes)) writer.write(envelope.seal(it.encode())) }
-        } catch (_: GeneralSecurityException) {
-            null
+            val plain = envelope.openReadable(bytes) ?: return@withContext null
+            UpdateState.decode(plain).also { if (!envelope.isCurrent(bytes)) writer.write(envelope.seal(it.encode())) }
         } catch (_: TlDecodeException) {
             null
         }

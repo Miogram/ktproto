@@ -52,7 +52,9 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.nio.file.Files
+import java.security.KeyStoreException
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -567,6 +569,29 @@ class UpdatesManagerTest {
         withTimeout(10_000) { h.manager.state.first { it!!.pts < 1_000_000 } }
         h.updates.message(7, "after", container = true)
         assertEquals(listOf("after"), withTimeout(5_000) { h.texts(1) })
+    }
+
+    @Test
+    fun aStateThatCannotBeReadNowIsReadAgainNotReplaced() = test { h ->
+        h.updates.message(7, "before", container = true)
+        assertEquals(listOf("before"), h.texts(1))
+        val saved = withTimeout(5_000) { h.manager.state.first { it?.pts == h.updates.pts } }!!
+        h.stop()
+        h.updates.message(7, "missed", push = false)
+        // the key store is busy at the first load; before, the manager stopped for good
+        val failures = AtomicInteger(1)
+        val busy = object : UpdateStateStorage {
+            override suspend fun load(): UpdateState = if (failures.getAndDecrement() > 0) throw KeyStoreException("keystore busy") else saved
+
+            override suspend fun save(state: UpdateState) = Unit
+
+            override suspend fun clear() = Unit
+        }
+        val states = h.updates.stateRequests.get()
+        val again = start(h.cluster, h.client, busy)
+        assertEquals(listOf("missed"), again.texts(1))
+        assertEquals(states, h.updates.stateRequests.get(), "not started over from updates.getState, which skips the missed message")
+        again.stop()
     }
 
     @Test

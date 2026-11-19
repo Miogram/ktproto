@@ -110,6 +110,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel as Inbox
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -351,11 +352,29 @@ public class UpdatesManager(
 
     private fun now() = System.nanoTime() / 1_000_000
 
+    /**
+     * whether a user is logged in and the stored state; a storage that cannot read now (a busy key store) is asked again
+     * with backoff, never taken for no state, which would start from `updates.getState` and skip what the stored one misses
+     */
+    private suspend fun loadSaved(): UpdateState? {
+        var wait = MIN_BACKOFF
+        while (true) {
+            try {
+                // the client may not have loaded its stored session yet: an app starts the manager at launch
+                loggedIn = client.loadedUserId() != null
+                return storage.load()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                delay(wait)
+                wait = minOf(wait * 2, MAX_BACKOFF)
+            }
+        }
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun run() {
-        // the client may not have loaded its stored session yet: an app starts the manager at launch
-        loggedIn = client.loadedUserId() != null
-        val saved = storage.load()
+        val saved = loadSaved()
         when {
             !loggedIn -> if (saved != null) storage.clear()
             saved != null -> {

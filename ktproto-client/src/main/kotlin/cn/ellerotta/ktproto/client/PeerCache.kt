@@ -61,7 +61,6 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.security.GeneralSecurityException
 import javax.crypto.SecretKey
 
 /**
@@ -136,7 +135,8 @@ public class PeerCache(
 
     /**
      * loads the saved peers and starts learning; start it before the [UpdatesManager] so no
-     * update is missed
+     * update is missed. what [PeerStorage.load] throws is thrown here with nothing started, so a
+     * later call loads the peers again instead of an empty cache replacing them
      */
     public suspend fun start() {
         check(scope == null) { "already started" }
@@ -600,7 +600,7 @@ public class PeerCache(
 
 /** persists the binary form of a [PeerCache]; implementations must be safe to call from any thread */
 public interface PeerStorage {
-    /** returns the stored bytes or null */
+    /** returns the stored bytes or null; throws if stored bytes cannot be read now but may be later (a busy key store) */
     public suspend fun load(): ByteArray?
 
     /** stores [bytes], replacing the previous ones */
@@ -638,8 +638,8 @@ public class FilePeerStorage(file: File) : PeerStorage {
 
 /**
  * stores the peer cache in [file] encrypted with aes-256-gcm, its own key wrapped by [key], in the
- * format of [EncryptedSessionStorage]; a file that fails to decrypt loads as an empty cache, one
- * of an older format is sealed again
+ * format of [EncryptedSessionStorage]; a file that can never decrypt loads as an empty cache, any
+ * other failure of the key is thrown and leaves the file, one of an older format is sealed again
  */
 public class EncryptedPeerStorage(file: File, key: () -> SecretKey) : PeerStorage {
     private val writer = AtomicFile(file)
@@ -647,11 +647,7 @@ public class EncryptedPeerStorage(file: File, key: () -> SecretKey) : PeerStorag
 
     override suspend fun load(): ByteArray? = withContext(Dispatchers.IO) {
         val bytes = writer.read() ?: return@withContext null
-        try {
-            envelope.open(bytes).also { if (!envelope.isCurrent(bytes)) writer.write(envelope.seal(it)) }
-        } catch (_: GeneralSecurityException) {
-            null
-        }
+        envelope.openReadable(bytes)?.also { if (!envelope.isCurrent(bytes)) writer.write(envelope.seal(it)) }
     }
 
     override suspend fun save(bytes: ByteArray): Unit = writer.write(envelope.seal(bytes))
