@@ -14,7 +14,8 @@ change here breaks the app: build both
    `TELEGRAM_API_HASH`) or `local.properties` (`telegram.apiId`, `telegram.apiHash`), which git
    ignores. no real ids, phone numbers, codes or auth keys in tests, docs or commits
 2. **commits**
-   - author and committer: `Ioann Mel'nikov <151534349+ellerotta@users.noreply.github.com>`
+   - before any commit look at the global `git config`
+     (set `git config user.name` and `user.email` in the repository before committing)
    - one subject line only: no body, no trailers, no `Co-authored-by`, never `-m` twice
    - lowercase conventional commits: `type(scope): subject`, e.g. `feat(client): two-factor login with srp`,
      `fix(session): drop replayed msg ids`. scopes are module names without `ktproto-`
