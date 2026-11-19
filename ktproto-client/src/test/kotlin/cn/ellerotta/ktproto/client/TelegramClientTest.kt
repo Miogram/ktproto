@@ -22,6 +22,7 @@ import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.SessionClosedException
 import cn.ellerotta.ktproto.testing.FakeAnswer
 import cn.ellerotta.ktproto.testing.FakeCluster
+import cn.ellerotta.ktproto.testing.FakeRpcHandler
 import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -108,6 +109,17 @@ class TelegramClientTest {
         client.connect()
         withTimeout(10_000) { while (configs() < offline + 2) delay(50) }
         client.close()
+    }
+
+    @Test
+    fun aConfigLivesASecondToADayWhateverItsExpires() = test { cluster ->
+        val dc = cluster.dc(2)
+        // before, an `expires` years after `date` kept the server's dc list and limits for good
+        val lifetimes = listOf(3600 to 3600L, 30 * 86_400 to 86_400L, Int.MAX_VALUE / 2 to 86_400L, 0 to 1L, -60 to 1L)
+        for ((seconds, lifetime) in lifetimes) {
+            dc.configSeconds = seconds
+            assertEquals(lifetime, FakeRpcHandler.fakeConfig(dc).lifetimeSeconds(), "expires $seconds s after date")
+        }
     }
 
     @Test

@@ -359,7 +359,8 @@ simulated peer
   `TypeUpdate.Undecodable` and the next one intact
 - `TelegramClientTest` against `FakeCluster` (two fake dcs over tcp): connect and config, an
   expiring config (`configSeconds = 1`) fetched again without any call, nothing while
-  disconnected, again after the next `connect`, one
+  disconnected, again after the next `connect`, a lifetime of a second to a day whatever `expires`
+  says (journal 0191), one
   initConnection per session, a `disconnect` during `connect` failing it with `SessionClosedException`
   while a call made offline waits for the next `connect`, phone migration and login, cross-dc file download with exported
   authorization, flood waits (a `FLOOD_WAIT_2` holding back three more calls of the method, sent

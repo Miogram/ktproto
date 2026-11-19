@@ -1039,5 +1039,10 @@ public class TelegramClient(public val config: ClientConfig) {
 }
 
 // how long a config is valid by the server's own `date` and `expires`, so a device clock that differs from the
-// server's neither fetches it again every second nor keeps it for days; a second at least
-private fun Config.lifetimeSeconds(): Long = maxOf((expires.toLong() and 0xFFFFFFFFL) - (date.toLong() and 0xFFFFFFFFL), 1L)
+// server's neither fetches it again every second nor keeps it for days; a second at least, and a day at most, so a
+// server's `expires` far ahead cannot keep its dc list and limits for good
+internal fun Config.lifetimeSeconds(): Long =
+    ((expires.toLong() and 0xFFFFFFFFL) - (date.toLong() and 0xFFFFFFFFL)).coerceIn(MIN_CONFIG_LIFETIME_SECONDS, MAX_CONFIG_LIFETIME_SECONDS)
+
+private const val MIN_CONFIG_LIFETIME_SECONDS = 1L
+private const val MAX_CONFIG_LIFETIME_SECONDS = 86_400L

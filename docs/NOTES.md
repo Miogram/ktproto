@@ -94,7 +94,8 @@ see [decisions/](decisions/) for ADRs
 - the config is fetched by `connect()`, and again whenever its `expires` passes while the client
   is connected: a timer started by `connect()` and stopped by `disconnect()` (journal 0102; at
   most once a second, a failure tried again a minute later), and before a new session when the
-  timer has not caught up. `MTPROTO_CLUSTER_INVALID` is not on core.telegram.org;
+  timer has not caught up. its lifetime is `expires - date` clamped to a second to a day, so a
+  server cannot make it never expire (journals 0168, 0191). `MTPROTO_CLUSTER_INVALID` is not on core.telegram.org;
   it is taken as "this media address moved": new config, new file sessions, the part again
   (journal 0065)
 - `tcpo_only` options are dropped: they need the option's `secret` for obfuscation, which the
