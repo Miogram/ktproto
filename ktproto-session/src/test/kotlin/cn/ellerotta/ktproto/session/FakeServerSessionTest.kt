@@ -325,8 +325,9 @@ class FakeServerSessionTest {
     @Test
     fun aConnectTheNetworkSwitchAbortedIsTriedAgainAfterTheFloor() = test { server ->
         val attempts = AtomicInteger()
+        val log = mutableListOf<String>()
         val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 500, maxReconnectDelayMillis = 60_000)
-        val session = openSession(server, config) { connect ->
+        val session = openSession(server, config, log = log) { connect ->
             {
                 when (attempts.incrementAndGet()) {
                     // the vpn is down and its dials time out: 0.5, 1 and 2 s of backoff, 4 s after the fourth
@@ -344,6 +345,9 @@ class FakeServerSessionTest {
         // the 4 s wait is cut to the 0.5 s floor
         assertTrue(millis < 2_500, "connected $millis ms after the abort")
         assertEquals(5, attempts.get())
+        // each wait says how long and which attempt comes after it
+        val waits = synchronized(log) { log.filter { it.startsWith("next connect in") } }
+        assertEquals(listOf("next connect in 500 ms, attempt 2", "next connect in 1 s, attempt 3", "next connect in 2 s, attempt 4", "next connect in 4 s, attempt 5"), waits)
         session.close()
     }
 

@@ -240,7 +240,10 @@ source: https://core.telegram.org/mtproto/service_messages#deferred-connection-c
   `TelegramClient.retryNow` (the same default network turned validated or runs over other
   transports, e.g. wifi back under a vpn) only ends the reconnect waits: a call before the failed
   attempt started does not count, the attempt comes at least `reconnectDelayMillis` after the one
-  before, open connections stay and the backoff keeps growing when the attempt fails
+  before, open connections stay and the backoff keeps growing when the attempt fails. each wait is
+  a line of the protocol logger (`next connect in 4 s, attempt 4`, the attempts counted since the
+  last connection that worked), and `watchNetwork` writes which callback made it reconnect or retry
+  (journal 0195)
 - updates go only to "the last active connection" of the user, the one that last carried an api
   call (https://core.telegram.org/api/updates#subscribing-to-updates); pings, acks and re-sends
   do not move them. a session therefore reports every connection after its first with

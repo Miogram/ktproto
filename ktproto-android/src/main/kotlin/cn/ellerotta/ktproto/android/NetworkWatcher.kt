@@ -13,8 +13,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * on a dead socket; the network in use when watching starts does not count. when the same default
  * network becomes validated again or runs over other transports (wifi back under a vpn, whose
  * network stays the same), a reconnect wait ends without touching open connections
- * ([TelegramClient.retryNow]). needs `ACCESS_NETWORK_STATE`, which the library manifest declares.
- * close the result to stop watching
+ * ([TelegramClient.retryNow]). either is a line in the config's protocol logger. needs
+ * `ACCESS_NETWORK_STATE`, which the library manifest declares. close the result to stop watching
  */
 public fun TelegramClient.watchNetwork(context: Context): AutoCloseable {
     val manager = context.getSystemService(ConnectivityManager::class.java)
@@ -27,7 +27,13 @@ public fun TelegramClient.watchNetwork(context: Context): AutoCloseable {
             val handle = network.networkHandle
             val moved = changes.onCapabilities(handle, internet)
             val back = changes.onState(handle, validated, transports)
-            if (moved) reconnectNow() else if (back) retryNow()
+            if (moved) {
+                config.logger?.log("a new default network: reconnecting now")
+                reconnectNow()
+            } else if (back) {
+                config.logger?.log("the default network works again: connecting what waits")
+                retryNow()
+            }
         }
 
         override fun onLost(network: Network) {

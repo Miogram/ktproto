@@ -451,6 +451,7 @@ public class MtProtoSession(
                     log("connect failed: ${e.message}")
                     loopState(SessionState.Disconnected)
                     retryIfSwitched(e)
+                    failures++
                     backoff = pause(backoff)
                     continue
                 }
@@ -472,6 +473,7 @@ public class MtProtoSession(
                         t.close()
                         loopState(SessionState.Disconnected)
                         retryIfSwitched(e)
+                        failures++
                         backoff = pause(backoff)
                         continue
                     }
@@ -523,6 +525,9 @@ public class MtProtoSession(
             if (worked) {
                 backoff = config.reconnectDelayMillis
                 switchedBefore = false
+                failures = 0
+            } else {
+                failures++
             }
             // the actor closes the old connection only after handing over the next one
             handed = handoff.tryReceive().getOrNull()
@@ -597,6 +602,7 @@ public class MtProtoSession(
      * network callbacks cannot make attempts faster than the first step of the backoff
      */
     private suspend fun pause(backoff: Long): Long {
+        log("next connect in ${delayText(backoff)}, attempt ${failures + 1}")
         val woken = withTimeoutOrNull(backoff) {
             select {
                 wake.onReceive { true }
@@ -614,6 +620,9 @@ public class MtProtoSession(
 
     // the last failure was a network switch already: a second one in a row waits out the backoff
     private var switchedBefore = false
+
+    // attempts in a row that failed or gave a connection that did not work, for the log of the next one
+    private var failures = 0
 
     /**
      * a failure whose cause is the local network going away under the socket (`ECONNABORTED`,
@@ -1782,6 +1791,9 @@ private val REQUEST_WRAPPERS = setOf(
 
 /** bytes of frames read from the socket that may wait for the session actor; more stop the reader */
 internal const val MAX_QUEUED_FRAME_BYTES = 8L shl 20
+
+/** a reconnect wait as the log shows it: whole seconds as `4 s`, anything else in milliseconds */
+internal fun delayText(millis: Long): String = if (millis % 1_000 == 0L) "${millis / 1_000} s" else "$millis ms"
 
 /** a result as the log shows it without [SessionConfig.logRequestBodies]: its constructor, a vector's size or a bool */
 internal fun resultName(value: Any?): String = when (value) {
