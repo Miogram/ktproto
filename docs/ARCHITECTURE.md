@@ -133,7 +133,10 @@ its box (common pts, qts, seq, or a channel pts), buffers out-of-order updates f
 fills real gaps with a difference. what it emits is gap-free and duplicate-free. `catchingUp` is
 true while the account-wide catch up runs (`updates.getDifference` with its slices, or the
 `updates.getState` of a lost state, and while it waits to retry one), for an app's "updating"
-line; channel differences, polls of open channels and the periodic state check leave it false
+line; channel differences, polls of open channels and the periodic state check leave it false.
+`channelsCatchingUp` is the set of channels whose difference fetches what they missed (a gap, an
+open channel's first poll after `openChannel` or a reconnect), waiting or running, until it gets
+through; the later polls of an open channel leave it out
 
 a result is applied like a push, so an own message reaches the events at once: the `Updates` of
 `messages.sendMedia` and the other sends carry its `updateNewMessage` (or channel message), and

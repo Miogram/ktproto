@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - client: `UpdatesManager` names every update it gets in the protocol log, one line each with its chat, message ids and pts and never a text (`updates: push updateEditChannelMessage ch… msg … pts …/1`), says what it did with it (left out as already applied, waiting behind a gap, a container whose seq was applied) and sums up each channel difference; testing: `FakeUpdates.editChannelMessage` and `deleteChannelMessages` (journal 0194)
 - session, android: every reconnect wait is a protocol log line with its length and the attempt after it (`next connect in 4 s, attempt 4`), and `watchNetwork` logs which default network callback made it reconnect or retry (`a new default network: reconnecting now`, `the default network works again: connecting what waits`) (journal 0195)
 - client: `FilePart.inFlight` and `Upload.Progress.inFlight` tell how many parts of the file were on their way, for a speed line; testing: `FakeCluster.slowDownloadOffsets` and `uploadSessions` (journal 0196)
+- client: `UpdatesManager.channelsCatchingUp`, the channels whose `updates.getChannelDifference` fetches what they missed (a gap, an open channel's first poll after `openChannel` or a reconnect) until it gets through, never an open channel's later polls, so an app can say a chat or many channels are updating; testing: `FakeUpdates.channelDifferenceDelayMillis` makes the fake's channel differences slow (journal 0197)
 
 ### Changed
 

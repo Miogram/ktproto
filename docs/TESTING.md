@@ -537,7 +537,9 @@ simulated peer
   fetches no `help.getConfig` and catches up with exactly one `updates.getDifference`; the
   protocol log names a supergroup's message, edit (`FakeUpdates.editChannelMessage`) and deletion
   (`deleteChannelMessages`) with the group, ids and pts and the edit pushed again as left out,
-  never the text (journal 0194)
+  never the text (journal 0194); with every answer 300 ms late `channelsCatchingUp` holds an open
+  channel through its first poll and not through the three polls after it, and a closed channel
+  through the difference of a gap in it (journal 0197)
 - `PeerCacheTest` against `FakeCluster.updates`, whose `messages.getDialogs` and
   `messages.getHistory` check access hashes and `inputPeerUserFromMessage` like the server: peers
   from dialogs (by id, username, phone, self), a min user pushed from a supergroup keeping the

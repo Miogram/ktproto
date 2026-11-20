@@ -675,6 +675,36 @@ class UpdatesManagerTest {
     }
 
     @Test
+    fun anOpenChannelsFirstPollAndAChannelGapCatchUpItsLaterPollsDoNot() = test { h ->
+        h.updates.channelMessage(200, "seen")
+        assertEquals(listOf("seen"), h.texts(1))
+        val seen = CopyOnWriteArrayList<Set<Long>>()
+        val watch = launch(start = CoroutineStart.UNDISPATCHED) { h.manager.channelsCatchingUp.collect { seen += it } }
+        suspend fun settled(count: Int) = withTimeout(5_000) { while (seen.size < count) delay(20) }
+        // every answer slow, so a request that counted would be seen
+        h.cluster.servers.forEach { it.behaviour.answerDelayMillis = 300 }
+        h.updates.channelMessage(200, "quiet", push = false)
+        h.manager.openChannel(200)
+        assertEquals(listOf("quiet"), h.texts(1))
+        settled(3)
+        assertEquals(listOf(emptySet(), setOf(200L), emptySet()), seen.toList(), "the first poll")
+        // the polls after it, each as slow
+        val polls = h.updates.channelDifferenceRequests.count { it.first == 200L }
+        withTimeout(10_000) { while (h.updates.channelDifferenceRequests.count { it.first == 200L } < polls + 3) delay(20) }
+        assertEquals(3, seen.size, "later polls: $seen")
+        h.manager.closeChannel(200)
+        delay(1_500)
+        // a gap in the closed channel, filled by its own difference
+        h.updates.channelMessage(200, "gap", push = false)
+        h.updates.channelMessage(200, "after")
+        assertEquals(listOf("gap", "after"), h.texts(2))
+        settled(5)
+        watch.cancel()
+        assertEquals(listOf(emptySet(), setOf(200L), emptySet(), setOf(200L), emptySet()), seen.toList())
+        assertEquals(false, h.manager.catchingUp.value)
+    }
+
+    @Test
     fun aManagerStartedBeforeTheStoredSessionLoadsFollowsTheLogin() = runBlocking {
         // like an app: client and manager created at launch, before any call loads the stored session
         val sessionFile = Files.createTempFile("ktproto", ".session").toFile().also { it.delete() }

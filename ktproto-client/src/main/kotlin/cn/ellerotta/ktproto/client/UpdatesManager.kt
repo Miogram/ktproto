@@ -219,6 +219,7 @@ public class UpdatesManager(
     private val eventFlow = MutableSharedFlow<UpdateEvent>(extraBufferCapacity = 1024)
     private val stateFlow = MutableStateFlow<UpdateState?>(null)
     private val catchingUpFlow = MutableStateFlow(false)
+    private val channelsCatchingUpFlow = MutableStateFlow<Set<Long>>(emptySet())
     private val listener: (TlFunction<*>, Any?) -> Unit = { function, value ->
         val result = when {
             // messages.importChatInvite and channels.joinChannel wrap the updates of a join
@@ -251,6 +252,14 @@ public class UpdatesManager(
      */
     public val catchingUp: StateFlow<Boolean> = catchingUpFlow.asStateFlow()
 
+    /**
+     * the channels whose `updates.getChannelDifference` fetches what they missed, running or waiting for its turn: a gap in
+     * their updates (`updateChannelTooLong`, a pts hole past [gapTimeoutMillis]) and the first poll of an open channel, after
+     * [openChannel] and after a reconnect; not the later polls of an open channel. a channel whose difference failed stays
+     * until its retry gets through
+     */
+    public val channelsCatchingUp: StateFlow<Set<Long>> = channelsCatchingUpFlow.asStateFlow()
+
     // owned by the actor coroutine
     private var known = false
     private var loggedIn = false
@@ -269,6 +278,7 @@ public class UpdatesManager(
     private val channelBackoff = HashMap<Long, Long>()
     private val opened = LinkedHashSet<Long>() // open channels in the order they were opened
     private val polled = HashMap<Long, Long>() // polled channel -> next poll time, [Long.MAX_VALUE] while a poll runs
+    private val catchUps = LinkedHashSet<Long>() // channels behind, as [channelsCatchingUp] shows them
     private var needState = false
     private var needDifference = false
     private var retryAt = 0L
@@ -347,6 +357,7 @@ public class UpdatesManager(
         client.updateFollowers.decrementAndGet()
         started.coroutineContext.job.cancelAndJoin()
         catchingUpFlow.value = false
+        channelsCatchingUpFlow.value = emptySet()
         if (known && loggedIn && dirty) storage.save(snapshot())
     }
 
@@ -432,7 +443,12 @@ public class UpdatesManager(
         val due = deadlines.filterValues { it <= time }.keys
         for (box in due) {
             deadlines.remove(box)
-            if (box > 0) channelsBehind += box else needDifference = true
+            if (box > 0) {
+                channelsBehind += box
+                catchUp(box)
+            } else {
+                needDifference = true
+            }
         }
     }
 
@@ -452,7 +468,10 @@ public class UpdatesManager(
                     needDifference = true
                     // pushes of an open channel lost with the old connection: its poll comes right after the common difference, not
                     // after the timeout telegram gave last (telegram android loads the open chat's difference on a reconnect too)
-                    polled.keys.forEach { polled[it] = now() }
+                    polled.keys.forEach {
+                        polled[it] = now()
+                        catchUp(it)
+                    }
                 }
             }
             is Input.Login -> {
@@ -467,6 +486,7 @@ public class UpdatesManager(
             } else {
                 opened.remove(input.channelId)
                 polled.remove(input.channelId)
+                pollDropped(input.channelId)
             }
             is Input.Seen -> see(input.users, input.chats)
             is Input.Remember -> {
@@ -501,6 +521,8 @@ public class UpdatesManager(
         channelRetryAt.clear()
         channelBackoff.clear()
         polled.clear()
+        catchUps.clear()
+        channelsCatchingUpFlow.value = emptySet()
         needState = false
         needDifference = false
         needCheck = false
@@ -615,6 +637,7 @@ public class UpdatesManager(
                 channelsBehind.remove(id)
                 channelRetryAt.remove(id)
                 channelBackoff.remove(id)
+                channelCaughtUp(id)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: FloodWaitException) {
@@ -656,6 +679,7 @@ public class UpdatesManager(
         channelBackoff.remove(id)
         pending.remove(id)
         deadlines.remove(id)
+        channelCaughtUp(id)
         dirty = true
     }
 
@@ -815,8 +839,27 @@ public class UpdatesManager(
      */
     private fun schedulePolls() {
         val active = opened.asSequence().take(MAX_POLLED).filter { id -> channels[id]?.let { it.accessHash ?: accessHashes[id] } != null }.toSet()
-        polled.keys.retainAll(active)
-        active.forEach { polled.putIfAbsent(it, now()) }
+        (polled.keys - active).forEach { id ->
+            polled.remove(id)
+            pollDropped(id)
+        }
+        // a channel that just became pollable catches up with its first poll
+        active.forEach { if (polled.putIfAbsent(it, now()) == null) catchUp(it) }
+    }
+
+    /** channel [id] is behind: its difference will fetch what it missed */
+    private fun catchUp(id: Long) {
+        if (catchUps.add(id)) channelsCatchingUpFlow.value = catchUps.toSet()
+    }
+
+    /** channel [id] fetched what it missed, or is not followed any more */
+    private fun channelCaughtUp(id: Long) {
+        if (catchUps.remove(id)) channelsCatchingUpFlow.value = catchUps.toSet()
+    }
+
+    /** channel [id] is no longer polled: a first poll that did not start yet will not catch it up */
+    private fun pollDropped(id: Long) {
+        if (id !in channelsBehind) channelCaughtUp(id)
     }
 
     /** the common pts changed on telegram's side: it has to be fetched again (https://core.telegram.org/constructor/updatePtsChanged) */
@@ -839,6 +882,7 @@ public class UpdatesManager(
             dirty = true
         }
         channelsBehind += id
+        catchUp(id)
         return true
     }
 

@@ -121,6 +121,9 @@ public class FakeUpdates internal constructor(
     /** how long each `updates.getDifference` answer waits, for a slow catch up */
     @Volatile public var differenceDelayMillis: Long = 0
 
+    /** how long each `updates.getChannelDifference` answer waits, for a slow channel catch up */
+    @Volatile public var channelDifferenceDelayMillis: Long = 0
+
     /** every `updates.getDifference` request as `pts`, in order */
     public val differenceRequests: MutableList<Int> = CopyOnWriteArrayList()
 
@@ -339,7 +342,9 @@ public class FakeUpdates internal constructor(
             FakeAnswer.Result(difference(call, authKeyId))
         }
         on(GetChannelDifference.CONSTRUCTOR_ID) { request ->
-            channelDifference(GetChannelDifference.decode(request))
+            val call = GetChannelDifference.decode(request)
+            if (channelDifferenceDelayMillis > 0) delay(channelDifferenceDelayMillis)
+            channelDifference(call)
         }
         on(SendMessage.CONSTRUCTOR_ID) { request ->
             val call = SendMessage.decode(request)
