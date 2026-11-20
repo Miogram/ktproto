@@ -18,14 +18,14 @@ for android (minSdk 31), built to be tree-shakeable
 - abridged, intermediate and padded intermediate transports over tcp, optional obfuscation
 - `TelegramClient`: coroutine based calls, dc migration, flood waits, authorization transfer,
   session storage, updates as a `Flow`, `disconnect` and `connect` again without losing state
-- file downloads (`downloadFile`): 128 kb parts, 512 kb ones on a fast link (telegram android's sizes), 8 in flight over four download sessions and emitted in order,
+- file downloads (`downloadFile`): 128 kb parts, 512 kb and 1 mb ones on a fast link, 8 in flight over four download sessions and emitted in order,
   over the media address of the dc, resume or seek with a start offset, `FILE_MIGRATE_X`,
   parts retried for as long as the download runs, file reference refresh, cdn redirects with sha-256 checks of every part;
   ipv6 addresses as a fallback for every session
 - qr code login (`qrLogin`): renewed tokens, dc migration, 2fa after the scan
 - push notifications (`registerPushDevice`, `decryptPush`): fcm registration with a secret kept
   in the session, optionally without the silent pushes of muted chats (`noMuted`), and decryption of encrypted pushes into a typed `PushNotification`
-- file uploads (`uploadFile`): 512 kb parts in parallel on an upload session over the media
+- file uploads (`uploadFile`): 512 kb parts, 16 in flight over four upload sessions on the media
   address of the dc, md5 for small files, `saveBigFilePart` for big ones, retries per part
 - voice message waveforms (`encodeWaveform`, `decodeWaveform`) and stripped photo thumbnails
   (`expandStrippedThumbnail`)

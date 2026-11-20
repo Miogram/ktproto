@@ -109,6 +109,9 @@ public class FakeCluster(
     /** how long each `upload.getFile` of the fake document takes before it is answered, like a file server reading a part */
     @Volatile public var downloadPartDelayMillis: Long = 0
 
+    /** file offsets whose next `upload.getFile` waits this many milliseconds more, once: a straggler on its connection */
+    public val slowDownloadOffsets: MutableMap<Long, Long> = ConcurrentHashMap()
+
     private val activeDownloads = AtomicInteger()
 
     /** the most `upload.getFile` calls of the fake document that were being answered at once */
@@ -171,6 +174,9 @@ public class FakeCluster(
     /** errors the next `upload.saveFilePart` calls of a part number get, one per call in order, such as `-503 Timeout` or `FLOOD_PREMIUM_WAIT_X` */
     public val uploadPartErrors: MutableMap<Int, ConcurrentLinkedQueue<FakeAnswer.Error>> = ConcurrentHashMap()
 
+    /** the session_ids that stored upload parts came from */
+    public val uploadSessions: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+
     /** the parts uploaded as [fileId], by part number */
     public fun uploadedParts(fileId: Long): Map<Int, ByteArray> = uploads[fileId].orEmpty().toSortedMap()
 
@@ -183,7 +189,9 @@ public class FakeCluster(
         if ((0 until parts).any { !stored.containsKey(it) } || stored.size != parts) return null
         val sizes = (0 until parts - 1).map { stored.getValue(it).size }.toSet()
         if (sizes.size > 1 || sizes.any { it % 1024 != 0 || UPLOAD_PART_MAX % it != 0 }) return null
-        return (0 until parts).fold(ByteArray(0)) { acc, part -> acc + stored.getValue(part) }
+        val out = java.io.ByteArrayOutputStream()
+        (0 until parts).forEach { out.write(stored.getValue(it)) }
+        return out.toByteArray()
     }
     private val exportTokens = ConcurrentHashMap<String, Long>()
     private val waitingForPassword = ConcurrentHashMap<Long, Long>() // auth key id -> user id
@@ -361,6 +369,7 @@ public class FakeCluster(
             maxActiveDownloads.accumulateAndGet(active) { a, b -> maxOf(a, b) }
             try {
                 if (downloadPartDelayMillis > 0) delay(downloadPartDelayMillis)
+                slowDownloadOffsets.remove(call.offset)?.let { delay(it) }
                 if (server.dcId != fileDcId) return@on FakeAnswer.Error(303, "FILE_MIGRATE_$fileDcId")
                 if (!location.fileReference.contentEquals(fileReference)) {
                     val expired = expiredReferences.any { it.contentEquals(location.fileReference) }
@@ -421,6 +430,7 @@ public class FakeCluster(
         if (failUploadPartsOnce.remove(part)) return FakeAnswer.Error(500, "INTERNAL")
         uploadPartErrors[part]?.poll()?.let { return it }
         uploads.getOrPut(fileId) { ConcurrentHashMap() }[part] = bytes
+        uploadSessions += sessionId
         val w = TlWriter()
         w.writeBool(true)
         return FakeAnswer.Raw(w.toByteArray())

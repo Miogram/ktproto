@@ -28,6 +28,12 @@ public const val BIG_FILE_SIZE: Long = 10L * 1024 * 1024
 /** at most this many parts per file (2 gb with 512 kb parts; premium accounts may use 8000) */
 public const val MAX_UPLOAD_PARTS: Int = 4000
 
+/**
+ * at most this many parts of one file are in flight, and as many by default: 8 mb of 512 kb parts, telegram android's
+ * upload budget (`FileUploadOperation.maxUploadingKBytes`)
+ */
+public const val MAX_PARALLEL_UPLOADS: Int = 16
+
 /** random-access bytes of a file to upload; [read] may be called from several coroutines at once */
 public interface UploadSource {
     /** size in bytes, at least 1 */
@@ -61,16 +67,18 @@ public interface UploadSource {
 
 /** what [uploadFile] reports */
 public sealed interface Upload {
-    /** [uploaded] of [total] bytes are on the server */
-    public class Progress(public val uploaded: Long, public val total: Long) : Upload
+    /** [uploaded] of [total] bytes are on the server, with [inFlight] parts of the file still on their way */
+    public class Progress(public val uploaded: Long, public val total: Long, public val inFlight: Int = 0) : Upload
 
     /** every part is on the server; pass [file] to `messages.sendMedia`, `photos.uploadProfilePhoto` and the like */
     public class Done(public val file: TypeInputFile, public val total: Long) : Upload
 }
 
 /**
- * uploads [source] as [name] to the home dc on a separate upload session, [parallel] parts at a
- * time: `upload.saveFilePart` with an md5 for files up to [BIG_FILE_SIZE], `upload.saveBigFilePart`
+ * uploads [source] as [name] to the home dc, [parallel] parts at a time on the four upload sessions
+ * (connections) of the dc, each part on the session with the fewest parts of the file in flight, as
+ * telegram android spreads them over its upload connections (`FileUploadOperation`):
+ * `upload.saveFilePart` with an md5 for files up to [BIG_FILE_SIZE], `upload.saveBigFilePart`
  * above. failed parts are retried up to [retries] times (network errors, server errors such as
  * -503, short flood waits); `FLOOD_PREMIUM_WAIT_X` is waited out without counting. the last event
  * is [Upload.Done]
@@ -80,9 +88,9 @@ public sealed interface Upload {
  *
  * see https://core.telegram.org/api/files#uploading-files
  */
-public fun TelegramClient.uploadFile(name: String, source: UploadSource, parallel: Int = 4, retries: Int = 3): Flow<Upload> = channelFlow {
+public fun TelegramClient.uploadFile(name: String, source: UploadSource, parallel: Int = MAX_PARALLEL_UPLOADS, retries: Int = 3): Flow<Upload> = channelFlow {
     require(source.size > 0) { "cannot upload an empty file" }
-    require(parallel in 1..8) { "parallel must be 1..8" }
+    require(parallel in 1..MAX_PARALLEL_UPLOADS) { "parallel must be 1..$MAX_PARALLEL_UPLOADS" }
     val parts = ((source.size + UPLOAD_PART_SIZE - 1) / UPLOAD_PART_SIZE).toInt()
     require(source.size <= MAX_UPLOAD_PARTS.toLong() * UPLOAD_PART_SIZE) { "file too big: ${source.size} bytes" }
     val big = source.size > BIG_FILE_SIZE
@@ -91,6 +99,8 @@ public fun TelegramClient.uploadFile(name: String, source: UploadSource, paralle
     val next = AtomicInteger(0)
     val uploaded = AtomicLong(0)
     val premium = PremiumWaitNotice(upload = true)
+    val lanes = Lanes(uploadSessions.size)
+    val flying = AtomicInteger()
     val workers = List(minOf(parallel, parts)) {
         launch {
             while (true) {
@@ -99,8 +109,15 @@ public fun TelegramClient.uploadFile(name: String, source: UploadSource, paralle
                 val offset = part.toLong() * UPLOAD_PART_SIZE
                 val bytes = source.read(offset, minOf(UPLOAD_PART_SIZE.toLong(), source.size - offset).toInt())
                 val request = if (big) SaveBigFilePart(fileId, part, parts, bytes) else SaveFilePart(fileId, part, bytes)
-                savePart(request, retries, premium)
-                send(Upload.Progress(uploaded.addAndGet(bytes.size.toLong()), source.size))
+                val lane = lanes.take()
+                flying.incrementAndGet()
+                val still = try {
+                    savePart(request, uploadSessions[lane], retries, premium)
+                    flying.decrementAndGet()
+                } finally {
+                    lanes.release(lane)
+                }
+                send(Upload.Progress(uploaded.addAndGet(bytes.size.toLong()), source.size, still))
             }
         }
     }
@@ -109,14 +126,17 @@ public fun TelegramClient.uploadFile(name: String, source: UploadSource, paralle
     send(Upload.Done(file, source.size))
 }
 
-private suspend fun TelegramClient.savePart(request: cn.ellerotta.ktproto.tl.TlFunction<Boolean>, retries: Int, premium: PremiumWaitNotice) {
+/** the upload sessions of a dc that the parts of a file take turns on */
+private val uploadSessions = TelegramClient.Kind.entries.filter { it.upload }
+
+private suspend fun TelegramClient.savePart(request: cn.ellerotta.ktproto.tl.TlFunction<Boolean>, session: TelegramClient.Kind, retries: Int, premium: PremiumWaitNotice) {
     var attempt = 0
     var clusterRefreshes = 0
     while (true) {
         val dcId = homeDcId
         val generation = configGeneration
         try {
-            if (!invokeOn(dcId, request, TelegramClient.Kind.Upload)) throw MtProtoException("the server refused an upload part")
+            if (!invokeOn(dcId, request, session)) throw MtProtoException("the server refused an upload part")
             return
         } catch (e: RpcException) {
             if (e.errorMessage != CLUSTER_INVALID) {

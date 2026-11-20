@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - docs: the security review of 18 november 2026 in `docs/11-18-sec-review.md`: no high, 3 medium and 27 low findings, each with a box for its fix (journal 0160)
 - client: `UpdatesManager` names every update it gets in the protocol log, one line each with its chat, message ids and pts and never a text (`updates: push updateEditChannelMessage ch… msg … pts …/1`), says what it did with it (left out as already applied, waiting behind a gap, a container whose seq was applied) and sums up each channel difference; testing: `FakeUpdates.editChannelMessage` and `deleteChannelMessages` (journal 0194)
 - session, android: every reconnect wait is a protocol log line with its length and the attempt after it (`next connect in 4 s, attempt 4`), and `watchNetwork` logs which default network callback made it reconnect or retry (`a new default network: reconnecting now`, `the default network works again: connecting what waits`) (journal 0195)
+- client: `FilePart.inFlight` and `Upload.Progress.inFlight` tell how many parts of the file were on their way, for a speed line; testing: `FakeCluster.slowDownloadOffsets` and `uploadSessions` (journal 0196)
+
+### Changed
+
+- client: `downloadFile` keeps its parts going past a slow one (a part's slot frees when its bytes arrive; the parts not yet emitted stay within 1.5 × `parallel` mb), sends each part to the download session with the fewest of the file's parts, asks for 1 mb parts from 2 mb/s on (512 kb from 1 mb/s as before), and a file of 4 mb or more judges its pace from its first part; `uploadFile` sends 16 parts at once (`MAX_PARALLEL_UPLOADS`, was 4) over four upload sessions, each part to the one with the fewest. at a half second per part a 50 mb file now comes down in 4.4 s instead of 8.1 s and goes up in 3.8 s instead of 14.1 s (journal 0196)
 
 ### Fixed
 

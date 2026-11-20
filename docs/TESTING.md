@@ -443,7 +443,8 @@ simulated peer
   dc announces one, `-503 Timeout` retried, `FLOOD_PREMIUM_WAIT_1` waited out four times under a
   0 s threshold with one `ClientEvent.PremiumSpeedLimited` for the upload, `FLOOD_WAIT_0` waiting a second, a 406 not retried
   (`FakeCluster.uploadPartErrors` answers queued errors per part), a media address moved under
-  an open upload session (`MTPROTO_CLUSTER_INVALID`, one new config, the file completes)
+  an open upload session (`MTPROTO_CLUSTER_INVALID`, one new config, the file completes); two
+  parts in flight open two upload sessions on the media address (journal 0196)
 - `DownloadTest` against `FakeCluster`, which enforces the offset and limit rules of
   `upload.getFile` like the server: `FLOOD_PREMIUM_WAIT_1` on two parts announced once per
   download (`FakeCluster.downloadPartErrors` answers queued errors per offset), a multi-mb file of odd size in 4 parallel parts emitted in
@@ -472,15 +473,23 @@ simulated peer
   `DownloadQueue` hands slots to high files first, the newest first, the last normal ones that ran
   waiting (journal 0157). a 12 mb file of odd size whose parts take 150 ms each on the server
   (`FakeCluster.downloadPartDelayMillis`) comes byte for byte, in 128 kb parts first and 512 kb
-  parts at 512 kb offsets once they arrive at 1 mb/s, the parts tiling the file once, from four
+  and 1 mb parts at offsets of their size once they arrive fast enough, the parts tiling the file once, from four
   sessions (`FakeCluster.downloadSessions`) answered at the same time (`maxActiveDownloads`); the
   same file with a 500, a -503 then `FLOOD_WAIT_1`, a dropped connection and an expired file
-  reference on the way still assembles byte for byte; `DownloadPace` on a fake clock turns fast
-  at 1.25 mb/s, stays fast at 512 kb/s and slows at 128 kb/s (journal 0152); the whole file
+  reference on the way still assembles byte for byte; `DownloadPace` on a fake clock asks for 512 kb
+  parts at 1.25 mb/s, 1 mb parts at 2.5 mb/s, 512 kb again at 427 kb/s and 128 kb at 128 kb/s, and
+  a big file's pace judged from its first part (1 mb in flight answered in 400 ms: 1 mb parts; in
+  10 s: 128 kb; a small file waits for half a second of parts) (journals 0152, 0196); a first part 1.5 s
+  slow on its connection (`FakeCluster.slowDownloadOffsets`) leaves more than 8 later parts answered
+  before it, and the same big file through the cdn comes in checked parts of up to 1 mb (journal 0196); the whole file
   missing on the cdn costs one reupload for all parts in flight (`FakeCdn.reupload` brings the
   whole file back), a 513 byte `request_token` (`FakeCdn.requestTokenSize`) is refused and the
   part comes from the master dc, and a master dc part longer than its limit or short before the
   known size fails the download (journal 0152)
+- `TransferSpeedTest` (journal 0196): a 50 mb file down and up through `LatencyProxy` at 250 ms
+  each way, half a second per part as on the owner's phone: byte for byte, every part within the
+  `upload.getFile` rules, each way under 6 s (8.1 s down and 14.1 s up before; 4.4 s and 3.8 s
+  after), the upload over four sessions (`FakeCluster.uploadSessions`)
 - `ProxyTest` over `FakeSocks5Proxy`: a proxy in the config, `useProxy` on and off while
   connected, `pingProxy` through a working and a closed proxy, and through a socks5 and an `ee`
   tarpit: `TransportClosedException` within its 1 s timeout, not after the tarpit's 10 s

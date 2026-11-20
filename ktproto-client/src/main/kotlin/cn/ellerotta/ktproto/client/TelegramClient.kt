@@ -218,12 +218,15 @@ public class TelegramClient(public val config: ClientConfig) {
     /** the files downloading from each dc, see [setDownloadQueueLimits] */
     internal val downloadQueues = DownloadQueues()
 
-    /** the sessions of a dc: the main one, four the parts of downloads take turns on, one for uploads */
+    /** the sessions of a dc: the main one, four the parts of downloads take turns on, four for the parts of uploads */
     internal enum class Kind {
-        Main, Download, Download2, Download3, Download4, Upload;
+        Main, Download, Download2, Download3, Download4, Upload, Upload2, Upload3, Upload4;
 
         /** one of the download sessions */
-        val download: Boolean get() = this != Main && this != Upload
+        val download: Boolean get() = this == Download || this == Download2 || this == Download3 || this == Download4
+
+        /** one of the upload sessions */
+        val upload: Boolean get() = this == Upload || this == Upload2 || this == Upload3 || this == Upload4
     }
 
     private inner class DcSession(val dcId: Int, val kind: Kind, val session: MtProtoSession, val authKeyId: Long) {

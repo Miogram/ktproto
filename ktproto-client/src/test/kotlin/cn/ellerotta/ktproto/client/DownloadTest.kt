@@ -104,9 +104,8 @@ class DownloadTest {
         assertContentEquals(cluster.fileBytes, parts.joined())
         assertEquals(List(parts.size) { it.toLong() * DOWNLOAD_PART_SIZE }, parts.map { it.offset })
         assertEquals(size, parts.last().downloaded)
-        // parts 1-3 were answered before the retried part 0, and nothing after them: 4 in flight at most
-        assertEquals(listOf(1L, 2L, 3L).map { it * DOWNLOAD_PART_SIZE }.toSet(), cluster.downloadedOffsets.take(3).toSet())
-        assertEquals(0L, cluster.downloadedOffsets[3])
+        // later parts were answered before the retried part 0, which still came out first; each part was answered once
+        assertTrue(cluster.downloadedOffsets.first() != 0L)
         assertEquals(parts.size, cluster.downloadedOffsets.size)
     }
 
@@ -464,6 +463,18 @@ class DownloadTest {
     }
 
     @Test
+    fun aBigRedirectedFileComesFromTheCdnInLargeCheckedParts() = test(fileSize = BIG_FILE) { cluster, client ->
+        val cdn = cluster.enableCdn()
+        val size = cluster.fileBytes.size.toLong()
+        val parts = client.downloadFile(location, dcId = 2, size = size).toList()
+        assertContentEquals(cluster.fileBytes, parts.assembled())
+        // all of it from the cdn, 1 mb parts among them, each checked against the master's 128 kb hashes
+        assertTrue(cluster.downloadedOffsets.isEmpty())
+        assertTrue(cdn.servedOffsets.size < ((size + DOWNLOAD_PART_SIZE - 1) / DOWNLOAD_PART_SIZE).toInt(), "cdn parts: ${cdn.servedOffsets.size}")
+        assertTrue(cdn.servedOffsets.sorted().zipWithNext().any { (a, b) -> b - a == MAX_DOWNLOAD_PART_SIZE.toLong() }, "no 1 mb part")
+    }
+
+    @Test
     fun idleCdnSessionsAreClosedAndKeepTheirKey() = test(fileSessionIdleMillis = 500) { cluster, client ->
         val cdn = cluster.enableCdn()
         val size = cluster.fileBytes.size.toLong()
@@ -614,11 +625,11 @@ class DownloadTest {
         val parts = client.downloadFile(location, dcId = 2, size = size).toList()
         assertContentEquals(cluster.fileBytes, parts.assembled())
         assertEquals(size, parts.last().downloaded)
-        // small parts first; once they came at more than 1 mb/s, 512 kb parts from a 512 kb boundary on
+        // small parts first; once they came fast enough, 512 kb and 1 mb parts, each from a boundary of its size on
         assertEquals(DOWNLOAD_PART_SIZE, cluster.downloadedLimits.first())
-        val large = cluster.downloadedOffsets.zip(cluster.downloadedLimits).filter { it.second == LARGE_DOWNLOAD_PART_SIZE }
+        val large = cluster.downloadedOffsets.zip(cluster.downloadedLimits).filter { it.second > DOWNLOAD_PART_SIZE }
         assertTrue(large.size >= 8, "large parts: ${large.size}")
-        assertTrue(large.all { it.first % LARGE_DOWNLOAD_PART_SIZE == 0L })
+        assertTrue(large.all { (offset, limit) -> offset % limit == 0L && MAX_DOWNLOAD_PART_SIZE % limit == 0 })
         // the parts took turns on the four download sessions of the dc, which the server answered at the same time
         assertEquals(4, cluster.downloadSessions.size)
         assertTrue(cluster.maxActiveDownloads.get() >= 4, "parts answered at once: ${cluster.maxActiveDownloads.get()}")
@@ -628,7 +639,7 @@ class DownloadTest {
             assertEquals(end, offset)
             end = offset + limit
         }
-        assertTrue(end in size until size + LARGE_DOWNLOAD_PART_SIZE)
+        assertTrue(end in size until size + MAX_DOWNLOAD_PART_SIZE)
     }
 
     @Test
@@ -656,34 +667,71 @@ class DownloadTest {
     }
 
     @Test
-    fun theDownloadPaceTurnsFastAtOneMegabyteASecondAndSlowBelowAQuarter() {
+    fun aSlowPartDoesNotHoldUpThePartsAfterIt() = test(fileSize = BIG_FILE) { cluster, client ->
+        // the first part takes 1.5 s more on its connection, like a part caught in a stalled tcp stream
+        cluster.slowDownloadOffsets[0L] = 1_500
+        val size = cluster.fileBytes.size.toLong()
+        var answeredBeforeTheFirst = -1
+        val parts = client.downloadFile(location, dcId = 2, size = size).onEach {
+            if (answeredBeforeTheFirst < 0) answeredBeforeTheFirst = cluster.downloadedOffsets.size - 1
+        }.toList()
+        assertContentEquals(cluster.fileBytes, parts.assembled())
+        // the other parts went on past the slow one, on the other sessions, instead of waiting with 7 of 8 parts done
+        assertTrue(answeredBeforeTheFirst > MAX_PARALLEL_DOWNLOADS, "parts answered before the slow first one: $answeredBeforeTheFirst")
+    }
+
+    @Test
+    fun theDownloadPaceGrowsThePartsWithTheRateAndShrinksThemBelowAQuarter() {
         var now = 0L
-        val pace = DownloadPace { now }
+        val pace = DownloadPace(now = { now })
         val ms = 1_000_000L
-        // 128 kb every 200 ms is 640 kb/s: not fast
+        // 128 kb every 200 ms is 640 kb/s: small parts
         repeat(5) {
             pace.arrived(DOWNLOAD_PART_SIZE)
             now += 200 * ms
         }
-        assertTrue(!pace.fast)
-        // 128 kb every 100 ms is 1.25 mb/s, fast once the window holds only them
+        assertEquals(DOWNLOAD_PART_SIZE, pace.partSize)
+        // 128 kb every 100 ms is 1.25 mb/s: 512 kb parts once the window holds only them
         repeat(25) {
             pace.arrived(DOWNLOAD_PART_SIZE)
             now += 100 * ms
         }
-        assertTrue(pace.fast)
-        // 512 kb every second is 512 kb/s: still fast, above the 256 kb/s to fall back
-        repeat(4) {
-            now += 1_000 * ms
+        assertEquals(LARGE_DOWNLOAD_PART_SIZE, pace.partSize)
+        // 512 kb every 200 ms is 2.5 mb/s: 1 mb parts, asked for only at 1 mb boundaries
+        repeat(15) {
+            now += 200 * ms
             pace.arrived(LARGE_DOWNLOAD_PART_SIZE)
         }
-        assertTrue(pace.fast)
-        // 128 kb every second is 128 kb/s: slow again
-        repeat(4) {
+        assertEquals(MAX_DOWNLOAD_PART_SIZE, pace.partSize)
+        assertEquals(listOf(DOWNLOAD_PART_SIZE, LARGE_DOWNLOAD_PART_SIZE, MAX_DOWNLOAD_PART_SIZE), listOf(1L, 4L, 8L).map { pace.limitAt(it * DOWNLOAD_PART_SIZE) })
+        // 128 kb every 300 ms is 427 kb/s: below a quarter of 2 mb/s, above a quarter of 1 mb/s, so 512 kb parts
+        repeat(10) {
+            now += 300 * ms
+            pace.arrived(DOWNLOAD_PART_SIZE)
+        }
+        assertEquals(LARGE_DOWNLOAD_PART_SIZE, pace.partSize)
+        // 128 kb every second is 128 kb/s: small again
+        repeat(6) {
             now += 1_000 * ms
             pace.arrived(DOWNLOAD_PART_SIZE)
         }
-        assertTrue(!pace.fast)
+        assertEquals(DOWNLOAD_PART_SIZE, pace.partSize)
+    }
+
+    @Test
+    fun aBigFileJudgesItsPaceFromItsFirstPart() {
+        // 1 mb in flight answered after 400 ms is 2.5 mb/s: 1 mb parts after one round trip, not after half a second of small ones
+        val early = DownloadPace(early = true, now = { 0L })
+        early.arrived(DOWNLOAD_PART_SIZE, inFlight = 1024L * 1024, latency = 400_000_000L)
+        assertEquals(MAX_DOWNLOAD_PART_SIZE, early.partSize)
+        // a small file waits for half a second of parts, so it keeps the part sizes it always had
+        val late = DownloadPace(now = { 0L })
+        late.arrived(DOWNLOAD_PART_SIZE, inFlight = 1024L * 1024, latency = 400_000_000L)
+        assertEquals(DOWNLOAD_PART_SIZE, late.partSize)
+        // 1 mb in flight answered after 10 s, a slow link shared by the four sessions, keeps small parts
+        val slow = DownloadPace(early = true, now = { 0L })
+        slow.arrived(DOWNLOAD_PART_SIZE, inFlight = 1024L * 1024, latency = 10_000_000_000L)
+        assertEquals(DOWNLOAD_PART_SIZE, slow.partSize)
     }
 
     private companion object {

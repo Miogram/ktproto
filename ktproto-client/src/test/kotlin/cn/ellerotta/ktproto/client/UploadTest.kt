@@ -109,8 +109,8 @@ class UploadTest {
         val bytes = Random(4).nextBytes(700_000)
         val file = (client.uploadFile("doc.bin", UploadSource.of(bytes)).last() as Upload.Done).file as InputFile
         assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
-        // only the upload session went to the media address
-        assertEquals(1, dc.events.count { it == "media connection" })
+        // only the upload sessions went to the media address, one for each of the two parts in flight
+        assertEquals(2, dc.events.count { it == "media connection" })
     }
 
     @Test
