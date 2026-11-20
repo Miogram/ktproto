@@ -37,6 +37,7 @@ import cn.ellerotta.ktproto.api.types.UpdateChannel
 import cn.ellerotta.ktproto.api.types.UpdateChannelTooLong
 import cn.ellerotta.ktproto.api.types.UpdateDeleteChannelMessages
 import cn.ellerotta.ktproto.api.types.UpdateDeleteMessages
+import cn.ellerotta.ktproto.api.types.UpdateEditChannelMessage
 import cn.ellerotta.ktproto.api.types.UpdateEditMessage
 import cn.ellerotta.ktproto.api.types.UpdateNewChannelMessage
 import cn.ellerotta.ktproto.api.types.UpdateNewMessage
@@ -246,6 +247,40 @@ public class FakeUpdates internal constructor(
         last = pushed
         if (push) push(pushed)
         return message
+    }
+
+    /**
+     * [message] of channel or supergroup [channelId] edited to [text] (`updateEditChannelMessage`, the channel's next pts, listed
+     * among the other updates of `updates.getChannelDifference`), pushed with the channel in `chats`
+     */
+    public suspend fun editChannelMessage(channelId: Long, message: Message, text: String, push: Boolean = true): Message {
+        val (edited, pushed) = synchronized(lock) {
+            val channel = channels.getValue(channelId)
+            channel.pts += 1
+            val edited = Message(
+                out = message.out, post = message.post, id = message.id, fromId = message.fromId, peerId = message.peerId, date = message.date,
+                message = text, editDate = now(),
+            )
+            val update = UpdateEditChannelMessage(edited, channel.pts, 1)
+            channel.events += Event(channel.pts, 1, update, null)
+            edited to Updates(listOf(update), listOfNotNull((message.fromId as? PeerUser)?.userId?.let(::minUser)), listOf(channelOf(channel)), now(), 0)
+        }
+        last = pushed
+        if (push) push(pushed)
+        return edited
+    }
+
+    /** messages [ids] of channel or supergroup [channelId] deleted (`updateDeleteChannelMessages`, as many pts as ids) */
+    public suspend fun deleteChannelMessages(channelId: Long, ids: List<Int>, push: Boolean = true) {
+        val pushed = synchronized(lock) {
+            val channel = channels.getValue(channelId)
+            channel.pts += ids.size
+            val update = UpdateDeleteChannelMessages(channelId, ids, channel.pts, ids.size)
+            channel.events += Event(channel.pts, ids.size, update, null)
+            UpdateShort(update, now())
+        }
+        last = pushed
+        if (push) push(pushed)
     }
 
     /**

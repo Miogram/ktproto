@@ -523,7 +523,10 @@ simulated peer
   it ends, and never true for channel differences, an open channel's polls and the periodic state
   check, with every answer 300 ms late (`SessionBehaviour.answerDelayMillis`); a `connect` after
   `disconnect` with an unexpired config keeps the bound temporary key (no new key, no binding),
-  fetches no `help.getConfig` and catches up with exactly one `updates.getDifference`
+  fetches no `help.getConfig` and catches up with exactly one `updates.getDifference`; the
+  protocol log names a supergroup's message, edit (`FakeUpdates.editChannelMessage`) and deletion
+  (`deleteChannelMessages`) with the group, ids and pts and the edit pushed again as left out,
+  never the text (journal 0194)
 - `PeerCacheTest` against `FakeCluster.updates`, whose `messages.getDialogs` and
   `messages.getHistory` check access hashes and `inputPeerUserFromMessage` like the server: peers
   from dialogs (by id, username, phone, self), a min user pushed from a supergroup keeping the

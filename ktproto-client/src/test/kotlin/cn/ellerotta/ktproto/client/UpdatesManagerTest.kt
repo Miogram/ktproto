@@ -36,6 +36,8 @@ import cn.ellerotta.ktproto.api.types.User
 import cn.ellerotta.ktproto.api.types.auth.SentCode
 import cn.ellerotta.ktproto.api.types.messages.ChatInviteJoinResultOk
 import cn.ellerotta.ktproto.session.SessionConfig
+import cn.ellerotta.ktproto.session.ProtocolLogger
+import java.util.Collections
 import cn.ellerotta.ktproto.testing.FakeAnswer
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
@@ -110,11 +112,12 @@ class UpdatesManagerTest {
     private fun test(
         storage: UpdateStateStorage = InMemoryUpdateStateStorage(),
         stateCheckMillis: Long = 5 * 60_000L,
+        logger: ProtocolLogger? = null,
         block: suspend CoroutineScope.(Harness) -> Unit,
     ) = runBlocking {
         FakeCluster().use { cluster ->
             withTimeout(90_000) {
-                val client = TelegramClient(config(cluster))
+                val client = TelegramClient(config(cluster).copy(logger = logger))
                 client.connect()
                 client.login()
                 val harness = start(cluster, client, storage, stateCheckMillis)
@@ -155,6 +158,38 @@ class UpdatesManagerTest {
         assertEquals(emptyList(), h.updates.differenceRequests)
         val state = withTimeout(5_000) { h.manager.state.first { it?.pts == h.updates.pts } }
         assertEquals(h.updates.seq, state!!.seq)
+    }
+
+    @Test
+    fun theLogNamesEachUpdateWithItsChatIdsAndPtsAndNoText() {
+        val lines = Collections.synchronizedList(mutableListOf<String>())
+        var id = 0
+        var pts = 0
+        test(logger = { lines += it }) { h ->
+            val message = h.updates.groupMessage(300, 7, "plain words")
+            id = message.id
+            pts = h.updates.channelPts(300)
+            assertEquals(listOf("plain words"), h.texts(1))
+            h.updates.editChannelMessage(300, message, "edited plain words")
+            val edit = h.updates.last!!
+            assertIs<UpdateEvent.Batch>(h.next())
+            h.updates.deleteChannelMessages(300, listOf(message.id))
+            assertIs<UpdateEvent.Batch>(h.next())
+            // the edit once more: its pts is behind the group's
+            h.updates.push(edit)
+            h.quiet(800)
+        }
+        assertEquals(
+            listOf(
+                "updates: push updateNewChannelMessage ch300 msg $id pts $pts/1",
+                "updates: push updateEditChannelMessage ch300 msg $id pts ${pts + 1}/1",
+                "updates: push updateDeleteChannelMessages ch300 ids $id pts ${pts + 2}/1",
+                "updates: push updateEditChannelMessage ch300 msg $id pts ${pts + 1}/1",
+                "updates: ch300 pts ${pts + 1}/1 already applied at ${pts + 2}, updateEditChannelMessage ch300 msg $id pts ${pts + 1}/1 left out",
+            ),
+            lines.filter { it.startsWith("updates: ") && "ch300" in it },
+        )
+        assertTrue(lines.none { "plain words" in it }, "a text in the log")
     }
 
     @Test

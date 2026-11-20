@@ -444,7 +444,7 @@ public class UpdatesManager(
                     if (early.size < MAX_EARLY) early += input
                     return
                 }
-                if (input is Input.Push) process(input.updates) else (input as Input.Result).let { processResult(it.value, it.channel) }
+                if (input is Input.Push) process(input.updates, "push") else (input as Input.Result).let { processResult(it.value, it.channel) }
             }
             Input.Gap -> {
                 pushesDropped.set(false)
@@ -734,6 +734,10 @@ public class UpdatesManager(
         chats: List<TypeChat>,
     ) {
         remember(chats)
+        client.config.logger?.let { logger ->
+            messages.forEach { logger.log("updates: difference message ${messageRef(it)}") }
+            others.forEach { logger.log("updates: difference ${describeUpdate(it)}") }
+        }
         messages.forEach { accept(UpdateNewMessage(it, 0, 0), users, chats) }
         encrypted.forEach { accept(UpdateNewEncryptedMessage(it, 0), users, chats) }
         for (update in others) {
@@ -760,10 +764,16 @@ public class UpdatesManager(
             )
             val final = when (answer) {
                 is ChannelDifferenceEmpty -> {
+                    log { "ch$id difference from $channelPts: empty, pts ${answer.pts}" }
                     channelPts = answer.pts
                     answer.final
                 }
                 is ChannelDifference -> {
+                    log { "ch$id difference from $channelPts: ${answer.newMessages.size} new, ${answer.otherUpdates.size} other, pts ${answer.pts}" }
+                    client.config.logger?.let { logger ->
+                        answer.newMessages.forEach { logger.log("updates: ch$id difference message ${messageRef(it)}") }
+                        answer.otherUpdates.forEach { logger.log("updates: ch$id difference ${describeUpdate(it)}") }
+                    }
                     remember(answer.chats)
                     answer.newMessages.forEach { accept(UpdateNewChannelMessage(it, 0, 0), answer.users, answer.chats) }
                     answer.otherUpdates.forEach { accept(it, answer.users, answer.chats) }
@@ -771,6 +781,7 @@ public class UpdatesManager(
                     answer.final
                 }
                 is ChannelDifferenceTooLong -> {
+                    log { "ch$id difference from $channelPts: too long, ${answer.messages.size} newest" }
                     remember(answer.chats)
                     flush()
                     (answer.dialog as? Dialog)?.pts?.let { channelPts = it }
@@ -831,7 +842,8 @@ public class UpdatesManager(
         return true
     }
 
-    private fun process(updates: TypeUpdates) {
+    private fun process(updates: TypeUpdates, from: String) {
+        client.config.logger?.let { logger -> updatesLines(updates, from).forEach { logger.log("updates: $it") } }
         when (updates) {
             UpdatesTooLong -> needDifference = true
             is UpdateShort -> apply(listOf(updates.update), emptyList(), emptyList())
@@ -847,7 +859,7 @@ public class UpdatesManager(
     private fun processResult(result: Any, channel: Long?) {
         val box = channel ?: COMMON
         when (result) {
-            is TypeUpdates -> process(result)
+            is TypeUpdates -> process(result, "result")
             is AffectedMessages -> check(Entry(null, box, result.pts, result.ptsCount, emptyList(), emptyList()))
             is AffectedHistory -> check(Entry(null, box, result.pts, result.ptsCount, emptyList(), emptyList()))
             is AffectedFoundMessages -> check(Entry(null, box, result.pts, result.ptsCount, emptyList(), emptyList()))
@@ -892,7 +904,7 @@ public class UpdatesManager(
                 applyContainer(container)
                 drainSeq()
             }
-            seq + 1 > container.seqStart -> Unit
+            seq + 1 > container.seqStart -> log { "seq ${container.seqStart}..${container.seq} already applied at $seq, its ${container.updates.size} updates left out" }
             else -> {
                 pendingSeq += container
                 deadlines.putIfAbsent(SEQ, now() + gapTimeoutMillis)
@@ -961,8 +973,9 @@ public class UpdatesManager(
                 entry.update?.let { accept(it, entry.users, entry.chats) }
                 drain(entry.box)
             }
-            local + entry.count > entry.pts -> Unit
+            local + entry.count > entry.pts -> log { "${boxName(entry.box)} pts ${entry.pts}/${entry.count} already applied at $local, ${entry.update?.let(::describeUpdate) ?: "a result"} left out" }
             else -> {
+                log { "${boxName(entry.box)} pts ${entry.pts}/${entry.count} after a gap at $local, waits" }
                 pending.getOrPut(entry.box) { mutableListOf() } += entry
                 deadlines.putIfAbsent(entry.box, now() + gapTimeoutMillis)
             }
@@ -1008,6 +1021,11 @@ public class UpdatesManager(
         outUsers.clear()
         outChats.clear()
         eventFlow.emit(batch)
+    }
+
+    // a line of the protocol log, if the client keeps one (journal 0194)
+    private inline fun log(line: () -> String) {
+        client.config.logger?.log("updates: ${line()}")
     }
 
     private fun messageOf(short: UpdateShortMessage) = Message(

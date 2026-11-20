@@ -472,6 +472,10 @@ there and writes its decision here
   id, and `AuthKey.toString` neither (journal 0116). msg ids, session ids and peer ids stay: they
   are what a protocol log is read for and are useless without the key or the account. Miogram's
   `LogRedaction` hides the same field names in its own log lines
+- since journal 0194 `UpdatesManager` logs each update it gets (`updates: push updateEditChannelMessage ch… msg … pts …/1`)
+  with the chat, message ids and pts it names and moves, what it did with one it did not deliver (`already applied at …,
+  … left out`, `after a gap at …, waits`, a container's seq already applied) and a line per channel difference; never a
+  text, the update's own fields are not printed. typing and statuses in short updates are left out
 - since journal 0151 the names hidden by generated `toString` also cover `tmp_password`, `data`
   (`DataJSON` holds payment credentials), `email_pattern`, `play_integrity_nonce`, and what a
   secret chat message carries besides its text: `caption`, `file_name`, `first_name`,
