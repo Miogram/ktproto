@@ -29,6 +29,7 @@ import cn.ellerotta.ktproto.tl.TlReader
 import cn.ellerotta.ktproto.tl.TlWriter
 import cn.ellerotta.ktproto.tl.toByteArray
 import cn.ellerotta.ktproto.tl.unwrapGzipPacked
+import cn.ellerotta.ktproto.traced
 import cn.ellerotta.ktproto.transport.MtProtoTransport
 import cn.ellerotta.ktproto.transport.TransportPacket
 import cn.ellerotta.ktproto.transport.TransportProtocol
@@ -1312,7 +1313,7 @@ public class MtProtoSession(
     }
 
     private suspend fun send(t: MtProtoTransport, messageId: Long, seq: Int, body: ByteArray): Boolean {
-        val payload = EncryptedMessages.encrypt(key, pickSalt(), sessionId, messageId, seq, body, random, fromServer = false)
+        val payload = traced("ktproto:encrypt") { EncryptedMessages.encrypt(key, pickSalt(), sessionId, messageId, seq, body, random, fromServer = false) }
         try {
             t.send(payload)
         } catch (e: Exception) {
@@ -1345,7 +1346,7 @@ public class MtProtoSession(
 
     private fun onPayload(payload: ByteArray, paddedTransport: Boolean) {
         val message = try {
-            EncryptedMessages.decrypt(key, payload, fromServer = true, paddedTransport)
+            traced("ktproto:decrypt") { EncryptedMessages.decrypt(key, payload, fromServer = true, paddedTransport) }
         } catch (e: InvalidMessageException) {
             // security guidelines: discard the message and reconnect
             log("discarding invalid message: ${e.message}")
@@ -1577,7 +1578,7 @@ public class MtProtoSession(
         forgetEarlier(pending)
         if (raw.remaining >= 4 && raw.peekInt() == TlConstants.GZIP_PACKED) logLazy { "<- gzip_packed result (${raw.remaining} bytes)" }
         val reader = try {
-            raw.unwrapGzipPacked()
+            traced("ktproto:gunzip") { raw.unwrapGzipPacked() }
         } catch (e: TlDecodeException) {
             return finish(pending, MtProtoException("cannot unpack result", e), null)
         }
@@ -1603,9 +1604,11 @@ public class MtProtoSession(
         }
         try {
             // one message or update of a newer layer costs that element, not the whole result
-            val value = reader.readRecovering({ start, end, id ->
-                log("<- skipped ${end - start} bytes of ${pending.description} with the unknown constructor 0x${id.toUInt().toString(16)}")
-            }) { pending.decode(this) }
+            val value = traced("ktproto:decodeResult") {
+                reader.readRecovering({ start, end, id ->
+                    log("<- skipped ${end - start} bytes of ${pending.description} with the unknown constructor 0x${id.toUInt().toString(16)}")
+                }) { pending.decode(this) }
+            }
             logLazy { "<- result ${if (config.logRequestBodies) value.toString().take(MAX_LOG) else resultName(value)}" }
             finish(pending, null, value)
         } catch (e: TlDecodeException) {

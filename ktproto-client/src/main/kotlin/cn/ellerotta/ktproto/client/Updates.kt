@@ -4,6 +4,7 @@ import cn.ellerotta.ktproto.api.types.TypeUpdates
 import cn.ellerotta.ktproto.tl.TlDecodeException
 import cn.ellerotta.ktproto.tl.TlReader
 import cn.ellerotta.ktproto.tl.unwrapGzipPacked
+import cn.ellerotta.ktproto.traced
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.mapNotNull
 
@@ -17,9 +18,11 @@ import kotlinx.coroutines.flow.mapNotNull
  */
 public fun TelegramClient.updates(): Flow<TypeUpdates> = rawUpdates.mapNotNull { bytes ->
     try {
-        TlReader(bytes).unwrapGzipPacked().readRecovering({ start, end, id ->
-            config.logger?.log("updates: skipped ${end - start} bytes with the unknown constructor 0x${id.toUInt().toString(16)}")
-        }) { TypeUpdates.decode(this) }
+        traced("ktproto:updatesDecode") {
+            TlReader(bytes).unwrapGzipPacked().readRecovering({ start, end, id ->
+                config.logger?.log("updates: skipped ${end - start} bytes with the unknown constructor 0x${id.toUInt().toString(16)}")
+            }) { TypeUpdates.decode(this) }
+        }
     } catch (e: TlDecodeException) {
         config.logger?.log("updates: cannot decode ${bytes.size} bytes: ${e.message}")
         null

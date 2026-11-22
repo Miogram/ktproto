@@ -102,6 +102,7 @@ import cn.ellerotta.ktproto.api.types.updates.State
 import cn.ellerotta.ktproto.session.FloodWaitException
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.tl.TlFunction
+import cn.ellerotta.ktproto.traced
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -460,7 +461,7 @@ public class UpdatesManager(
                     if (early.size < MAX_EARLY) early += input
                     return
                 }
-                if (input is Input.Push) process(input.updates, "push") else (input as Input.Result).let { processResult(it.value, it.channel) }
+                traced("ktproto:updatesApply") { if (input is Input.Push) process(input.updates, "push") else (input as Input.Result).let { processResult(it.value, it.channel) } }
             }
             Input.Gap -> {
                 pushesDropped.set(false)
@@ -731,12 +732,12 @@ public class UpdatesManager(
                     return
                 }
                 is Difference -> {
-                    deliver(answer.newMessages, answer.newEncryptedMessages, answer.otherUpdates, answer.users, answer.chats)
+                    traced("ktproto:differenceApply") { deliver(answer.newMessages, answer.newEncryptedMessages, answer.otherUpdates, answer.users, answer.chats) }
                     applyState(answer.state)
                     return
                 }
                 is DifferenceSlice -> {
-                    deliver(answer.newMessages, answer.newEncryptedMessages, answer.otherUpdates, answer.users, answer.chats)
+                    traced("ktproto:differenceApply") { deliver(answer.newMessages, answer.newEncryptedMessages, answer.otherUpdates, answer.users, answer.chats) }
                     applyState(answer.intermediateState)
                     flush()
                 }
@@ -798,9 +799,11 @@ public class UpdatesManager(
                         answer.newMessages.forEach { logger.log("updates: ch$id difference message ${messageRef(it)}") }
                         answer.otherUpdates.forEach { logger.log("updates: ch$id difference ${describeUpdate(it)}") }
                     }
-                    remember(answer.chats)
-                    answer.newMessages.forEach { accept(UpdateNewChannelMessage(it, 0, 0), answer.users, answer.chats) }
-                    answer.otherUpdates.forEach { accept(it, answer.users, answer.chats) }
+                    traced("ktproto:channelDifferenceApply") {
+                        remember(answer.chats)
+                        answer.newMessages.forEach { accept(UpdateNewChannelMessage(it, 0, 0), answer.users, answer.chats) }
+                        answer.otherUpdates.forEach { accept(it, answer.users, answer.chats) }
+                    }
                     channelPts = answer.pts
                     answer.final
                 }
