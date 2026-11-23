@@ -632,6 +632,34 @@ class TelegramClientTest {
     }
 
     @Test
+    fun authKeyDuplicatedEndsTheLoginAndDropsTheKey() = test { cluster ->
+        val storage = InMemorySessionStorage()
+        val client = TelegramClient(config(cluster, storage))
+        client.connect()
+        val user = client.login("9996621234")
+        val self = GetUsers(listOf(InputUserSelf))
+        client.invokeOn(1, self)
+        val home = assertNotNull(keyId(storage, 2))
+        val events = AuthEvents(this, client)
+        // telegram saw the login's main session twice at once: the key is dead for good, not only logged out
+        cluster.revokeAuthorization(user.id, "AUTH_KEY_DUPLICATED", dcId = 2)
+        val error = assertFailsWith<RpcException> { client.invoke(self) }
+        assertEquals(406, error.code)
+        assertEquals("AUTH_KEY_DUPLICATED", error.errorMessage)
+        assertNull(client.userId)
+        val saved = assertNotNull(storage.load())
+        assertNull(saved.userId)
+        assertEquals(emptySet(), saved.authKeys.keys, "the dead home key and the imported keys are dropped")
+        assertEquals(emptyMap(), saved.temporaryKeys)
+        assertEquals(listOf<Long?>(null), events.settle(1))
+        // the next call goes out on a new key, which can log in again
+        assertEquals(user.id, client.login("9996621234").id)
+        assertNotEquals(home, keyId(storage, 2))
+        events.stop()
+        client.close()
+    }
+
+    @Test
     fun unregisteredHomeKeyStaysAfterALogoutElsewhere() = test { cluster ->
         val storage = InMemorySessionStorage()
         val client = TelegramClient(config(cluster, storage))

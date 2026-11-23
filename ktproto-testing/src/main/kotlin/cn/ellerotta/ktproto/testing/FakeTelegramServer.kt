@@ -37,8 +37,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.math.BigInteger
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -268,6 +270,27 @@ public class FakeTelegramServer(
         if (updatesConnections.put(permanentKeyId, connection) !== connection) events += "updates connection for $permanentKeyId"
     }
 
+    // per permanent key the non-media connection of its last api call other than a file transfer, and the keys telegram ended
+    private val mainConnections = ConcurrentHashMap<Long, ServerConnection>()
+    private val duplicatedKeys: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+
+    /**
+     * true when the authorization of [permanentKeyId] ended or ends now: with [SessionBehaviour.rejectParallelMainSessions] a
+     * call on [connection] while another non-media connection that carried its calls is still open. a connection the client
+     * closed just before gets a moment to end here
+     */
+    internal suspend fun parallelMain(permanentKeyId: Long, connection: ServerConnection): Boolean {
+        if (permanentKeyId in duplicatedKeys) return true
+        if (!behaviour.rejectParallelMainSessions || connection.media) return false
+        val previous = mainConnections.put(permanentKeyId, connection)
+        if (previous == null || previous === connection) return false
+        withTimeoutOrNull(PARALLEL_GRACE_MILLIS) { while (previous in connections) delay(10) }
+        if (previous !in connections) return false
+        events += "parallel main sessions of $permanentKeyId"
+        duplicatedKeys += permanentKeyId
+        return true
+    }
+
     /** open connections that receive updates: per auth key the last one that carried an api call */
     public fun updatesConnections(): Int = updatesConnections.values.toSet().count { it in connections }
 
@@ -494,3 +517,6 @@ internal class HandshakeState {
     var retried = false
     var expiresIn: Int? = null
 }
+
+// how long a connection the client closed may stay open here before a call on another one counts as parallel
+private const val PARALLEL_GRACE_MILLIS = 1_000L

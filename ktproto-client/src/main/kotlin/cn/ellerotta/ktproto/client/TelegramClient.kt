@@ -59,6 +59,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -82,8 +83,11 @@ public sealed interface ClientEvent {
     /** the auth key of a dc was rejected and replaced; on the home dc this means a new login */
     public data class AuthKeyReset(val dcId: Int) : ClientEvent
 
-    /** the user logged in (`auth.authorization` received) or out, also when the session was ended elsewhere */
-    public data class AuthorizationChanged(val userId: Long?) : ClientEvent
+    /**
+     * the user logged in (`auth.authorization` received) or out, also when the session was ended elsewhere; [reason] is
+     * the error that ended a login nobody logged out of, such as `SESSION_REVOKED` or `AUTH_KEY_DUPLICATED`
+     */
+    public data class AuthorizationChanged(val userId: Long?, val reason: String? = null) : ClientEvent
 
     /**
      * a download ([upload] false) or upload was slowed down by `FLOOD_PREMIUM_WAIT_X` and waits
@@ -106,8 +110,10 @@ public sealed interface ClientEvent {
  * and user migrations, once the new dc answered, the home dc) to the right dc, flood waits are waited out (and hold back the
  * other calls of the same method meanwhile, see [ClientConfig.floodWaitThresholdSeconds]), and auth
  * keys are created per dc on demand. a logout error (`401`, e.g. `SESSION_REVOKED`) from the home
- * dc means the session was ended elsewhere: the client forgets the user and emits
- * [ClientEvent.AuthorizationChanged] with null before the error reaches the caller
+ * dc means the session was ended elsewhere, `406 AUTH_KEY_DUPLICATED` that telegram ended it for a
+ * second main session at once and the key with it: the client forgets the user and emits
+ * [ClientEvent.AuthorizationChanged] with null before the error reaches the caller. one main session
+ * per key and dc runs in the process: a client opening one closes another client's first
  */
 public class TelegramClient(public val config: ClientConfig) {
     private val random = SecureRandomSource()
@@ -242,6 +248,17 @@ public class TelegramClient(public val config: ClientConfig) {
         // the first new session the server reports is covered by the catch-up of connect()
         val gapCovered = AtomicBoolean()
 
+        // a file session's ip version of its last connection, null before the first
+        @Volatile
+        var ipv6: Boolean? = null
+
+        // a main session's hold on its key and dc in the process; another client's main session of them closes it
+        val claim = MainSessions.Claim(this@TelegramClient) {
+            log("another client in this process opened the main session of dc $dcId with this key: closing this one first")
+            forget(this)
+            closed()
+        }
+
         suspend fun <R> call(function: TlFunction<R>): R = session.invoke(function)
 
         fun release() {
@@ -250,10 +267,16 @@ public class TelegramClient(public val config: ClientConfig) {
         }
 
         suspend fun close() {
+            if (kind == Kind.Main) MainSessions.release(authKeyId, dcId, claim)
             watcher?.cancel()
             // the next session of the dc, also after a restart, goes on with the key, without a key exchange
             session.boundKey()?.let { keepTemporaryKey(this, it) }
             session.close()
+        }
+
+        /** returns once the session closed its connection, after [close] */
+        suspend fun closed() {
+            withTimeoutOrNull(CLOSE_WAIT_MILLIS) { session.state.first { it == SessionState.Closed } }
         }
     }
 
@@ -418,7 +441,11 @@ public class TelegramClient(public val config: ClientConfig) {
                 if (floodWaited + e.seconds > config.floodWaitThresholdSeconds) throw e
                 // the gate holds this call, and every other call of the method, until the wait is over
             } catch (e: RpcException) {
-                if (e.code != 401 || !unauthorized(target, user, e) || ++reimports > 1) throw e
+                if (e.code == 406 && e.errorMessage == AUTH_KEY_DUPLICATED) {
+                    if (!duplicated(target, user, used?.authKeyId) || ++keyResets > 1) throw e
+                } else if (e.code != 401 || !unauthorized(target, user, e) || ++reimports > 1) {
+                    throw e
+                }
             } catch (e: TransportErrorException) {
                 if (e.code != 404 || ++keyResets > 1) throw e
                 resetKey(target, used?.authKeyId)
@@ -458,7 +485,7 @@ public class TelegramClient(public val config: ClientConfig) {
         if (user == null || e.errorMessage !in LOGOUT_ERRORS) return false
         if (dcId == homeDcId) {
             // AUTH_KEY_UNREGISTERED is what a key that never logged in gets: it can log in again
-            if (loggedOut(user, dropHomeKey = e.errorMessage != "AUTH_KEY_UNREGISTERED")) log("${e.errorMessage} on the home dc: logged out")
+            if (loggedOut(user, dropHomeKey = e.errorMessage != "AUTH_KEY_UNREGISTERED", reason = e.errorMessage)) log("${e.errorMessage} on the home dc: logged out")
             return false
         }
         val dropped = lock.withLock {
@@ -472,11 +499,27 @@ public class TelegramClient(public val config: ClientConfig) {
     }
 
     /**
+     * `406 AUTH_KEY_DUPLICATED` for a call with the key [keyId] of [dcId]: telegram saw the login's main session over two
+     * connections at once and ended the authorization, the key is dead (https://core.telegram.org/api/errors#406-not-acceptable).
+     * on the home dc the login of [user] ends and the home key goes with it; elsewhere that dc's key goes. true if the call
+     * should run again on a new key
+     */
+    private suspend fun duplicated(dcId: Int, user: Long?, keyId: Long?): Boolean {
+        if (dcId == homeDcId && user != null) {
+            if (loggedOut(user, dropHomeKey = true, reason = AUTH_KEY_DUPLICATED)) log("$AUTH_KEY_DUPLICATED on the home dc: logged out, the key is dropped")
+            return false
+        }
+        log("$AUTH_KEY_DUPLICATED on dc $dcId: dropping its key")
+        resetKey(dcId, keyId)
+        return dcId != homeDcId
+    }
+
+    /**
      * forgets the login of [user] (null: whoever is logged in) and the keys of the other dcs with
      * their sessions, so a later login cannot inherit their imported authorizations; the home key
-     * goes too with [dropHomeKey]. false if a newer login replaced [user] meanwhile
+     * goes too with [dropHomeKey]. [reason] goes with the event. false if a newer login replaced [user] meanwhile
      */
-    internal suspend fun loggedOut(user: Long?, dropHomeKey: Boolean): Boolean {
+    internal suspend fun loggedOut(user: Long?, dropHomeKey: Boolean, reason: String? = null): Boolean {
         val closed = lock.withLock {
             if (user != null && stored.userId != user) return false
             val dropped = stored.authKeys.keys.filter { it != stored.homeDcId || dropHomeKey }.toSet()
@@ -497,7 +540,7 @@ public class TelegramClient(public val config: ClientConfig) {
         }
         closed.forEach { it.close() }
         persist()
-        eventFlow.tryEmit(ClientEvent.AuthorizationChanged(null))
+        eventFlow.tryEmit(ClientEvent.AuthorizationChanged(null, reason))
         return true
     }
 
@@ -675,14 +718,44 @@ public class TelegramClient(public val config: ClientConfig) {
     }
 
     /**
-     * dials the addresses of [dcId], media-only ones first for file sessions (https://core.telegram.org/api/files),
+     * dials the addresses of [dcId], for file sessions those of [fileAddresses] (https://core.telegram.org/api/files),
      * the built-in ones of the config after those of the server, so a server's list that leads nowhere does not
-     * strand the session; through an mtproxy one address per handshake dc id, the proxy picks the dc's address itself
+     * strand the session; through an mtproxy one address per handshake dc id, the proxy picks the dc's address itself.
+     * a [main] session's dialer moves the file sessions to the ip version of each address before it tries it
      */
-    private fun dialer(dcId: Int, media: Boolean): Dialer {
-        val addresses = { viaProxy((candidates(stored.dcs, dcId, media) + candidates(config.dcs, dcId, media)).distinct()) }
+    private fun dialer(dcId: Int, media: Boolean, main: Boolean = false): Dialer {
+        val addresses = { viaProxy(addresses(dcId, media)) }
         if (addresses().isEmpty()) throw MtProtoException("no address known for dc $dcId")
-        return Dialer(addresses, { connectTo(it) }, ::log)
+        return Dialer(addresses, { address -> if (main) pinIpVersion(dcId, address.ipv6); connectTo(address) }, ::log)
+    }
+
+    /** the addresses of [dcId] to dial, for file sessions ([media]) in the ip version of the main connection ([ipVersion]) */
+    private fun addresses(dcId: Int, media: Boolean): List<DcAddress> {
+        val all = (candidates(stored.dcs, dcId, media) + candidates(config.dcs, dcId, media)).distinct()
+        return if (media) fileAddresses(all, ipVersion(dcId)) else all
+    }
+
+    // the ip version of the address each dc's main session dials or holds: its file sessions take the same one
+    private val mainIpVersions = ConcurrentHashMap<Int, Boolean>()
+
+    /** the ip version the file sessions of [dcId] take: its main session's, else the home dc's; null before either dialed */
+    private fun ipVersion(dcId: Int): Boolean? = mainIpVersions[dcId] ?: mainIpVersions[homeDcId]
+
+    /**
+     * the main session of [dcId] is about to dial an address of [ipv6]: file sessions whose connection is of an ip version
+     * they may no longer take close first, so the key never has connections over both at once (a vpn may send ipv4 and ipv6
+     * out different ways); they dial in the new one with their next call
+     */
+    private suspend fun pinIpVersion(dcId: Int, ipv6: Boolean) {
+        if (mainIpVersions.put(dcId, ipv6) == ipv6) return
+        val moved = lock.withLock {
+            val stale = sessions.filterValues { s -> s.kind != Kind.Main && s.ipv6.let { v -> v != null && addresses(s.dcId, media = true).none { it.ipv6 == v } } }
+            stale.keys.mapNotNull { sessions.remove(it) }
+        }
+        if (moved.isEmpty()) return
+        log("the main session of dc $dcId dials over ipv${if (ipv6) 6 else 4}: closing ${moved.size} file session(s) on the other ip version first")
+        moved.forEach { it.close() }
+        moved.forEach { it.closed() }
     }
 
     internal fun viaProxy(addresses: List<DcAddress>): List<DcAddress> =
@@ -699,9 +772,20 @@ public class TelegramClient(public val config: ClientConfig) {
         val dcLock = lock.withLock { dcLocks.getOrPut(dcId) { Mutex() } }
         return dcLock.withLock {
             lock.withLock { sessions[dcId to kind]?.also { it.calls.incrementAndGet() } }?.let { return@withLock it }
-            val dialer = dialer(dcId, media = kind != Kind.Main)
+            val dialer = dialer(dcId, media = kind != Kind.Main, main = kind == Kind.Main)
             val messageIds = MessageIdGenerator()
-            val connect: suspend () -> MtProtoTransport = dialer::dial
+            var opened: DcSession? = null
+            val connect: suspend () -> MtProtoTransport = if (kind == Kind.Main) dialer::dial else ({
+                val transport = dialer.dial()
+                val ipv6 = dialer.address.ipv6
+                // the main session moved to the other ip version while this one dialed
+                if (addresses(dcId, media = true).none { it.ipv6 == ipv6 }) {
+                    transport.close()
+                    throw IOException("the main session of dc $dcId moved to the other ip version")
+                }
+                opened?.ipv6 = ipv6
+                transport
+            })
             val known = lock.withLock { stored.authKeys[dcId] }
             val key: AuthKey
             val salts: ServerSalts
@@ -745,6 +829,7 @@ public class TelegramClient(public val config: ClientConfig) {
                 resumeKey = resumeKey,
             )
             val dcSession = DcSession(dcId, kind, session, key.id)
+            opened = dcSession
             if (dcId == homeDcId && kind == Kind.Main && homeGapCovered.getAndSet(false)) dcSession.gapCovered.set(true)
             val current = lock.withLock {
                 // a logout or a key reset may have dropped the key meanwhile; a session on it could act for the old login
@@ -759,6 +844,8 @@ public class TelegramClient(public val config: ClientConfig) {
                 // the session never starts
                 throw SessionClosedException(if (offline.value) "disconnected" else "the auth key of dc $dcId was dropped")
             }
+            // one main session per key and dc in the process: another client's closes first (AUTH_KEY_DUPLICATED)
+            if (kind == Kind.Main) MainSessions.claim(key.id, dcId, dcSession.claim)
             session.start()
             watch(dcSession)
             dcSession
@@ -1033,6 +1120,9 @@ public class TelegramClient(public val config: ClientConfig) {
         // how far a kept temporary key may expire beyond its lifetime from now: clock steps of a phone
         const val KEY_CLOCK_MARGIN_MILLIS = 60_000L
 
+        // how long a closing session gets to close its connection before another goes on without it
+        const val CLOSE_WAIT_MILLIS = 2_000L
+
         /** 401 errors that mean the authorization is gone, see https://core.telegram.org/api/errors#401-unauthorized */
         val LOGOUT_ERRORS = setOf(
             "AUTH_KEY_UNREGISTERED", "AUTH_KEY_INVALID", "SESSION_REVOKED", "SESSION_EXPIRED",
@@ -1040,6 +1130,9 @@ public class TelegramClient(public val config: ClientConfig) {
         )
     }
 }
+
+/** `406`: telegram saw a login's main session over two connections at once and ended it with its key (https://core.telegram.org/api/errors#406-not-acceptable) */
+internal const val AUTH_KEY_DUPLICATED = "AUTH_KEY_DUPLICATED"
 
 // how long a config is valid by the server's own `date` and `expires`, so a device clock that differs from the
 // server's neither fetches it again every second nor keeps it for days; a second at least, and a day at most, so a

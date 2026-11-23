@@ -11,7 +11,8 @@ import kotlin.concurrent.thread
 /**
  * a tcp proxy in front of [targetPort] that delivers every chunk [oneWayMillis] late in each
  * direction, so a round trip costs twice that like on a real network; [blackhole] makes the open
- * connections drop everything without closing, like a network that went away under them
+ * connections drop everything without closing, like a network that went away under them, and
+ * [refuse] closes new connections at once, like a vpn that accepts a connect and has no route behind it
  */
 class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) : AutoCloseable {
     private val server = ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())
@@ -20,6 +21,12 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
     /** the port clients connect to */
     val port: Int get() = server.localPort
 
+    /** while true, a new connection is closed as soon as it is accepted */
+    @Volatile var refuse: Boolean = false
+
+    /** connections through the proxy open now */
+    val openLinks: Int get() = links.count { it.open }
+
     init {
         thread(isDaemon = true, name = "latency-proxy") {
             while (true) {
@@ -27,6 +34,10 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
                     server.accept()
                 } catch (_: IOException) {
                     break
+                }
+                if (refuse) {
+                    client.close()
+                    continue
                 }
                 val upstream = Socket()
                 try {
@@ -54,6 +65,7 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
 
     private inner class Link(private val client: Socket, private val upstream: Socket) {
         @Volatile var dead = false
+        val open: Boolean get() = !client.isClosed && !upstream.isClosed
 
         fun start() {
             pipe(client, upstream)

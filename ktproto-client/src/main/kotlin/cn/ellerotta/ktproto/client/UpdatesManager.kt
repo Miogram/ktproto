@@ -608,8 +608,8 @@ public class UpdatesManager(
             retryAt = now() + e.seconds * 1000L
         } catch (e: RpcException) {
             when {
-                // the client decides whether a 401 ended the login and then emits AuthorizationChanged
-                e.code == 401 && client.userId == null -> loggedOut()
+                // the client decides whether a 401 or a 406 AUTH_KEY_DUPLICATED ended the login and then emits AuthorizationChanged
+                e.ended() -> loggedOut()
                 e.errorMessage in PERSISTENT_TIMESTAMP_BROKEN -> {
                     needState = true
                     eventFlow.emit(UpdateEvent.Resync)
@@ -645,7 +645,7 @@ public class UpdatesManager(
                 retryChannel(id, e.seconds * 1000L)
             } catch (e: RpcException) {
                 when {
-                    e.code == 401 && client.userId == null -> return loggedOut()
+                    e.ended() -> return loggedOut()
                     e.errorMessage in PERSISTENT_TIMESTAMP_BROKEN -> {
                         forgetChannel(id)
                         flush()
@@ -668,6 +668,9 @@ public class UpdatesManager(
         storage.clear()
         stateFlow.value = null
     }
+
+    /** a `401`, or the `406 AUTH_KEY_DUPLICATED` telegram ends a login with, after which the client forgot the user */
+    private fun RpcException.ended(): Boolean = (code == 401 || (code == 406 && errorMessage == AUTH_KEY_DUPLICATED)) && client.userId == null
 
     /**
      * stops following channel [id]: after a refusal, or when telegram does not know its pts

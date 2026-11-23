@@ -355,12 +355,16 @@ class DownloadTest {
     }
 
     @Test
-    fun anUnreachableMediaAddressFallsBackToTheRegularOne() = test { cluster, client ->
+    fun fileSessionsStayOnTheMediaAddressesWhenTheDcHasSome() = test { cluster, client ->
         val dc = cluster.dc(2)
-        dc.dcOptions = listOf(dc.option, DcOption(mediaOnly = true, id = 2, ipAddress = "127.0.0.1", port = closedPort()))
+        // an unreachable media address is passed over for the next media one, never for the main dc's address
+        dc.dcOptions = listOf(dc.option, DcOption(mediaOnly = true, id = 2, ipAddress = "127.0.0.1", port = closedPort()), dc.mediaOption)
         client.connect()
+        val accepted = dc.connectionsAccepted()
+        val media = dc.events.count { it == "media connection" }
         val parts = client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).toList()
         assertContentEquals(cluster.fileBytes, parts.joined())
+        assertEquals(dc.events.count { it == "media connection" } - media, dc.connectionsAccepted() - accepted, "every file connection went to a media address")
     }
 
     @Test

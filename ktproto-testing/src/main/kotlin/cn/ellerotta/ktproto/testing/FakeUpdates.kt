@@ -330,7 +330,7 @@ public class FakeUpdates internal constructor(
     internal fun install(server: FakeTelegramServer) {
         val rpc = server.rpc
         fun on(constructorId: Int, handler: FakeRpcHandler.Handler) = rpc.on(constructorId) { request ->
-            revoked(authKeyId)?.let { FakeAnswer.Error(401, it) } ?: with(handler) { handle(request) }
+            revoked(authKeyId)?.let { revocation(it) } ?: with(handler) { handle(request) }
         }
         on(GetState.CONSTRUCTOR_ID) {
             stateRequests.incrementAndGet()

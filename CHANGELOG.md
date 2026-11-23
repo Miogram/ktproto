@@ -19,10 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - client: `downloadFile` keeps its parts going past a slow one (a part's slot frees when its bytes arrive; the parts not yet emitted stay within 1.5 × `parallel` mb), sends each part to the download session with the fewest of the file's parts, asks for 1 mb parts from 2 mb/s on (512 kb from 1 mb/s as before), and a file of 4 mb or more judges its pace from its first part; `uploadFile` sends 16 parts at once (`MAX_PARALLEL_UPLOADS`, was 4) over four upload sessions, each part to the one with the fewest. at a half second per part a 50 mb file now comes down in 4.4 s instead of 8.1 s and goes up in 3.8 s instead of 14.1 s (journal 0196)
+- client: file sessions dial the dc's `media_only` addresses only when it has some (no fall back to the main dc's addresses, as telegram android's download connections) and only in the ip version of the dc's main session; before the main session dials an address of the other ip version, the file sessions on the old one close. `ClientEvent.AuthorizationChanged` has the `reason` of a login that ended without a log out (`SESSION_REVOKED`, `AUTH_KEY_DUPLICATED`, ...); testing: `SessionBehaviour.rejectParallelMainSessions`, and `FakeCluster.revokeAuthorization` with `AUTH_KEY_DUPLICATED` answers `406` (journal 0199)
 
 ### Fixed
 
 - android: `androidKeystoreKey` makes the key in the tee when strongbox fails with any `ProviderException`, such as "Keystore key generation failed" on phones that report a strongbox but refuse its keys, not only with `StrongBoxUnavailableException` (journal 0159)
+- client: `406 AUTH_KEY_DUPLICATED` ends the login: on the home dc the user is forgotten and every key dropped, the home key too, and `AuthorizationChanged(null, "AUTH_KEY_DUPLICATED")` comes, `UpdatesManager` stops instead of asking `updates.getDifference` again and again on the dead key; on another dc that dc's key goes and the call is made once more on a new one. telegram sends it when a login's main session talks to its non-media dc over two connections at once; one main session per permanent key and dc now runs in the process: a client that opens one closes another client's first (journal 0199)
 
 ### Security
 

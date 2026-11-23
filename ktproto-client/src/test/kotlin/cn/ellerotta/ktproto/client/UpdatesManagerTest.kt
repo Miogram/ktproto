@@ -775,7 +775,12 @@ class UpdatesManagerTest {
     }
 
     @Test
-    fun sessionEndedElsewhereStopsTheManager() = runBlocking {
+    fun sessionEndedElsewhereStopsTheManager() = endedLoginStopsTheManager("SESSION_REVOKED")
+
+    @Test
+    fun aLoginTelegramEndedForTwoConnectionsAtOnceStopsTheManager() = endedLoginStopsTheManager("AUTH_KEY_DUPLICATED")
+
+    private fun endedLoginStopsTheManager(error: String) = runBlocking {
         val storage = InMemoryUpdateStateStorage()
         FakeCluster().use { cluster ->
             withTimeout(90_000) {
@@ -785,14 +790,18 @@ class UpdatesManagerTest {
                 val h = start(cluster, client, storage)
                 assertNotNull(storage.load())
                 val loggedOut = async(start = CoroutineStart.UNDISPATCHED) { client.events.first { it is ClientEvent.AuthorizationChanged } }
-                cluster.revokeAuthorization(client.userId!!, "SESSION_REVOKED")
-                // the manager's own getDifference gets the 401; the client ends the login, the manager follows
+                cluster.revokeAuthorization(client.userId!!, error)
+                // the manager's own getDifference gets the error; the client ends the login, the manager follows
                 h.updates.tooLong()
-                assertEquals(ClientEvent.AuthorizationChanged(null), withTimeout(10_000) { loggedOut.await() })
+                assertEquals(ClientEvent.AuthorizationChanged(null, error), withTimeout(10_000) { loggedOut.await() })
                 withTimeout(5_000) { h.manager.state.first { it == null } }
                 delay(200)
                 assertNull(storage.load())
                 assertNull(client.userId)
+                // nothing asks again: no catching up for ever on a login that is gone
+                val asked = h.updates.differenceRequests.size
+                delay(1_500)
+                assertEquals(asked, h.updates.differenceRequests.size)
                 h.stop()
                 client.close()
             }

@@ -82,6 +82,13 @@ public class SessionBehaviour {
 
     /** the most salts `get_future_salts` returns, each valid for 30 minutes after the one before */
     @Volatile public var futureSaltCount: Int = 3
+
+    /**
+     * end the authorization of a permanent key whose api calls (file transfers aside) come over a second non-media
+     * connection while the first one is still open: every later call of the key gets `406 AUTH_KEY_DUPLICATED`, as
+     * telegram does (https://core.telegram.org/api/errors#406-not-acceptable)
+     */
+    @Volatile public var rejectParallelMainSessions: Boolean = false
 }
 
 /** one client connection of the [FakeTelegramServer] */
@@ -383,6 +390,7 @@ internal class ServerConnection(
                 call.messageId = messageId
                 call.sessionId = sessionId ?: 0L
                 // "except for connections needed for downloading / uploading files", https://core.telegram.org/api/updates
+                if (constructor !in TRANSFER_METHODS && server.parallelMain(call.authKeyId, this)) return FakeAnswer.Error(406, "AUTH_KEY_DUPLICATED")
                 if (!withoutUpdates && constructor !in TRANSFER_METHODS) server.subscribe(call.authKeyId, this)
                 server.rpc.dispatch(call, reader)
             }

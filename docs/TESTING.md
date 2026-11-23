@@ -347,6 +347,13 @@ simulated peer
   timeout) does not hold up ipv6, which connects 250 + 50 ms after the start; a failed address
   starts the next at once and the one that worked goes first next time; of two connections the
   slower is never used (closed); every address failing fails the dial
+- `ParallelSessionsTest` (journal 0199): with `SessionBehaviour.rejectParallelMainSessions` (the fake ends a key's
+  authorization with `406 AUTH_KEY_DUPLICATED` when its api calls come over a second non-media connection while the first
+  is open), two clients on one storage calling one after the other get no 406; behind a `LatencyProxy` per address (ipv4
+  accepting and closing at once, like a vpn without a route) the main session is on ipv6 and the file sessions of a
+  download on the ipv6 media address; ipv6 closed and ipv4 working, the main session moves and the next download's file
+  sessions are on the ipv4 media address; a watcher sampling the proxies never sees ipv4 and ipv6 connections open
+  together for 150 ms or more
 - `ReconnectTimingTest` over `LatencyProxy` (a tcp proxy adding 50 ms each way, its connects
   local, `blackhole` lets nothing through without closing) with the default `SessionConfig`,
   printing `reconnect timing:` lines into the test's system out: a resume after `disconnect`

@@ -201,7 +201,11 @@ every change updates, in the same commit:
   call first, and one that wants a binding must take the key away (`forgetTemporaryKeys`, journal 0153)
 - `SESSION_PASSWORD_NEEDED` and `AUTH_KEY_PERM_EMPTY` are 401 but not logouts; only the errors in
   `TelegramClient.LOGOUT_ERRORS` from the home dc end the login (journal 0038); a logout drops the keys of the other dcs, and
-  after a logout 401 other than `AUTH_KEY_UNREGISTERED` the home key as well (journal 0062)
+  after a logout 401 other than `AUTH_KEY_UNREGISTERED` the home key as well (journal 0062); `406 AUTH_KEY_DUPLICATED` from
+  the home dc ends the login with every key (journal 0199)
+- one main session per permanent key and dc runs in the process (`MainSessions`, journal 0199): a test with two clients on
+  one storage sees the second client's main session close the first's, never both open; file sessions take only the
+  `media_only` addresses of a dc that announces some (no fall back to its regular address)
 - perfect forward secrecy is on by default (ADR 0006, journal 0041): the permanent key never
   encrypts a message. fake server tests that clear `authKeys` or count handshakes must expect
   the temporary key exchanges (`temporary key <id>` events, `dh_gen_ok` only for permanent

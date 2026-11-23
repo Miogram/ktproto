@@ -33,6 +33,18 @@ internal fun candidates(known: List<DcAddress>, dcId: Int, media: Boolean): List
     known.filter { it.id == dcId && (media || !it.media) }.sortedWith(compareBy({ it.ipv6 }, { !it.media }))
 
 /**
+ * the addresses of [all] a file session dials: those of the ip version [ipv6] of the main session when there are any (a
+ * vpn may route ipv4 and ipv6 out different ways, and telegram would see the login in two places), of those the
+ * `media_only` ones when there are any, as telegram android's download connections take a dc's download addresses
+ * whenever it has some: parallel sessions belong on media dcs, the main dc takes one main session per login
+ * (https://core.telegram.org/api/errors#406-not-acceptable)
+ */
+internal fun fileAddresses(all: List<DcAddress>, ipv6: Boolean?): List<DcAddress> {
+    val version = if (ipv6 == null) all else all.filter { it.ipv6 == ipv6 }.ifEmpty { all }
+    return version.filter { it.media }.ifEmpty { version }
+}
+
+/**
  * connects to the first reachable of [addresses], read again for every dial so a new config
  * reaches open sessions, starting with the one that worked last. the attempts overlap like happy
  * eyeballs (https://www.rfc-editor.org/rfc/rfc8305#section-5): the next address starts when the

@@ -226,7 +226,8 @@ public class FakeCluster(
     /**
      * ends the authorization of [userId] on the server, like `account.resetAuthorization` from
      * another device or a deleted account: its keys (only those of dc [dcId] when given) answer
-     * `401 error` until they log in again
+     * `401 error` until they log in again; `AUTH_KEY_DUPLICATED` comes as `406`, as telegram ends
+     * an authorization used by two main sessions at once (https://core.telegram.org/api/errors#406-not-acceptable)
      */
     public fun revokeAuthorization(userId: Long, error: String = "AUTH_KEY_UNREGISTERED", dcId: Int? = null) {
         val keys = authorizedKeys.filterValues { it == userId }.keys.filter { dcId == null || dc(dcId).authKeys.containsKey(it) }
@@ -241,7 +242,7 @@ public class FakeCluster(
         authorizedKeys[authKeyId] = userId
     }
 
-    private fun FakeCall.unauthorized() = FakeAnswer.Error(401, revokedKeys[authKeyId] ?: "AUTH_KEY_UNREGISTERED")
+    private fun FakeCall.unauthorized() = revocation(revokedKeys[authKeyId] ?: "AUTH_KEY_UNREGISTERED")
 
     private fun fakeUser(id: Long, phone: String) =
         User(self = true, id = id, accessHash = id * 7, firstName = "Test", lastName = "User $id", phone = phone)
@@ -457,6 +458,9 @@ public class FakeCluster(
         private const val MAX_PARTS = 4000
     }
 }
+
+/** the answer to a call of a key whose authorization ended with [error]: `406` for `AUTH_KEY_DUPLICATED`, else `401` */
+internal fun revocation(error: String): FakeAnswer.Error = FakeAnswer.Error(if (error == "AUTH_KEY_DUPLICATED") 406 else 401, error)
 
 /** the error the server gives for a file range that breaks the rules of `upload.getFile` and `upload.getCdnFile`, or null */
 internal fun fileRangeError(offset: Long, limit: Int, precise: Boolean): String? {
