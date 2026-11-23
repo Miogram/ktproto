@@ -168,7 +168,9 @@ public sealed interface UpdateEvent {
  * session and after a reconnect of the home dc (which also makes the new connection the one
  * telegram sends updates to). every [stateCheckMillis] plus a random fifth of it (5 min plus
  * 0 to 60 s by default), while logged in and connected, it asks `updates.getState` and fetches the
- * difference only when the server's pts, qts or seq is ahead. the state goes to [storage]
+ * difference only when the server's pts, qts or seq is ahead. the state goes to [storage], at most once a second and only
+ * after every durable consumer ([addDurableConsumer]) took the events before it, so a stored state is never ahead of what
+ * an app wrote; the manager is the storage's one writer
  *
  * the updates of a result are delivered like pushed ones: the sends that answer `Updates`
  * (`messages.sendMedia`, `messages.forwardMessages`, ...) bring their `updateNewMessage`, and an
@@ -237,11 +239,44 @@ public class UpdatesManager(
     }
     private var scope: CoroutineScope? = null
 
+    // what the writer does, in order: hand an event to the durable consumers and then to [events], save or drop the state
+    private sealed interface Write {
+        class Deliver(val event: UpdateEvent) : Write
+        class Save(val state: UpdateState) : Write
+        // a log out: the stored state goes
+        data object Clear : Write
+        // a new login: the state shown goes, the stored one stays until the new login's replaces it
+        data object Forget : Write
+    }
+
+    // as many as the events' buffer: a writer that falls behind holds the actor up, it never grows without bound
+    private val writes = Inbox<Write>(WRITE_QUEUE)
+    private val consumers = mutableListOf<suspend (UpdateEvent) -> Unit>()
+
+    // events handed to the writer that not every durable consumer took yet
+    private val unwritten = AtomicInteger()
+
+    // a durable consumer threw: no state is saved for the rest of the run, the next start fetches from the last one saved
+    @Volatile
+    private var writeFailed = false
+
+    /**
+     * adds [consumer] as a durable one, e.g. an app's database writer: it gets every event in order before [events] does, and
+     * the state is saved only once every durable consumer returned for every event before it. a process that dies while one
+     * writes fetches those updates again on its next start instead of resuming past them. one that throws stops the saves
+     * until [close], so the next start fetches again from the last state saved. it runs on the manager's writer and holds
+     * up the events after it: it must not wait for the manager. call before [start]
+     */
+    public fun addDurableConsumer(consumer: suspend (UpdateEvent) -> Unit) {
+        check(scope == null) { "already started" }
+        consumers += consumer
+    }
+
     // counted in TelegramClient.updateFollowers until close
     @Volatile
     private var following = false
 
-    /** updates and resync requests, in order */
+    /** updates and resync requests, in order, each after every durable consumer ([addDurableConsumer]) took it */
     public val events: SharedFlow<UpdateEvent> = eventFlow.asSharedFlow()
 
     /** the state as last saved, null before the first `updates.getState` or after a log out */
@@ -307,6 +342,7 @@ public class UpdatesManager(
         client.resultListeners += listener
         client.updateFollowers.incrementAndGet()
         following = true
+        started.launch { write() }
         started.launch(start = CoroutineStart.UNDISPATCHED) {
             client.updates().collect {
                 if (queuedPushes.incrementAndGet() <= MAX_QUEUED_PUSHES) return@collect inbox.send(Input.Push(it))
@@ -349,7 +385,10 @@ public class UpdatesManager(
         inbox.trySend(Input.Poll(channelId, open = false))
     }
 
-    /** stops following updates and saves the state */
+    /**
+     * stops following updates and saves the state, unless an event before it did not reach every durable consumer: the next
+     * start fetches it again
+     */
     public suspend fun close() {
         client.resultListeners -= listener
         val started = scope ?: return
@@ -359,7 +398,11 @@ public class UpdatesManager(
         started.coroutineContext.job.cancelAndJoin()
         catchingUpFlow.value = false
         channelsCatchingUpFlow.value = emptySet()
-        if (known && loggedIn && dirty) storage.save(snapshot())
+        if (!known || !loggedIn || unwritten.get() > 0 || writeFailed) return
+        val last = snapshot()
+        if (last == stateFlow.value) return
+        storage.save(last)
+        stateFlow.value = last
     }
 
     private fun now() = System.nanoTime() / 1_000_000
@@ -388,7 +431,7 @@ public class UpdatesManager(
     private suspend fun run() {
         val saved = loadSaved()
         when {
-            !loggedIn -> if (saved != null) storage.clear()
+            !loggedIn -> if (saved != null) writes.send(Write.Clear)
             saved != null -> {
                 restore(saved)
                 needDifference = true
@@ -479,8 +522,8 @@ public class UpdatesManager(
                 reset()
                 retryAt = 0
                 loggedIn = input.userId != null
-                if (loggedIn) needState = true else storage.clear()
-                stateFlow.value = null
+                writes.send(if (loggedIn) Write.Forget else Write.Clear)
+                if (loggedIn) needState = true
             }
             is Input.Poll -> if (input.open) {
                 opened += input.channelId
@@ -544,12 +587,55 @@ public class UpdatesManager(
 
     private fun snapshot() = UpdateState(pts, qts, date, seq, channels.toMap())
 
+    /** the state goes to [storage] after the events handed on before it reached every durable consumer */
     private suspend fun save() {
-        val state = snapshot()
-        storage.save(state)
-        stateFlow.value = state
+        writes.send(Write.Save(snapshot()))
         dirty = false
         lastSave = now()
+    }
+
+    private suspend fun emit(event: UpdateEvent) {
+        unwritten.incrementAndGet()
+        writes.send(Write.Deliver(event))
+    }
+
+    /** the writer: each event to every durable consumer, then to [events]; the saves in between, after the events before them */
+    private suspend fun write() {
+        for (write in writes) {
+            when (write) {
+                is Write.Deliver -> {
+                    for (consumer in consumers) {
+                        try {
+                            consumer(write.event)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (!writeFailed) log { "a durable consumer failed on ${write.event}, no state is saved until the manager closes: $e" }
+                            writeFailed = true
+                        }
+                    }
+                    unwritten.decrementAndGet()
+                    eventFlow.emit(write.event)
+                }
+                is Write.Save -> if (!writeFailed && stored("saved") { storage.save(write.state) }) stateFlow.value = write.state
+                Write.Clear -> {
+                    stored("cleared") { storage.clear() }
+                    stateFlow.value = null
+                }
+                Write.Forget -> stateFlow.value = null
+            }
+        }
+    }
+
+    // a storage that fails now (a busy key store) keeps the state saved before it; the next save tries again
+    private suspend fun stored(what: String, block: suspend () -> Unit): Boolean = try {
+        block()
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        log { "the state could not be $what: $e" }
+        false
     }
 
     private suspend fun work() {
@@ -612,7 +698,7 @@ public class UpdatesManager(
                 e.ended() -> loggedOut()
                 e.errorMessage in PERSISTENT_TIMESTAMP_BROKEN -> {
                     needState = true
-                    eventFlow.emit(UpdateEvent.Resync)
+                    emit(UpdateEvent.Resync)
                 }
                 else -> retryLater()
             }
@@ -649,7 +735,7 @@ public class UpdatesManager(
                     e.errorMessage in PERSISTENT_TIMESTAMP_BROKEN -> {
                         forgetChannel(id)
                         flush()
-                        eventFlow.emit(UpdateEvent.ChannelResync(id, emptyList(), emptyList(), emptyList()))
+                        emit(UpdateEvent.ChannelResync(id, emptyList(), emptyList(), emptyList()))
                     }
                     // the channel cannot be read (private, banned, ...): asking again does not help
                     e.code in CHANNEL_REFUSED -> forgetChannel(id)
@@ -665,8 +751,7 @@ public class UpdatesManager(
     private suspend fun loggedOut() {
         reset()
         loggedIn = false
-        storage.clear()
-        stateFlow.value = null
+        writes.send(Write.Clear)
     }
 
     /** a `401`, or the `406 AUTH_KEY_DUPLICATED` telegram ends a login with, after which the client forgot the user */
@@ -748,7 +833,7 @@ public class UpdatesManager(
                     flush()
                     pts = answer.pts
                     dirty = true
-                    eventFlow.emit(UpdateEvent.Resync)
+                    emit(UpdateEvent.Resync)
                 }
             }
         }
@@ -815,7 +900,7 @@ public class UpdatesManager(
                     remember(answer.chats)
                     flush()
                     (answer.dialog as? Dialog)?.pts?.let { channelPts = it }
-                    eventFlow.emit(UpdateEvent.ChannelResync(id, answer.messages, answer.users, answer.chats))
+                    emit(UpdateEvent.ChannelResync(id, answer.messages, answer.users, answer.chats))
                     answer.final
                 }
             }
@@ -1070,7 +1155,7 @@ public class UpdatesManager(
         outUpdates.clear()
         outUsers.clear()
         outChats.clear()
-        eventFlow.emit(batch)
+        emit(batch)
     }
 
     // a line of the protocol log, if the client keeps one (journal 0194)
@@ -1121,6 +1206,7 @@ public class UpdatesManager(
         // the state check waits its interval plus up to a fifth of it, so clients do not ask in step
         private const val STATE_CHECK_JITTER_DIVISOR = 5
         private const val SAVE_INTERVAL = 1_000L
+        private const val WRITE_QUEUE = 1_024
         private const val MAX_ROUNDS = 100
         // channels short-polled at once, https://core.telegram.org/api/updates#subscribing-to-updates-of-channels-supergroups
         private const val MAX_POLLED = 10

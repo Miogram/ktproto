@@ -92,6 +92,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -205,11 +206,8 @@ public class SecretChats(
             chatsFlow.value = published.values.sortedBy { it.id }
             loaded = true
         }
-        if (updates != null) {
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                updates.events.collect { if (it is UpdateEvent.Batch) guarded("updates") { handle(it.updates) } }
-            }
-        }
+        // durable: the manager saves the qts of a message only once its chat's record stored it; nothing after close
+        updates?.addDurableConsumer { if (it is UpdateEvent.Batch && scope.isActive) guarded("updates") { handle(it.updates) } }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             client.events.collect { if (it is ClientEvent.AuthorizationChanged && it.userId == null) guarded("log out") { clear() } }
         }

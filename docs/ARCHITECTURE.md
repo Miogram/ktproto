@@ -121,9 +121,10 @@ tick: last minute without a next key --> close --> loop reconnects with a new ke
 
 ```
 home dc session --unhandled--> TelegramClient.updates() --+
-TelegramClient.invoke results (Updates, affected*) -------+--> UpdatesManager actor --> events (Batch, Resync, ChannelResync)
-ClientEvent.UpdatesGap, AuthorizationChanged -------------+        |  getState / getDifference / getChannelDifference
-                                                                   +--> UpdateStateStorage (pts, qts, date, seq, channel pts)
+TelegramClient.invoke results (Updates, affected*) -------+--> UpdatesManager actor --> writer --> durable consumers (app database, SecretChats)
+ClientEvent.UpdatesGap, AuthorizationChanged -------------+        |                     |    --> events (Batch, Resync, ChannelResync)
+                                    getState / getDifference /     |                     +--> UpdateStateStorage (pts, qts, date, seq, channel pts)
+                                    getChannelDifference <---------+
 ```
 
 `UpdatesManager` lives in `ktproto-client` but outside `TelegramClient`: an app that never
@@ -137,6 +138,14 @@ line; channel differences, polls of open channels and the periodic state check l
 `channelsCatchingUp` is the set of channels whose difference fetches what they missed (a gap, an
 open channel's first poll after `openChannel` or a reconnect), waiting or running, until it gets
 through; the later polls of an open channel leave it out
+
+the actor hands what it emits and the states to save to one writer coroutine, in order. the
+writer gives each event to the durable consumers (`addDurableConsumer`: an app's database writer,
+`SecretChats`) and waits for them, then to `events`; a state reaches `UpdateStateStorage` only
+after every event before it was written, so a process killed in between fetches those updates
+again on its next start (the order telegram android keeps with its one storage queue and ios with
+one transaction). the writer is the storage's only writer: saves, the clear of a log out and the
+state shown in `state` all go through it. a consumer that throws stops the saves until `close`
 
 a result is applied like a push, so an own message reaches the events at once: the `Updates` of
 `messages.sendMedia` and the other sends carry its `updateNewMessage` (or channel message), and

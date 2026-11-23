@@ -45,6 +45,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -730,7 +731,9 @@ class UpdatesManagerTest {
                 client.connect()
                 val second = Harness(cluster, client, manager, received, collector)
                 assertEquals(listOf("while away"), second.texts(1))
-                assertEquals(listOf(saved.pts), cluster.updates.differenceRequests)
+                // from the saved state; the connect's UpdatesGap, handled after it, may ask once more from the new one
+                assertEquals(saved.pts, cluster.updates.differenceRequests.first())
+                assertTrue(cluster.updates.differenceRequests.all { it >= saved.pts })
                 second.updates.message(7, "live", container = true)
                 assertEquals(listOf("live"), second.texts(1))
                 second.stop()
@@ -772,6 +775,114 @@ class UpdatesManagerTest {
         }
         file.delete()
         Unit
+    }
+
+    private fun textsOf(event: UpdateEvent): List<String> = (event as? UpdateEvent.Batch)?.updates?.mapNotNull(::textOf).orEmpty()
+
+    /** like an app's database writer: the texts it wrote, in order, and a hang on [hangOn] like a process killed while it writes */
+    private fun UpdatesManager.writer(written: Channel<String>, hangOn: String? = null) = addDurableConsumer { event ->
+        val texts = textsOf(event)
+        if (hangOn != null && hangOn in texts) awaitCancellation()
+        texts.forEach { written.send(it) }
+    }
+
+    @Test
+    fun aRestartFetchesAgainWhatTheDurableConsumerHadNotWritten() = runBlocking {
+        val storage = InMemoryUpdateStateStorage()
+        FakeCluster().use { cluster ->
+            withTimeout(90_000) {
+                val client = TelegramClient(config(cluster))
+                client.connect()
+                client.login()
+                val written = Channel<String>(Channel.UNLIMITED)
+                val first = UpdatesManager(client, storage, gapTimeoutMillis = 300)
+                first.writer(written, hangOn = "lost")
+                first.start()
+                withTimeout(10_000) { first.state.first { it != null } }
+                cluster.updates.message(7, "seen", container = true)
+                assertEquals("seen", withTimeout(10_000) { written.receive() })
+                val seen = cluster.updates.pts
+                withTimeout(10_000) { first.state.first { it?.pts == seen } }
+
+                // the write of "lost" never ends: past the second between saves the state stays before it, also when the
+                // manager closes (the process dies) with the write unfinished
+                cluster.updates.message(7, "lost", container = true)
+                delay(2_500)
+                assertEquals(seen, storage.load()?.pts)
+                first.close()
+                assertEquals(seen, storage.load()?.pts)
+
+                // the next start fetches it again
+                val second = UpdatesManager(client, storage, gapTimeoutMillis = 300)
+                second.writer(written)
+                second.start()
+                assertEquals("lost", withTimeout(10_000) { written.receive() })
+                assertEquals(listOf(seen), cluster.updates.differenceRequests)
+                withTimeout(10_000) { second.state.first { it?.pts == cluster.updates.pts } }
+                second.close()
+                client.close()
+            }
+        }
+    }
+
+    @Test
+    fun theEventsReachCollectorsAfterTheDurableConsumerWroteThem() = runBlocking {
+        FakeCluster().use { cluster ->
+            withTimeout(90_000) {
+                val client = TelegramClient(config(cluster))
+                client.connect()
+                client.login()
+                val manager = UpdatesManager(client, gapTimeoutMillis = 300)
+                val written = Collections.synchronizedSet(mutableSetOf<String>())
+                manager.addDurableConsumer { event ->
+                    val texts = textsOf(event)
+                    if (texts.isNotEmpty()) delay(300)
+                    written += texts
+                }
+                val unwritten = CopyOnWriteArrayList<String>()
+                val seen = Channel<String>(Channel.UNLIMITED)
+                val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+                    manager.events.collect { event -> textsOf(event).forEach { if (it !in written) unwritten += it; seen.send(it) } }
+                }
+                manager.start()
+                withTimeout(10_000) { manager.state.first { it != null } }
+                cluster.updates.message(7, "one", container = true)
+                cluster.updates.message(7, "two", container = true)
+                assertEquals(listOf("one", "two"), withTimeout(10_000) { listOf(seen.receive(), seen.receive()) })
+                assertEquals(emptyList(), unwritten)
+                collector.cancel()
+                manager.close()
+                client.close()
+            }
+        }
+    }
+
+    @Test
+    fun aDurableConsumerThatFailsStopsTheSavesOfThisRun() = runBlocking {
+        val storage = InMemoryUpdateStateStorage()
+        FakeCluster().use { cluster ->
+            withTimeout(90_000) {
+                val client = TelegramClient(config(cluster))
+                client.connect()
+                client.login()
+                val manager = UpdatesManager(client, storage, gapTimeoutMillis = 300)
+                manager.addDurableConsumer { event -> if ("broken" in textsOf(event)) error("disk full") }
+                val seen = Channel<String>(Channel.UNLIMITED)
+                val collector = launch(start = CoroutineStart.UNDISPATCHED) { manager.events.collect { event -> textsOf(event).forEach { seen.send(it) } } }
+                manager.start()
+                val before = withTimeout(10_000) { manager.state.first { it != null } }!!.pts
+                cluster.updates.message(7, "broken", container = true)
+                cluster.updates.message(7, "after", container = true)
+                // the others still hear of both, the state stays before the one never written
+                assertEquals(listOf("broken", "after"), withTimeout(10_000) { listOf(seen.receive(), seen.receive()) })
+                delay(2_000)
+                assertEquals(before, storage.load()?.pts)
+                collector.cancel()
+                manager.close()
+                assertEquals(before, storage.load()?.pts)
+                client.close()
+            }
+        }
     }
 
     @Test

@@ -546,7 +546,11 @@ simulated peer
   (`deleteChannelMessages`) with the group, ids and pts and the edit pushed again as left out,
   never the text (journal 0194); with every answer 300 ms late `channelsCatchingUp` holds an open
   channel through its first poll and not through the three polls after it, and a closed channel
-  through the difference of a gap in it (journal 0197)
+  through the difference of a gap in it (journal 0197); a durable consumer (`addDurableConsumer`) that never finishes
+  writing a message keeps the saved state before it past the save interval and through `close`, and the next manager
+  on that storage fetches the message again with one `updates.getDifference` from there; collectors of `events` get each
+  batch only after the durable consumer wrote it; a durable consumer that throws stops the saves of that run while
+  `events` goes on (journal 0200)
 - `PeerCacheTest` against `FakeCluster.updates`, whose `messages.getDialogs` and
   `messages.getHistory` check access hashes and `inputPeerUserFromMessage` like the server: peers
   from dialogs (by id, username, phone, self), a min user pushed from a supergroup keeping the
