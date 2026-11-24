@@ -12,6 +12,7 @@ import cn.ellerotta.ktproto.session.DcAddress
 import cn.ellerotta.ktproto.session.SessionConfig
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
@@ -19,10 +20,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /**
@@ -52,7 +55,7 @@ class ParallelSessionsTest {
     }
 
     @Test
-    fun twoClientsOfOneLoginNeverHaveTheirMainSessionsOpenAtOnce() = runBlocking {
+    fun aSecondClientOfALoginIsRefusedWhileTheFirstIsOpen() = runBlocking {
         FakeCluster().use { cluster ->
             withTimeout(90_000) {
                 val dc = cluster.dc(2)
@@ -61,16 +64,52 @@ class ParallelSessionsTest {
                 val first = TelegramClient(config(cluster, storage))
                 first.connect()
                 first.login()
-                // a second client of the same login in the process, like a holder some account work left open
+                val accepted = cluster.connectionsAccepted()
+                // a second client of the same login in the process, like a holder some account work left open: refused, and the
+                // first keeps its main session (before, the second closed it and the two took turns)
                 val second = TelegramClient(config(cluster, storage))
                 val self = GetUsers(listOf(InputUserSelf))
-                repeat(3) {
-                    second.invoke(self)
-                    first.invoke(self)
-                }
+                val refused = assertFailsWith<MainSessionTakenException> { second.invoke(self) }
+                assertEquals(2, refused.dcId)
+                first.invoke(self)
+                assertEquals(accepted, cluster.connectionsAccepted(), "the first client's main session was closed and opened again")
                 assertTrue(dc.events.none { it.startsWith("parallel main sessions") }, "${dc.events.filter { it.startsWith("parallel") }}")
-                second.close()
+                // once the first is closed the second goes on
                 first.close()
+                second.invoke(self)
+                second.close()
+            }
+        }
+    }
+
+    @Test
+    fun aClientWithoutUpdatesNeverBecomesTheUpdatesTargetNorCatchesUp() = runBlocking {
+        FakeCluster().use { cluster ->
+            withTimeout(90_000) {
+                val dc = cluster.dc(2)
+                val storage = InMemorySessionStorage()
+                // logged in by a client that is gone, like an account the app does not show
+                TelegramClient(config(cluster, storage)).apply {
+                    connect()
+                    login()
+                    close()
+                }
+                val helper = TelegramClient(config(cluster, storage).copy(receiveUpdates = false))
+                val gaps = AtomicInteger()
+                val watch = launch(start = CoroutineStart.UNDISPATCHED) { helper.events.collect { if (it == ClientEvent.UpdatesGap) gaps.incrementAndGet() } }
+                val self = GetUsers(listOf(InputUserSelf))
+                helper.connect()
+                helper.invoke(self)
+                assertEquals(0, dc.updatesConnections(), "telegram would send the helper updates")
+                // a new connection catches nothing up either: no UpdatesGap, no updates.getState
+                dc.dropConnections()
+                helper.invoke(self)
+                delay(300)
+                assertEquals(0, gaps.get())
+                assertEquals(0, dc.updatesConnections())
+                assertFailsWith<IllegalStateException> { UpdatesManager(helper).start() }
+                watch.cancel()
+                helper.close()
             }
         }
     }

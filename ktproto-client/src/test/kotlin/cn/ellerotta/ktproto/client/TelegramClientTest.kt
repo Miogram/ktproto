@@ -162,7 +162,11 @@ class TelegramClientTest {
         val first = TelegramClient(config(cluster, storage))
         first.connect()
         val user = first.login("9996625555")
-        // the process dies without closing anything: only what the storage holds goes on
+        // the process dies without closing anything: only what the storage held then goes on. a process that died holds no
+        // main session, so the first client closes here and the storage is put back as it was
+        val held = assertNotNull(storage.load())
+        first.close()
+        storage.save(held)
         val home = cluster.dc(2)
         val mark = home.events.size
         val configs = home.executions.getValue(GetConfig.CONSTRUCTOR_ID)
@@ -179,7 +183,6 @@ class TelegramClientTest {
         assertTrue(after.any { it.startsWith("initConnection") }, "the first call carries initConnection: $after")
         assertEquals(configs, home.executions.getValue(GetConfig.CONSTRUCTOR_ID))
         second.close()
-        first.close()
     }
 
     @Test

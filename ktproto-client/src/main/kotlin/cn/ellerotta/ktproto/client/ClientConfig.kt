@@ -30,6 +30,10 @@ import cn.ellerotta.ktproto.transport.TransportOptions
  *   shown in telegram's active sessions; `unknown` unless the app passes its own
  *   (`androidClientConfig` passes the package's `versionName`). the library's version is
  *   `KtprotoVersion.NAME`
+ * @property receiveUpdates false for a helper client next to no other of its login (an account an app does not show):
+ *   every call of its main sessions goes out in `invokeWithoutUpdates`, so telegram never sends it updates, and it never
+ *   catches up on a new connection; an [UpdatesManager] refuses to start on it
+ *   (https://core.telegram.org/api/updates#subscribing-to-updates)
  */
 public data class ClientConfig(
     val apiId: Int,
@@ -51,6 +55,7 @@ public data class ClientConfig(
     val logger: ProtocolLogger? = null,
     val perfectForwardSecrecy: Boolean = true,
     val fileSessionIdleMillis: Long = 60_000,
+    val receiveUpdates: Boolean = true,
 ) {
     /** the generated form with the api hash hidden, so a config in a log or crash report does not carry it */
     override fun toString(): String =
@@ -58,5 +63,5 @@ public data class ClientConfig(
             "defaultDcId=$defaultDcId, transport=$transport, storage=$storage, deviceModel=$deviceModel, " +
             "systemVersion=$systemVersion, appVersion=$appVersion, systemLangCode=$systemLangCode, langPack=$langPack, " +
             "langCode=$langCode, floodWaitThresholdSeconds=$floodWaitThresholdSeconds, session=$session, logger=$logger, " +
-            "perfectForwardSecrecy=$perfectForwardSecrecy, fileSessionIdleMillis=$fileSessionIdleMillis)"
+            "perfectForwardSecrecy=$perfectForwardSecrecy, fileSessionIdleMillis=$fileSessionIdleMillis, receiveUpdates=$receiveUpdates)"
 }

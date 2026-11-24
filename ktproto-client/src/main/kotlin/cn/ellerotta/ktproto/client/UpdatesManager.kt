@@ -334,8 +334,9 @@ public class UpdatesManager(
     private val outUsers = LinkedHashMap<Long, TypeUser>()
     private val outChats = LinkedHashMap<Long, TypeChat>()
 
-    /** starts following updates in the background */
+    /** starts following updates in the background; not on a client without updates ([ClientConfig.receiveUpdates]) */
     public fun start() {
+        check(client.config.receiveUpdates) { "the client receives no updates (ClientConfig.receiveUpdates is false)" }
         check(scope == null) { "already started" }
         val started = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         scope = started

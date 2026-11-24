@@ -3,6 +3,7 @@ package cn.ellerotta.ktproto.client
 import cn.ellerotta.ktproto.api.LAYER
 import cn.ellerotta.ktproto.api.functions.InitConnection
 import cn.ellerotta.ktproto.api.functions.InvokeWithLayer
+import cn.ellerotta.ktproto.api.functions.InvokeWithoutUpdates
 import cn.ellerotta.ktproto.api.functions.auth.BindTempAuthKey
 import cn.ellerotta.ktproto.api.functions.auth.ExportAuthorization
 import cn.ellerotta.ktproto.api.functions.auth.ImportAuthorization
@@ -252,14 +253,13 @@ public class TelegramClient(public val config: ClientConfig) {
         @Volatile
         var ipv6: Boolean? = null
 
-        // a main session's hold on its key and dc in the process; another client's main session of them closes it
-        val claim = MainSessions.Claim(this@TelegramClient) {
-            log("another client in this process opened the main session of dc $dcId with this key: closing this one first")
-            forget(this)
-            closed()
-        }
+        // a main session's hold on its key and dc in the process; another client's main session of them is refused meanwhile
+        val claim = MainSessions.Claim(this@TelegramClient)
 
-        suspend fun <R> call(function: TlFunction<R>): R = session.invoke(function)
+        // a client without updates sends every call of its main sessions in invokeWithoutUpdates, so telegram never makes this
+        // connection the one it sends updates to (https://core.telegram.org/api/updates#subscribing-to-updates)
+        suspend fun <R> call(function: TlFunction<R>): R =
+            session.invoke(if (kind == Kind.Main && !config.receiveUpdates) InvokeWithoutUpdates(function) else function)
 
         fun release() {
             idleSince = System.currentTimeMillis()
@@ -830,6 +830,9 @@ public class TelegramClient(public val config: ClientConfig) {
             )
             val dcSession = DcSession(dcId, kind, session, key.id)
             opened = dcSession
+            // one main session per key and dc in the process: refused while another client's is open (AUTH_KEY_DUPLICATED);
+            // the session was not started, nothing is left to close
+            if (kind == Kind.Main) MainSessions.claim(key.id, dcId, dcSession.claim)
             if (dcId == homeDcId && kind == Kind.Main && homeGapCovered.getAndSet(false)) dcSession.gapCovered.set(true)
             val current = lock.withLock {
                 // a logout or a key reset may have dropped the key meanwhile; a session on it could act for the old login
@@ -842,10 +845,9 @@ public class TelegramClient(public val config: ClientConfig) {
             }
             if (!current) {
                 // the session never starts
+                if (kind == Kind.Main) MainSessions.release(key.id, dcId, dcSession.claim)
                 throw SessionClosedException(if (offline.value) "disconnected" else "the auth key of dc $dcId was dropped")
             }
-            // one main session per key and dc in the process: another client's closes first (AUTH_KEY_DUPLICATED)
-            if (kind == Kind.Main) MainSessions.claim(key.id, dcId, dcSession.claim)
             session.start()
             watch(dcSession)
             dcSession
@@ -892,7 +894,7 @@ public class TelegramClient(public val config: ClientConfig) {
         dcSession.watcher = scope.launch {
             dcSession.session.sessionEvents.collect { event ->
                 when (event) {
-                    is SessionEvent.NewSession -> if (dcSession.dcId == homeDcId && !dcSession.gapCovered.getAndSet(false)) eventFlow.tryEmit(ClientEvent.UpdatesGap)
+                    is SessionEvent.NewSession -> if (config.receiveUpdates && dcSession.dcId == homeDcId && !dcSession.gapCovered.getAndSet(false)) eventFlow.tryEmit(ClientEvent.UpdatesGap)
                     is SessionEvent.Connected -> if (dcSession.kind == Kind.Main && dcSession.dcId == homeDcId) resubscribe()
                     // not in this coroutine: dropping the key closes the session and stops its watcher
                     SessionEvent.AuthKeyInvalid -> scope.launch { resetKey(dcSession.dcId, dcSession.authKeyId) }
@@ -932,10 +934,11 @@ public class TelegramClient(public val config: ClientConfig) {
      * the home connection was replaced: telegram sends updates only to the connection that last
      * carried an api call (https://core.telegram.org/api/updates#subscribing-to-updates), so while
      * logged in one goes out now. with an [UpdatesManager] that is its `updates.getDifference`
-     * after [ClientEvent.UpdatesGap], which also fetches what was missed; without one `updates.getState`
+     * after [ClientEvent.UpdatesGap], which also fetches what was missed; without one `updates.getState`. a client without
+     * updates ([ClientConfig.receiveUpdates]) asks for nothing
      */
     private fun resubscribe() {
-        if (stored.userId == null) return
+        if (stored.userId == null || !config.receiveUpdates) return
         eventFlow.tryEmit(ClientEvent.UpdatesGap)
         if (updateFollowers.get() > 0 || !subscribing.compareAndSet(false, true)) return
         scope.launch {
