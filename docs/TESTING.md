@@ -554,7 +554,13 @@ simulated peer
   writing a message keeps the saved state before it past the save interval and through `close`, and the next manager
   on that storage fetches the message again with one `updates.getDifference` from there; collectors of `events` get each
   batch only after the durable consumer wrote it; a durable consumer that throws stops the saves of that run while
-  `events` goes on (journal 0200)
+  `events` goes on (journal 0200); the catch up of a start from a saved state asks with `pts_total_limit` 1000 from
+  `ptsTotalLimit(true)` and a later gap's difference without one (`FakeUpdates.differenceTotalLimits`, journal 0203); after
+  a cold start a short message from user 7, kept by the `PeerCache` file of the run before, is applied without
+  `updates.getDifference`, and one mentioning user 9 by name (`FakeUpdates.message(entities = …)`) is fetched with one
+  (journal 0204); with the default gap wait no difference within 750 ms of a gap, then one that fills it (journal 0205);
+  three `differenceTooLong` in a row (`FakeUpdates.tooLongAnswers`) give three `Resync`, the second request at once and the
+  next ones 1 s and 2 s later (`FakeUpdates.differenceTimes`, journal 0206)
 - `PeerCacheTest` against `FakeCluster.updates`, whose `messages.getDialogs` and
   `messages.getHistory` check access hashes and `inputPeerUserFromMessage` like the server: peers
   from dialogs (by id, username, phone, self), a min user pushed from a supergroup keeping the

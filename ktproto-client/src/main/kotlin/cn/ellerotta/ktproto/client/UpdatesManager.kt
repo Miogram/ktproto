@@ -164,7 +164,7 @@ public sealed interface UpdateEvent {
  *
  * checks the pts, qts and seq of every update pushed by the home dc and of every rpc result that
  * moves them (`Updates`, `messages.affectedMessages` and friends), drops duplicates, waits
- * [gapTimeoutMillis] for missing updates and then fills the gap with `updates.getDifference` or
+ * [gapTimeoutMillis] (1 s, as telegram desktop) for missing updates and then fills the gap with `updates.getDifference` or
  * `updates.getChannelDifference`. it also catches up on start, after the server started a new
  * session and after a reconnect of the home dc (which also makes the new connection the one
  * telegram sends updates to). every [stateCheckMillis] plus a random fifth of it (5 min plus
@@ -172,6 +172,12 @@ public sealed interface UpdateEvent {
  * difference only when the server's pts, qts or seq is ahead. the state goes to [storage], at most once a second and only
  * after every durable consumer ([addDurableConsumer]) took the events before it, so a stored state is never ahead of what
  * an app wrote; the manager is the storage's one writer
+ *
+ * each `updates.getDifference` takes its `pts_total_limit` from [ptsTotalLimit], asked with true until the catch up after the
+ * start got through (telegram android sends 1000 on mobile data and 5000 on wifi for that one), null for telegram's own. a
+ * `differenceTooLong` right after another waits before the next request, 1 s doubling to 60 s (telegram ios'
+ * `consecutiveResetDelay`). a short message counts as complete when every user it names, mentions by name included, came
+ * with an update or result or is kept by the [PeerCache] started with this manager
  *
  * the updates of a result are delivered like pushed ones: the sends that answer `Updates`
  * (`messages.sendMedia`, `messages.forwardMessages`, ...) bring their `updateNewMessage`, and an
@@ -186,10 +192,11 @@ public sealed interface UpdateEvent {
 public class UpdatesManager(
     private val client: TelegramClient,
     private val storage: UpdateStateStorage = InMemoryUpdateStateStorage(),
-    private val gapTimeoutMillis: Long = 500,
+    private val gapTimeoutMillis: Long = 1_000,
     private val stateCheckMillis: Long = 5 * 60_000L,
     private val channelDifferenceLimit: Int = 100,
     private val channelPollMillis: Long = 1_000,
+    private val ptsTotalLimit: (firstCatchUp: Boolean) -> Int? = { null },
 ) {
     private sealed interface Input {
         class Push(val updates: TypeUpdates) : Input
@@ -326,6 +333,12 @@ public class UpdatesManager(
 
     // the last state check found the local state ahead of the server's
     private var aheadAtLastCheck = false
+
+    // the catch up after the start got through: later differences ask [ptsTotalLimit] with false
+    private var caughtUpOnce = false
+
+    // `updates.differenceTooLong` answers in a row, each after the first waiting longer before the next request
+    private var tooLongInRow = 0
 
     private var checkAt = 0L
     private var dirty = false
@@ -660,6 +673,7 @@ public class UpdatesManager(
                     known = true
                     needState = false
                     needDifference = false
+                    caughtUpOnce = true
                     caughtUp()
                     save()
                     val buffered = early.toList()
@@ -667,9 +681,12 @@ public class UpdatesManager(
                     for (input in buffered) handle(input)
                 }
                 needDifference -> {
-                    difference()
-                    needDifference = false
-                    caughtUp()
+                    // false: a repeated differenceTooLong waits until [retryAt]
+                    if (difference()) {
+                        needDifference = false
+                        caughtUpOnce = true
+                        caughtUp()
+                    }
                     save()
                 }
                 needCheck -> {
@@ -811,7 +828,8 @@ public class UpdatesManager(
         dirty = true
     }
 
-    private suspend fun difference() {
+    /** fetches the difference, all its slices; false when a `differenceTooLong` right after another made it wait */
+    private suspend fun difference(): Boolean {
         pending.remove(COMMON)
         pending.remove(QTS)
         pendingSeq.clear()
@@ -819,21 +837,24 @@ public class UpdatesManager(
         deadlines.remove(QTS)
         deadlines.remove(SEQ)
         repeat(MAX_ROUNDS) {
-            when (val answer = client.invoke(GetDifference(pts = pts, date = date, qts = qts))) {
+            when (val answer = client.invoke(GetDifference(pts = pts, ptsTotalLimit = ptsTotalLimit(!caughtUpOnce), date = date, qts = qts))) {
                 is DifferenceEmpty -> {
                     date = answer.date
                     seq = answer.seq
                     dirty = true
-                    return
+                    tooLongInRow = 0
+                    return true
                 }
                 is Difference -> {
                     traced("ktproto:differenceApply") { deliver(answer.newMessages, answer.newEncryptedMessages, answer.otherUpdates, answer.users, answer.chats) }
                     applyState(answer.state)
-                    return
+                    tooLongInRow = 0
+                    return true
                 }
                 is DifferenceSlice -> {
                     traced("ktproto:differenceApply") { deliver(answer.newMessages, answer.newEncryptedMessages, answer.otherUpdates, answer.users, answer.chats) }
                     applyState(answer.intermediateState)
+                    tooLongInRow = 0
                     flush()
                 }
                 is DifferenceTooLong -> {
@@ -841,9 +862,16 @@ public class UpdatesManager(
                     pts = answer.pts
                     dirty = true
                     emit(UpdateEvent.Resync)
+                    if (tooLongInRow++ > 0) {
+                        val wait = minOf(MIN_BACKOFF shl minOf(tooLongInRow - 2, MAX_TOO_LONG_SHIFT), MAX_BACKOFF)
+                        log { "difference too long again ($tooLongInRow in a row): the next request in ${wait / 1000} s" }
+                        retryAt = now() + wait
+                        return false
+                    }
                 }
             }
         }
+        return true
     }
 
     private fun deliver(
@@ -1012,11 +1040,13 @@ public class UpdatesManager(
     }
 
     /**
-     * a short message is applied only if every user and chat it names was seen before; otherwise it
-     * is incomplete and the difference brings it with them (https://core.telegram.org/api/updates#recovering-gaps)
+     * a short message is applied only if every user and chat it names (sender, chat, forward source, via bot, mentions by
+     * name) was seen before; otherwise it is incomplete and the difference brings it with them
+     * (https://core.telegram.org/api/updates#recovering-gaps, telegram android's `missingData`)
      */
     private fun short(message: Message, pts: Int, count: Int) {
-        val peers = listOfNotNull(message.fromId, message.peerId, message.fwdFrom?.fromId, message.viaBotId?.let(::PeerUser))
+        val mentioned = message.entities.orEmpty().filterIsInstance<MessageEntityMentionName>().map { PeerUser(it.userId) }
+        val peers = listOfNotNull(message.fromId, message.peerId, message.fwdFrom?.fromId, message.viaBotId?.let(::PeerUser)) + mentioned
         if (peers.all(::seen)) {
             apply(listOf(UpdateNewMessage(message, pts, count)), emptyList(), emptyList())
         } else {
@@ -1024,11 +1054,16 @@ public class UpdatesManager(
         }
     }
 
+    // seen with an update or result in this run, or kept by the peer cache from before (a cold start knows its contacts)
     private fun seen(peer: TypePeer): Boolean = when (peer) {
-        is PeerUser -> peer.userId == client.userId || peer.userId in seenUsers
+        is PeerUser -> peer.userId == client.userId || peer.userId in seenUsers || knownPeer?.invoke(peer) == true
         is PeerChat -> peer.chatId in seenChats
-        is PeerChannel -> peer.channelId in seenChats
+        is PeerChannel -> peer.channelId in seenChats || knownPeer?.invoke(peer) == true
     }
+
+    /** the users and channels a [PeerCache] keeps with their full access hash, set by the cache started with this manager */
+    @Volatile
+    internal var knownPeer: ((TypePeer) -> Boolean)? = null
 
     private fun see(users: List<TypeUser>, chats: List<TypeChat>) {
         if (seenUsers.size + users.size > MAX_SEEN) seenUsers.clear()
@@ -1218,6 +1253,8 @@ public class UpdatesManager(
         const val SEQ = -2L
         private const val MIN_BACKOFF = 1_000L
         private const val MAX_BACKOFF = 60_000L
+        // the wait after repeated differenceTooLong doubles from 1 s and stops at MAX_BACKOFF
+        private const val MAX_TOO_LONG_SHIFT = 6
         // the state check waits its interval plus up to a fifth of it, so clients do not ask in step
         private const val STATE_CHECK_JITTER_DIVISOR = 5
         private const val SAVE_INTERVAL = 1_000L

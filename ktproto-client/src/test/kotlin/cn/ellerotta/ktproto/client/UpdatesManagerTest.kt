@@ -896,6 +896,120 @@ class UpdatesManagerTest {
         }
     }
 
+    /** [manager] on [client] started, with [peers] before it, a collector into the harness and its first state in */
+    private suspend fun CoroutineScope.started(cluster: FakeCluster, client: TelegramClient, manager: UpdatesManager, peers: PeerCache? = null): Harness {
+        val received = Channel<UpdateEvent>(Channel.UNLIMITED)
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) { manager.events.collect { received.send(it) } }
+        peers?.start()
+        manager.start()
+        withTimeout(10_000) { manager.state.first { it != null } }
+        return Harness(cluster, client, manager, received, collector)
+    }
+
+    private suspend fun loggedIn(cluster: FakeCluster): TelegramClient = TelegramClient(config(cluster)).apply {
+        connect()
+        login()
+    }
+
+    @Test
+    fun theFirstCatchUpAfterAStartAsksForAPtsTotalLimit() = runBlocking {
+        val storage = InMemoryUpdateStateStorage()
+        FakeCluster().use { cluster ->
+            withTimeout(90_000) {
+                val client = loggedIn(cluster)
+                val limit: (Boolean) -> Int? = { first -> if (first) 1000 else null }
+                val first = started(cluster, client, UpdatesManager(client, storage, gapTimeoutMillis = 300, ptsTotalLimit = limit))
+                first.updates.message(7, "seen", container = true)
+                assertEquals(listOf("seen"), first.texts(1))
+                first.stop()
+                cluster.updates.message(7, "while away", push = false)
+                // the catch up of the next start carries the limit, a later gap's difference does not
+                val second = started(cluster, client, UpdatesManager(client, storage, gapTimeoutMillis = 300, ptsTotalLimit = limit))
+                assertEquals(listOf("while away"), second.texts(1))
+                second.updates.message(7, "lost", push = false)
+                second.updates.message(7, "after", container = true)
+                assertEquals(setOf("lost", "after"), second.texts(2).toSet())
+                assertEquals(listOf(1000, null), cluster.updates.differenceTotalLimits)
+                second.stop()
+                client.close()
+            }
+        }
+    }
+
+    @Test
+    fun aKnownUsersShortMessageAfterAColdStartIsCompleteAndAnUnknownMentionIsNot() = runBlocking {
+        val storage = InMemoryUpdateStateStorage()
+        val file = Files.createTempFile("ktproto", ".peers").toFile().also { it.delete() }
+        FakeCluster().use { cluster ->
+            withTimeout(90_000) {
+                val client = loggedIn(cluster)
+                val firstManager = UpdatesManager(client, storage, gapTimeoutMillis = 300)
+                val firstPeers = PeerCache(client, FilePeerStorage(file), firstManager)
+                val first = started(cluster, client, firstManager, firstPeers)
+                first.updates.message(7, "hello", container = true)
+                assertEquals(listOf("hello"), first.texts(1))
+                first.stop()
+                firstPeers.close()
+
+                // a cold start: no user seen with an update yet, the peer cache's file has user 7
+                val manager = UpdatesManager(client, storage, gapTimeoutMillis = 300)
+                val peers = PeerCache(client, FilePeerStorage(file), manager)
+                val h = started(cluster, client, manager, peers)
+                withTimeout(10_000) { while (cluster.updates.differenceRequests.isEmpty()) delay(20) }
+                withTimeout(10_000) { manager.catchingUp.first { !it } }
+                val asked = cluster.updates.differenceRequests.size
+                h.updates.message(7, "short")
+                assertEquals(listOf("short"), h.texts(1))
+                h.quiet(800)
+                assertEquals(asked, cluster.updates.differenceRequests.size, "a getDifference for a user the peer cache knows")
+                // a mention of a user nobody saw makes a short message incomplete (telegram android's missingData)
+                h.updates.message(7, "hi you", entities = listOf(MessageEntityMentionName(0, 2, 9)))
+                assertEquals(listOf("hi you"), h.texts(1))
+                assertEquals(asked + 1, cluster.updates.differenceRequests.size)
+                h.stop()
+                peers.close()
+                client.close()
+            }
+        }
+        file.delete()
+        Unit
+    }
+
+    @Test
+    fun aGapWaitsASecondByDefault() = runBlocking {
+        FakeCluster().use { cluster ->
+            withTimeout(90_000) {
+                val client = loggedIn(cluster)
+                val h = started(cluster, client, UpdatesManager(client))
+                h.updates.message(7, "seen", container = true)
+                assertEquals(listOf("seen"), h.texts(1))
+                h.updates.message(7, "lost", push = false)
+                h.updates.message(7, "after", container = true)
+                delay(750)
+                assertEquals(emptyList(), cluster.updates.differenceRequests, "the gap was filled before a second")
+                assertEquals(setOf("lost", "after"), h.texts(2).toSet())
+                assertEquals(1, cluster.updates.differenceRequests.size)
+                h.stop()
+                client.close()
+            }
+        }
+    }
+
+    @Test
+    fun repeatedDifferenceTooLongBacksOff() = test { h ->
+        h.updates.tooLongAnswers.set(3)
+        h.updates.message(7, "missed", push = false)
+        h.updates.tooLong()
+        val events = h.drain(5_000)
+        assertEquals(3, events.count { it == UpdateEvent.Resync }, events.toString())
+        val times = h.updates.differenceTimes.toList()
+        assertEquals(4, times.size, "$times")
+        // the first too long is followed at once, the next ones after 1 s and 2 s (telegram ios' consecutiveResetDelay)
+        assertTrue(times[1] - times[0] < 900, "$times")
+        assertTrue(times[2] - times[1] >= 900, "$times")
+        assertTrue(times[3] - times[2] >= 1_900, "$times")
+    }
+
     @Test
     fun sessionEndedElsewhereStopsTheManager() = endedLoginStopsTheManager("SESSION_REVOKED")
 

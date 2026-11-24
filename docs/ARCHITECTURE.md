@@ -130,7 +130,7 @@ ClientEvent.UpdatesGap, AuthorizationChanged -------------+        |            
 `UpdatesManager` lives in `ktproto-client` but outside `TelegramClient`: an app that never
 creates one does not keep the `Updates` type graph. the client only offers an internal result
 hook. one actor coroutine owns the state, so there are no locks; it checks every update against
-its box (common pts, qts, seq, or a channel pts), buffers out-of-order updates for 0.5 s and
+its box (common pts, qts, seq, or a channel pts), buffers out-of-order updates for 1 s and
 fills real gaps with a difference. what it emits is gap-free and duplicate-free. `catchingUp` is
 true while the account-wide catch up runs (`updates.getDifference` with its slices, or the
 `updates.getState` of a lost state, and while it waits to retry one), for an app's "updating"

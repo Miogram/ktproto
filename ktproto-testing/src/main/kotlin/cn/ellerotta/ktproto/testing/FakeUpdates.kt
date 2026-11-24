@@ -30,6 +30,7 @@ import cn.ellerotta.ktproto.api.types.PeerNotifySettings
 import cn.ellerotta.ktproto.api.types.PeerUser
 import cn.ellerotta.ktproto.api.types.TypeEncryptedMessage
 import cn.ellerotta.ktproto.api.types.TypeInputPeer
+import cn.ellerotta.ktproto.api.types.TypeMessageEntity
 import cn.ellerotta.ktproto.api.types.TypePeer
 import cn.ellerotta.ktproto.api.types.TypeUpdate
 import cn.ellerotta.ktproto.api.types.TypeUpdates
@@ -127,6 +128,15 @@ public class FakeUpdates internal constructor(
     /** every `updates.getDifference` request as `pts`, in order */
     public val differenceRequests: MutableList<Int> = CopyOnWriteArrayList()
 
+    /** the `pts_total_limit` of every `updates.getDifference` request, null when it had none, in order */
+    public val differenceTotalLimits: MutableList<Int?> = CopyOnWriteArrayList()
+
+    /** when each `updates.getDifference` request came (`System.nanoTime` in ms), in order */
+    public val differenceTimes: MutableList<Long> = CopyOnWriteArrayList()
+
+    /** the next this many `updates.getDifference` requests get `updates.differenceTooLong`, whatever their pts */
+    public val tooLongAnswers: AtomicInteger = AtomicInteger()
+
     /** errors `updates.getChannelDifference` of a channel gets while they are set, such as `500 PERSISTENT_TIMESTAMP_OUTDATED` */
     public val channelErrors: MutableMap<Long, FakeAnswer.Error> = ConcurrentHashMap()
 
@@ -167,19 +177,19 @@ public class FakeUpdates internal constructor(
     )
 
     /**
-     * a new private message from [fromId]; pushed as `updateShortMessage`, or as an `updates`
+     * a new private message from [fromId] with [entities]; pushed as `updateShortMessage`, or as an `updates`
      * container with the next seq when [container] is set
      */
-    public suspend fun message(fromId: Long, text: String, push: Boolean = true, container: Boolean = false): Message {
+    public suspend fun message(fromId: Long, text: String, push: Boolean = true, container: Boolean = false, entities: List<TypeMessageEntity>? = null): Message {
         val (message, pushed) = synchronized(lock) {
             pts += 1
-            val message = Message(id = nextMessageId++, fromId = PeerUser(fromId), peerId = PeerUser(fromId), date = now(), message = text)
+            val message = Message(id = nextMessageId++, fromId = PeerUser(fromId), peerId = PeerUser(fromId), date = now(), message = text, entities = entities)
             events += Event(pts, 1, UpdateNewMessage(message, pts, 1), message)
             val pushed: TypeUpdates = if (container) {
                 seq += 1
                 Updates(listOf(UpdateNewMessage(message, pts, 1)), listOf(user(fromId)), emptyList(), message.date, seq)
             } else {
-                UpdateShortMessage(id = message.id, userId = fromId, message = text, pts = pts, ptsCount = 1, date = message.date)
+                UpdateShortMessage(id = message.id, userId = fromId, message = text, pts = pts, ptsCount = 1, date = message.date, entities = entities)
             }
             message to pushed
         }
@@ -480,6 +490,8 @@ public class FakeUpdates internal constructor(
 
     private fun difference(request: GetDifference, authKeyId: Long) = synchronized(lock) {
         differenceRequests += request.pts
+        differenceTotalLimits += request.ptsTotalLimit
+        differenceTimes += System.nanoTime() / 1_000_000
         val missing = events.filter { it.pts > request.pts }
         // the qts passed acknowledges the encrypted messages up to it, https://core.telegram.org/api/end-to-end#working-with-an-update-box;
         // the state's qts comes from the same snapshot, else a message relayed in between would be counted but not sent
@@ -488,8 +500,10 @@ public class FakeUpdates internal constructor(
         val secretUpdates = box?.second.orEmpty()
         val qtsNow = box?.third ?: qts
         when {
+            tooLongAnswers.getAndUpdate { if (it > 0) it - 1 else 0 } > 0 -> DifferenceTooLong(pts)
             missing.isEmpty() && tooLongChannels.isEmpty() && encrypted.isEmpty() && secretUpdates.isEmpty() -> DifferenceEmpty(date = now(), seq = seq)
-            pts - request.pts > tooLongAfter -> DifferenceTooLong(pts)
+            // https://core.telegram.org/method/updates.getDifference: further behind than pts_total_limit is too long
+            pts - request.pts > minOf(request.ptsTotalLimit ?: Int.MAX_VALUE, tooLongAfter) -> DifferenceTooLong(pts)
             else -> {
                 val slice = missing.take(sliceSize)
                 val messages = slice.mapNotNull { it.message }

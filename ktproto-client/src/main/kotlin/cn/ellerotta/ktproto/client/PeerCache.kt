@@ -75,7 +75,8 @@ import javax.crypto.SecretKey
  * by name and the rest: `inputPeerUserFromMessage`, `inputPeerChannelFromMessage`), or not at all;
  * a min user's photo downloads with its min access hash ([photoPeer]). the cache belongs to
  * the logged in account: it is cleared when the user logs out or another user logs in, and saved
- * to [storage] at most once a second and on [close]
+ * to [storage] at most once a second and on [close]. [updates] counts a short message from a user
+ * or channel kept here with its full access hash as complete, also right after a cold start
  *
  * ```
  * val peers = PeerCache(client, FilePeerStorage(file), updatesManager)
@@ -152,6 +153,7 @@ public class PeerCache(
         }
         val manager = updates
         if (manager != null) {
+            manager.knownPeer = ::knows
             started.launch(start = CoroutineStart.UNDISPATCHED) { manager.events.collect { learn(it) } }
         } else {
             started.launch(start = CoroutineStart.UNDISPATCHED) { client.updates().collect { learn(it) } }
@@ -168,9 +170,20 @@ public class PeerCache(
     /** stops learning and saves the peers */
     public suspend fun close() {
         client.resultListeners -= listener
+        updates?.knownPeer = null
         val started = scope ?: return
         started.coroutineContext.job.cancelAndJoin()
         if (synchronized(lock) { version != savedVersion }) persist()
+    }
+
+    /** whether [peer], a user or channel, is kept with its full access hash and not only from min constructors */
+    internal fun knows(peer: TypePeer): Boolean = synchronized(lock) {
+        val entry = when (peer) {
+            is PeerUser -> users[peer.userId]
+            is PeerChannel -> channels[peer.channelId]
+            is PeerChat -> null
+        }
+        entry != null && !entry.min && entry.fullHash != null
     }
 
     /** the input peer of [peer]: `inputPeerSelf` for the own user, null if no usable access hash is known */
