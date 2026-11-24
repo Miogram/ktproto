@@ -145,8 +145,9 @@ public sealed interface UpdateEvent {
     public data object Resync : UpdateEvent
 
     /**
-     * channel [channelId] is too far behind (`updates.channelDifferenceTooLong`) or telegram refused
-     * its pts (`PERSISTENT_TIMESTAMP_INVALID`): reload its history; [messages] are the newest, if any
+     * channel [channelId] is too far behind (`updates.channelDifferenceTooLong`), telegram refused
+     * its pts (`PERSISTENT_TIMESTAMP_INVALID`) or named it in `updateChannelTooLong` while the manager
+     * had no pts of it: reload its dialog and history; [messages] are the newest, if any
      */
     public class ChannelResync(
         public val channelId: Long,
@@ -178,7 +179,9 @@ public sealed interface UpdateEvent {
  * message built from the request, since telegram sends this session nothing else about it
  *
  * collect [events] before calling [start]. channels are learned from the `chats` of updates;
- * channels the app knows from elsewhere (dialogs) can be added with [rememberChannel]
+ * channels the app knows from elsewhere (dialogs) can be added with [rememberChannel]. a channel
+ * named by `updateChannelTooLong` without a pts here is a [UpdateEvent.ChannelResync]: its dialog,
+ * reloaded, brings the pts for [rememberChannel]
  */
 public class UpdatesManager(
     private val client: TelegramClient,
@@ -333,6 +336,8 @@ public class UpdatesManager(
     private val seenChats = HashSet<Long>()
     private val outUsers = LinkedHashMap<Long, TypeUser>()
     private val outChats = LinkedHashMap<Long, TypeChat>()
+    // channels named by updateChannelTooLong without a pts here, each a ChannelResync after the batch they came in
+    private val outResyncs = LinkedHashSet<Long>()
 
     /** starts following updates in the background; not on a client without updates ([ClientConfig.receiveUpdates]) */
     public fun start() {
@@ -558,6 +563,7 @@ public class UpdatesManager(
         channels.clear()
         seenUsers.clear()
         seenChats.clear()
+        outResyncs.clear()
         pending.clear()
         pendingSeq.clear()
         deadlines.clear()
@@ -962,17 +968,20 @@ public class UpdatesManager(
     }
 
     /**
-     * queues the channel of [update] for `updates.getChannelDifference`; a channel without a pts
-     * starts at the update's pts (https://core.telegram.org/api/updates#fetching-state). false if
-     * it cannot be fetched: no pts or no access hash
+     * queues the channel of [update] for `updates.getChannelDifference`; false if it cannot be fetched (no access hash). a
+     * channel without a pts is not started at the update's: that is telegram's current pts, a difference from it is empty and
+     * skips what the channel missed without a word. a [UpdateEvent.ChannelResync] asks the app to reload it instead, and the
+     * dialog's pts ([rememberChannel]) starts it (telegram android's `loadUnknownChannel`, ios' reset with
+     * `messages.getPeerDialogs`)
      */
     private fun channelTooLong(update: UpdateChannelTooLong): Boolean {
         val id = update.channelId
-        val hash = channels[id]?.accessHash ?: accessHashes[id] ?: return false
         if (id !in channels) {
-            channels[id] = ChannelUpdateState(update.pts ?: return false, hash)
-            dirty = true
+            log { "ch$id too long without a pts here: resync" }
+            outResyncs += id
+            return true
         }
+        if ((channels[id]?.accessHash ?: accessHashes[id]) == null) return false
         channelsBehind += id
         catchUp(id)
         return true
@@ -1151,12 +1160,17 @@ public class UpdatesManager(
     }
 
     private suspend fun flush() {
-        if (outUpdates.isEmpty()) return
-        val batch = UpdateEvent.Batch(outUpdates.toList(), outUsers.values.toList(), outChats.values.toList())
-        outUpdates.clear()
-        outUsers.clear()
-        outChats.clear()
-        emit(batch)
+        if (outUpdates.isNotEmpty()) {
+            val batch = UpdateEvent.Batch(outUpdates.toList(), outUsers.values.toList(), outChats.values.toList())
+            outUpdates.clear()
+            outUsers.clear()
+            outChats.clear()
+            emit(batch)
+        }
+        if (outResyncs.isEmpty()) return
+        val ids = outResyncs.toList()
+        outResyncs.clear()
+        ids.forEach { emit(UpdateEvent.ChannelResync(it, emptyList(), emptyList(), emptyList())) }
     }
 
     // a line of the protocol log, if the client keeps one (journal 0194)

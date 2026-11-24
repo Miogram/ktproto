@@ -435,20 +435,31 @@ class UpdatesManagerTest {
     }
 
     @Test
-    fun channelTooLongFromTheDifferenceStartsAnUnknownChannel() = test { h ->
-        // channels the account has not heard of in this state, as after a login on a new device
+    fun channelTooLongOfAnUnknownChannelAsksTheAppToReloadIt() = test { h ->
+        // channels the account has not heard of in this state, as after a login on a new device or a forgotten channel; the
+        // hint is telegram's current pts, a difference from it would be empty and skip c0..c2 without a word
         h.updates.channel(400)
         repeat(3) { h.updates.channelMessage(400, "c$it", push = false) }
-        h.updates.channelTooLong(400, pts = 1, push = false)
+        h.updates.channelTooLong(400, push = false)
         h.updates.channel(500)
         h.updates.channelTooLong(500, pts = null, push = false)
         h.updates.tooLong()
         val events = h.drain(3_000)
-        val updates = events.filterIsInstance<UpdateEvent.Batch>().flatMap { it.updates }
-        assertEquals(listOf("c0", "c1", "c2"), updates.mapNotNull(::textOf))
-        assertEquals(listOf(400L to 1), h.updates.channelDifferenceRequests)
-        // without a pts the channel cannot be fetched: the app gets the update
-        assertEquals(listOf(500L), updates.filterIsInstance<UpdateChannelTooLong>().map { it.channelId })
+        assertEquals(setOf(400L, 500L), events.filterIsInstance<UpdateEvent.ChannelResync>().map { it.channelId }.toSet(), events.toString())
+        assertEquals(emptyList(), h.updates.channelDifferenceRequests, "a channel started at the hint")
+        assertEquals(emptyList(), events.filterIsInstance<UpdateEvent.Batch>().flatMap { it.updates }.filterIsInstance<UpdateChannelTooLong>())
+        // pushed for a channel the manager has no pts of: the app hears of it too
+        h.updates.channel(600)
+        h.updates.channelTooLong(600)
+        val pushed = h.drain(2_000)
+        assertEquals(listOf(600L), pushed.filterIsInstance<UpdateEvent.ChannelResync>().map { it.channelId }, pushed.toString())
+        assertEquals(emptyList(), h.updates.channelDifferenceRequests)
+        // the app reloads the dialog and hands its pts on: the channel goes on from there
+        h.manager.rememberChannel(400, 400L * 11, h.updates.channelPts(400))
+        h.updates.channelMessage(400, "c3")
+        assertEquals(listOf("c3"), h.texts(1))
+        h.quiet(800)
+        assertEquals(emptyList(), h.updates.channelDifferenceRequests)
     }
 
     @Test

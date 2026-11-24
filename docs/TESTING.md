@@ -519,9 +519,10 @@ simulated peer
   fake refuses with `PERSISTENT_TIMESTAMP_INVALID` resetting that channel only (`ChannelResync`,
   one request, no `updates.getState`), a channel failing with `PERSISTENT_TIMESTAMP_OUTDATED` not
   holding back another channel or the common difference and fetched once it recovers, a channel
-  refused with a 400 no longer fetched (`FakeUpdates.channelErrors`), `updateChannelTooLong` in a
-  difference starting an unknown channel at its pts and passed on when it has none
-  (`channelTooLong(push = false)`), channel pts with
+  refused with a 400 no longer fetched (`FakeUpdates.channelErrors`), `updateChannelTooLong` of a
+  channel without a pts, in a difference (at telegram's current pts or without one) and pushed, a
+  `ChannelResync` each and no channel difference from the hint, the channel going on from the pts
+  `rememberChannel` then gives (`channelTooLong(push = false)`, journal 0202), channel pts with
   `updates.getChannelDifference` after a gap and `updateChannelTooLong`, slices and
   `differenceTooLong` (`Resync`), polling an open channel and stopping after `closeChannel`, every
   second without a `timeout` and after the `timeout` the fake returns (`channelDifferenceTimeout`),
