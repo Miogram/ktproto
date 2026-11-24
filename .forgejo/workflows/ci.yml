@@ -1,0 +1,31 @@
+name: ci
+
+# the project's forgejo runs this instead of .github/workflows (forgejo reads .forgejo/workflows when it exists): on the
+# build pc's own runner (label forge, host mode) with its jdk and android sdk, no `permissions` (forgejo ignores it) and
+# no integration job (the test servers' credentials stay on github). the checkout is kept in ~/ci/ktproto-lib, apart from
+# the app's ~/ci/ktproto, so gradle builds incrementally and the app's ci keeps its own library checkout
+on:
+  push:
+  workflow_dispatch:
+
+env:
+  CI_DIR: /home/forge/ci/ktproto-lib
+  FORGEJO: http://10.0.1.206:3000
+
+jobs:
+  check:
+    runs-on: forge
+    timeout-minutes: 60
+    steps:
+      - name: checkout
+        run: |
+          token=$(cat ~/secrets/forgejo-ci-token)
+          [ -d "$CI_DIR/.git" ] || git clone -q "http://clawd:$token@${FORGEJO#http://}/Miogram/ktproto.git" "$CI_DIR"
+          git -C "$CI_DIR" fetch -q origin "$GITHUB_SHA"
+          git -C "$CI_DIR" checkout -q --force "$GITHUB_SHA"
+          cp ~/secrets/ktproto.local.properties "$CI_DIR/local.properties"
+          echo "library $(git -C "$CI_DIR" log --oneline -1)"
+      - name: check
+        run: |
+          cd "$CI_DIR"
+          scripts/check-all.sh --no-integration
