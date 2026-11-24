@@ -742,13 +742,12 @@ public class TelegramClient(public val config: ClientConfig) {
     /**
      * dials the addresses of [dcId], for file sessions those of [fileAddresses] (https://core.telegram.org/api/files),
      * the built-in ones of the config after those of the server, so a server's list that leads nowhere does not
-     * strand the session; through an mtproxy one address per handshake dc id, the proxy picks the dc's address itself.
-     * a [main] session's dialer moves the file sessions to the ip version of each address before it tries it
+     * strand the session; through an mtproxy one address per handshake dc id, the proxy picks the dc's address itself
      */
-    private fun dialer(dcId: Int, media: Boolean, main: Boolean = false): Dialer {
+    private fun dialer(dcId: Int, media: Boolean): Dialer {
         val addresses = { viaProxy(addresses(dcId, media)) }
         if (addresses().isEmpty()) throw MtProtoException("no address known for dc $dcId")
-        return Dialer(addresses, { address -> if (main) pinIpVersion(dcId, address.ipv6); connectTo(address) }, ::log)
+        return Dialer(addresses, ::connectTo, ::log)
     }
 
     /** the addresses of [dcId] to dial, for file sessions ([media]) in the ip version of the main connection ([ipVersion]) */
@@ -757,16 +756,18 @@ public class TelegramClient(public val config: ClientConfig) {
         return if (media) fileAddresses(all, ipVersion(dcId)) else all
     }
 
-    // the ip version of the address each dc's main session dials or holds: its file sessions take the same one
+    // the ip version of the address each dc's main session connected over last: its file sessions take the same one
     private val mainIpVersions = ConcurrentHashMap<Int, Boolean>()
 
-    /** the ip version the file sessions of [dcId] take: its main session's, else the home dc's; null before either dialed */
+    /** the ip version the file sessions of [dcId] take: its main session's, else the home dc's; null before either connected */
     private fun ipVersion(dcId: Int): Boolean? = mainIpVersions[dcId] ?: mainIpVersions[homeDcId]
 
     /**
-     * the main session of [dcId] is about to dial an address of [ipv6]: file sessions whose connection is of an ip version
-     * they may no longer take close first, so the key never has connections over both at once (a vpn may send ipv4 and ipv6
-     * out different ways); they dial in the new one with their next call
+     * the main session of [dcId] connected over an address of [ipv6]: file sessions whose connection is of an ip version they
+     * may no longer take close, so the key is not used over both for longer than that (a vpn may send ipv4 and ipv6 out
+     * different ways); they dial in the new one with their next call. only the address that connected counts: the dialer
+     * also starts addresses that never connect (happy eyeballs, the next address after a silent connection), and an ipv6
+     * one a vpn without an ipv6 route fails at once must neither close the file sessions nor send them to ipv6
      */
     private suspend fun pinIpVersion(dcId: Int, ipv6: Boolean) {
         if (mainIpVersions.put(dcId, ipv6) == ipv6) return
@@ -775,7 +776,7 @@ public class TelegramClient(public val config: ClientConfig) {
             stale.keys.mapNotNull { sessions.remove(it) }
         }
         if (moved.isEmpty()) return
-        log("the main session of dc $dcId dials over ipv${if (ipv6) 6 else 4}: closing ${moved.size} file session(s) on the other ip version first")
+        log("the main session of dc $dcId connected over ipv${if (ipv6) 6 else 4}: closing ${moved.size} file session(s) on the other ip version")
         moved.forEach { it.close() }
         moved.forEach { it.closed() }
     }
@@ -794,10 +795,19 @@ public class TelegramClient(public val config: ClientConfig) {
         val dcLock = lock.withLock { dcLocks.getOrPut(dcId) { Mutex() } }
         return dcLock.withLock {
             lock.withLock { sessions[dcId to kind]?.also { it.calls.incrementAndGet() } }?.let { return@withLock it }
-            val dialer = dialer(dcId, media = kind != Kind.Main, main = kind == Kind.Main)
+            val dialer = dialer(dcId, media = kind != Kind.Main)
             val messageIds = MessageIdGenerator()
             var opened: DcSession? = null
-            val connect: suspend () -> MtProtoTransport = if (kind == Kind.Main) dialer::dial else ({
+            val connect: suspend () -> MtProtoTransport = if (kind == Kind.Main) ({
+                val transport = dialer.dial()
+                try {
+                    pinIpVersion(dcId, dialer.address.ipv6)
+                } catch (e: Throwable) {
+                    transport.close()
+                    throw e
+                }
+                transport
+            }) else ({
                 val transport = dialer.dial()
                 val ipv6 = dialer.address.ipv6
                 // the main session moved to the other ip version while this one dialed

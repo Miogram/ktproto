@@ -9,9 +9,13 @@ import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
 import cn.ellerotta.ktproto.api.types.InputUserSelf
 import cn.ellerotta.ktproto.api.types.auth.SentCode
 import cn.ellerotta.ktproto.session.DcAddress
+import cn.ellerotta.ktproto.session.ProtocolLogger
 import cn.ellerotta.ktproto.session.SessionConfig
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
+import cn.ellerotta.ktproto.testing.FakeSocks5Proxy
+import cn.ellerotta.ktproto.transport.TransportOptions
+import cn.ellerotta.ktproto.transport.TransportProxy
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -20,12 +24,17 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -179,6 +188,96 @@ class ParallelSessionsTest {
             }
         }
     }
+
+    @Test
+    fun aMainSessionTryingAnUnreachableIpv6AddressLeavesTheFileSessionsAlone() = runBlocking {
+        FakeCluster().use { cluster ->
+            val dc = cluster.dc(2)
+            val regular4 = LatencyProxy(dc.port, 0)
+            val media4 = LatencyProxy(dc.mediaPort, 0)
+            try {
+                withTimeout(90_000) {
+                    // a vpn without an ipv6 route, as in a tester's log: every ipv6 connect fails at once
+                    dc.dcOptions = vpnWithoutIpv6(regular4.port, media4.port)
+                    val builtIn = listOf(cluster.dc(1).address, DcAddress(2, "127.0.0.1", regular4.port, test = true))
+                    val log = CopyOnWriteArrayList<String>()
+                    val client = TelegramClient(config(cluster, InMemorySessionStorage(), builtIn).copy(logger = ProtocolLogger { log += it }))
+                    client.connect()
+                    client.login()
+                    assertContentEquals(cluster.fileBytes, client.download(cluster))
+                    assertTrue(media4.openLinks > 0, "the file sessions are on the ipv4 media address")
+                    val fileConnections = media4.accepted
+
+                    // the vpn ends the main connection and closes the next one before anything comes back: the dial after
+                    // it starts with the next address, the unreachable ipv6 one
+                    regular4.refuse = true
+                    regular4.dropLinks()
+                    withTimeout(10_000) { while (log.none { "sent nothing on the last connection" in it }) delay(10) }
+                    regular4.refuse = false
+                    client.invoke(GetUsers(listOf(InputUserSelf)))
+                    assertTrue(log.none { "on the other ip version" in it }, log.filter { "on the other ip version" in it }.toString())
+                    // the next download goes over the file sessions that stayed open
+                    assertContentEquals(cluster.fileBytes, client.download(cluster))
+                    assertEquals(fileConnections, media4.accepted, "the file sessions were closed and dialed again")
+                    client.close()
+                }
+            } finally {
+                regular4.close()
+                media4.close()
+            }
+        }
+    }
+
+    @Test
+    fun fileSessionsTakeTheIpVersionTheMainSessionConnectedOverNotTheLastOneItTried() = runBlocking {
+        FakeCluster().use { cluster ->
+            val dc = cluster.dc(2)
+            val regular4 = LatencyProxy(dc.port, 0)
+            val media4 = LatencyProxy(dc.mediaPort, 0)
+            FakeSocks5Proxy().use { vpn ->
+                try {
+                    withTimeout(90_000) {
+                        dc.dcOptions = vpnWithoutIpv6(regular4.port, media4.port)
+                        // the ipv4 connect takes longer than the 250 ms after which the dial starts the ipv6 address too, which
+                        // fails at once; the ipv4 one connects after it
+                        vpn.connectDelayMillis = { port -> if (port == regular4.port) 600L else 0L }
+                        val builtIn = listOf(cluster.dc(1).address, DcAddress(2, "127.0.0.1", regular4.port, test = true))
+                        val config = config(cluster, InMemorySessionStorage(), builtIn).copy(transport = TransportOptions(proxy = TransportProxy.Socks5("127.0.0.1", vpn.port)))
+                        val client = TelegramClient(config)
+                        client.connect()
+                        client.login()
+                        // the vpn ends the main connection; the dial after it knows the config's ipv6 address
+                        val dials = regular4.accepted
+                        regular4.dropLinks()
+                        client.invoke(GetUsers(listOf(InputUserSelf)))
+                        assertTrue(regular4.accepted > dials, "the main session did not dial again")
+                        // the main session is on ipv4: the file sessions take its ipv4 media address, not the unreachable ipv6 one
+                        val bytes = withTimeoutOrNull(20_000) { client.download(cluster) }
+                        assertNotNull(bytes, "no download in 20 s: the file sessions dial the ipv6 media address")
+                        assertContentEquals(cluster.fileBytes, bytes)
+                        assertTrue(media4.openLinks > 0, "the file sessions are on the ipv4 media address")
+                        client.close()
+                    }
+                } finally {
+                    regular4.close()
+                    media4.close()
+                }
+            }
+        }
+    }
+
+    private suspend fun TelegramClient.download(cluster: FakeCluster): ByteArray =
+        downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).toList().fold(ByteArray(0)) { a, p -> a + p.bytes }
+
+    /** dc 2's options with an ipv6 address of each kind on a port nothing listens on */
+    private fun vpnWithoutIpv6(regular4: Int, media4: Int): List<DcOption> = listOf(
+        DcOption(id = 2, ipAddress = "127.0.0.1", port = regular4),
+        DcOption(ipv6 = true, id = 2, ipAddress = "127.0.0.1", port = closedPort()),
+        DcOption(mediaOnly = true, id = 2, ipAddress = "127.0.0.1", port = media4),
+        DcOption(ipv6 = true, mediaOnly = true, id = 2, ipAddress = "127.0.0.1", port = closedPort()),
+    )
+
+    private fun closedPort(): Int = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
 
     private companion object {
         const val MIXED_TOLERANCE_MILLIS = 150L

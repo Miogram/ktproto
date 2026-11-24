@@ -347,7 +347,7 @@ simulated peer
   timeout) does not hold up ipv6, which connects 250 + 50 ms after the start; a failed address
   starts the next at once and the one that worked goes first next time; of two connections the
   slower is never used (closed); every address failing fails the dial
-- `ParallelSessionsTest` (journals 0199, 0201): with `SessionBehaviour.rejectParallelMainSessions` (the fake ends a key's
+- `ParallelSessionsTest` (journals 0199, 0201, 0209): with `SessionBehaviour.rejectParallelMainSessions` (the fake ends a key's
   authorization with `406 AUTH_KEY_DUPLICATED` when its api calls come over a second non-media connection while the first
   is open), a second client on one storage is refused with `MainSessionTakenException` (dc 2) while the first keeps its
   connection and gets no 406, and goes on once the first is closed; a client with `receiveUpdates` false never becomes

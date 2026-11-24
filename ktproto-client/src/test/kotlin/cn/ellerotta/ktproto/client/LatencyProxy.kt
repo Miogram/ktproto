@@ -6,12 +6,13 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /**
  * a tcp proxy in front of [targetPort] that delivers every chunk [oneWayMillis] late in each
  * direction, so a round trip costs twice that like on a real network; [blackhole] makes the open
- * connections drop everything without closing, like a network that went away under them, and
+ * connections drop everything without closing, like a network that went away under them, [dropLinks] closes them, and
  * [refuse] closes new connections at once, like a vpn that accepts a connect and has no route behind it
  */
 class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) : AutoCloseable {
@@ -27,6 +28,11 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
     /** connections through the proxy open now */
     val openLinks: Int get() = links.count { it.open }
 
+    private val acceptedCount = AtomicInteger()
+
+    /** connections the proxy accepted so far, the refused ones too */
+    val accepted: Int get() = acceptedCount.get()
+
     init {
         thread(isDaemon = true, name = "latency-proxy") {
             while (true) {
@@ -35,6 +41,7 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
                 } catch (_: IOException) {
                     break
                 }
+                acceptedCount.incrementAndGet()
                 if (refuse) {
                     client.close()
                     continue
@@ -56,6 +63,11 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
     /** the open connections stop delivering anything in both directions, and stay open */
     fun blackhole() {
         links.forEach { it.dead = true }
+    }
+
+    /** closes the open connections, as a network path that ended them; new ones are taken as before */
+    fun dropLinks() {
+        links.forEach { it.close() }
     }
 
     override fun close() {
