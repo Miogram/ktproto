@@ -245,7 +245,8 @@ exits with status 1 if anything failed
   idle after the answer timeout, a connection that worked for over a second is replaced without
   a 60 s backoff, and `reconnectNow` gives up a connect that never returns. four failed dials log
   their waits as `next connect in 500 ms, attempt 2` up to `next connect in 4 s, attempt 5`
-  (journal 0195)
+  (journal 0195); five connections closed before a byte came back each wait the first step
+  (`next connect in 200 ms`, attempts 2 to 6) and the call is answered within 3 s (journal 0210)
 - `RequestNameTest`: request names without fields, wrappers unwrapped, a `query` field of a
   normal function not followed, only the wrapper classes followed (`InvokeWebViewCustomMethod`
   with a `query=` in its json named alone, journal 0149); results as their constructor, a

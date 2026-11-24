@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - client: a second client of a login in the process is refused (`MainSessionTakenException`) while the first has its main session on that dc open, instead of closing the first's; the two no longer take turns, which hid a client left open (journal 0201)
 - client: `UpdatesManager` waits 1 s for a missing update before it fetches the difference (telegram desktop's wait; was 0.5 s, the spec's), so updates the server sends out of order cost fewer `updates.getDifference` and `updates.getChannelDifference` (journal 0205)
 - client: a `differenceTooLong` right after another waits before the next `updates.getDifference`, 1 s doubling to 60 s (telegram ios' `consecutiveResetDelay`), instead of up to 100 resets in a row; testing: `FakeUpdates.tooLongAnswers`, `differenceTimes` (journal 0206)
+- session: a connection that connected and ended before a single byte came back (a vpn that takes every tcp connect on the phone and ends some when its upstream fails) is dialed again after `reconnectDelayMillis` (1 s) and starts the backoff over, like telegram android's 1 s reconnect timer, also when it ended in the temporary key exchange; before, five of those in a row made the session wait 16 s, then 30 s. failed connects and connections that got bytes but no message that decrypted back off as before (journal 0210)
+- transport: `TransportOptions` obfuscates by default (`obfuscated = true`): every connection opens with the 64 random bytes of transport obfuscation and the stream is encrypted, as telegram's apps do, instead of the plain `eeeeeeee` tag and each message's length and auth key id in the clear (journal 0211)
 
 ### Fixed
 

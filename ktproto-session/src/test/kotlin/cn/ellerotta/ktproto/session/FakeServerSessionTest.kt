@@ -352,6 +352,30 @@ class FakeServerSessionTest {
     }
 
     @Test
+    fun aConnectionClosedBeforeAnyByteCameIsTriedAgainAfterTheFirstStep() = test { server ->
+        val attempts = AtomicInteger()
+        val log = mutableListOf<String>()
+        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 200, maxReconnectDelayMillis = 60_000)
+        val session = openSession(server, config, log = log) { connect ->
+            {
+                val transport = connect()
+                // a vpn takes the tcp connect and ends it before anything comes back, five times in a row, as in a tester's
+                // log where the next connection mostly worked
+                if (attempts.incrementAndGet() <= 5) transport.close()
+                transport
+            }
+        }
+        val started = System.nanoTime()
+        assertEquals(server.dcId, withTimeout(10_000) { session.invoke(GetNearestDc) }.thisDc)
+        val millis = (System.nanoTime() - started) / 1_000_000
+        // telegram android dials again a second after such a connection; growing waits would be 0.2 + 0.4 + 0.8 + 1.6 + 3.2 s
+        assertTrue(millis < 3_000, "answered $millis ms after the start")
+        val waits = synchronized(log) { log.filter { it.startsWith("next connect in") } }
+        assertEquals(List(5) { "next connect in 200 ms, attempt ${it + 2}" }, waits)
+        session.close()
+    }
+
+    @Test
     fun retryNowWhileConnectedLeavesTheNextWaitAlone() = test { server ->
         val down = AtomicBoolean(false)
         val attempts = AtomicInteger()
@@ -440,7 +464,8 @@ class FakeServerSessionTest {
         val clock = TestClock()
         val connections = CopyOnWriteArrayList<SilenceableConnection>()
         val factory = ConnectionFactory { host, port -> SilenceableConnection(TcpConnection.factory().connect(host, port)).also { connections += it } }
-        val connect = suspend { MtProtoTransport.connect("127.0.0.1", server.port, TransportOptions(), factory, random) }
+        // plain: a silenced read drops bytes the obfuscation's cipher stream would have to count
+        val connect = suspend { MtProtoTransport.connect("127.0.0.1", server.port, TransportOptions(obfuscated = false), factory, random) }
         val session = openSession(server, config, clock = clock) { connect }
         assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
         // the network drops everything from now on, without closing the socket
@@ -506,7 +531,7 @@ class FakeServerSessionTest {
     private suspend fun silenceableSession(server: FakeTelegramServer, config: SessionConfig, clock: Clock): Pair<MtProtoSession, CopyOnWriteArrayList<SilenceableConnection>> {
         val connections = CopyOnWriteArrayList<SilenceableConnection>()
         val factory = ConnectionFactory { host, port -> SilenceableConnection(TcpConnection.factory().connect(host, port)).also { connections += it } }
-        val connect = suspend { MtProtoTransport.connect("127.0.0.1", server.port, TransportOptions(), factory, random) }
+        val connect = suspend { MtProtoTransport.connect("127.0.0.1", server.port, TransportOptions(obfuscated = false), factory, random) }
         return openSession(server, config, clock = clock) { connect } to connections
     }
 

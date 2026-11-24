@@ -475,7 +475,7 @@ public class MtProtoSession(
                         loopState(SessionState.Disconnected)
                         retryIfSwitched(e)
                         failures++
-                        backoff = pause(backoff)
+                        backoff = if (t.bytesRead == 0L) pauseAfterSilence() else pause(backoff)
                         continue
                     }
                 } else {
@@ -536,6 +536,8 @@ public class MtProtoSession(
                 if (worked && (System.nanoTime() - openedAt) / 1_000_000 >= STABLE_CONNECTION_MILLIS) {
                     // a connection that worked for a while went down: the first try is at once, the backoff is for the ones after it
                     wake.tryReceive()
+                } else if (!worked && t.bytesRead == 0L) {
+                    backoff = pauseAfterSilence()
                 } else {
                     backoff = pause(backoff)
                 }
@@ -617,6 +619,20 @@ public class MtProtoSession(
             if (floor > 0 && withTimeoutOrNull(floor) { wake.receive() } != null) return config.reconnectDelayMillis
         }
         return minOf(backoff * 2, config.maxReconnectDelayMillis)
+    }
+
+    /**
+     * the wait after a connection that connected and ended before a single byte came back: [SessionConfig.reconnectDelayMillis],
+     * and the backoff starts over, which it returns. a vpn that takes every tcp connect on the phone and ends some of them
+     * when its upstream fails does that to a share of all connections, and the next one mostly works: a growing wait would
+     * leave the session waiting 16 or 30 s for nothing. telegram android dials again after a fixed second after such a
+     * connection (`Connection::onDisconnectedInternal`, `reconnectTimer->setTimeout(1000)`), and the dialer tries the next
+     * address first. a connect that fails and a connection that got bytes but never a message that decrypted (junk, -404)
+     * still back off ([pause])
+     */
+    private suspend fun pauseAfterSilence(): Long {
+        pause(config.reconnectDelayMillis)
+        return config.reconnectDelayMillis
     }
 
     // the last failure was a network switch already: a second one in a row waits out the backoff

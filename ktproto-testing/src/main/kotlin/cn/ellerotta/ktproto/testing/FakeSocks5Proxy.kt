@@ -31,6 +31,10 @@ public class FakeSocks5Proxy(private val username: String? = null, private val p
     public var refused: Int = 0
         private set
 
+    /** how long the proxy waits before it connects to a target port, like a vpn whose connects take a while; 0 by default */
+    @Volatile
+    public var connectDelayMillis: (port: Int) -> Long = { 0L }
+
     init {
         thread(isDaemon = true, name = "fake-socks5") {
             while (true) {
@@ -79,6 +83,7 @@ public class FakeSocks5Proxy(private val username: String? = null, private val p
                 else -> error("unknown address type")
             }
             val port = input.readUnsignedShort()
+            connectDelayMillis(port).takeIf { it > 0 }?.let { Thread.sleep(it) }
             val upstream = Socket()
             try {
                 upstream.connect(InetSocketAddress(host, port), 5_000)
