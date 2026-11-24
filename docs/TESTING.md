@@ -560,7 +560,8 @@ simulated peer
   `updates.getDifference`, and one mentioning user 9 by name (`FakeUpdates.message(entities = …)`) is fetched with one
   (journal 0204); with the default gap wait no difference within 750 ms of a gap, then one that fills it (journal 0205);
   three `differenceTooLong` in a row (`FakeUpdates.tooLongAnswers`) give three `Resync`, the second request at once and the
-  next ones 1 s and 2 s later (`FakeUpdates.differenceTimes`, journal 0206)
+  next ones 1 s and 2 s later (`FakeUpdates.differenceTimes`, journal 0206); a pushed `updateDcOptions` reaches the app and
+  its address replaces dc 2's regular ipv4 address in the stored session, dc 1 keeping its own (journal 0207)
 - `PeerCacheTest` against `FakeCluster.updates`, whose `messages.getDialogs` and
   `messages.getHistory` check access hashes and `inputPeerUserFromMessage` like the server: peers
   from dialogs (by id, username, phone, self), a min user pushed from a supergroup keeping the

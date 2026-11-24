@@ -9,6 +9,7 @@ import cn.ellerotta.ktproto.api.functions.messages.ReadHistory
 import cn.ellerotta.ktproto.api.functions.messages.SendMessage
 import cn.ellerotta.ktproto.api.functions.updates.GetState
 import cn.ellerotta.ktproto.api.types.CodeSettings
+import cn.ellerotta.ktproto.api.types.DcOption
 import cn.ellerotta.ktproto.api.types.InputChannel
 import cn.ellerotta.ktproto.api.types.InputMessageEntityMentionName
 import cn.ellerotta.ktproto.api.types.InputPeerChannel
@@ -29,8 +30,10 @@ import cn.ellerotta.ktproto.api.types.TypeInputPeer
 import cn.ellerotta.ktproto.api.types.TypeMessageEntity
 import cn.ellerotta.ktproto.api.types.TypeUpdate
 import cn.ellerotta.ktproto.api.types.UpdateChannelTooLong
+import cn.ellerotta.ktproto.api.types.UpdateDcOptions
 import cn.ellerotta.ktproto.api.types.UpdateNewChannelMessage
 import cn.ellerotta.ktproto.api.types.UpdateNewMessage
+import cn.ellerotta.ktproto.api.types.UpdateShort
 import cn.ellerotta.ktproto.api.types.UpdateShortSentMessage
 import cn.ellerotta.ktproto.api.types.User
 import cn.ellerotta.ktproto.api.types.auth.SentCode
@@ -1008,6 +1011,27 @@ class UpdatesManagerTest {
         assertTrue(times[1] - times[0] < 900, "$times")
         assertTrue(times[2] - times[1] >= 900, "$times")
         assertTrue(times[3] - times[2] >= 1_900, "$times")
+    }
+
+    @Test
+    fun updateDcOptionsAreMergedIntoTheClientsAddresses() = test { h ->
+        val dc2 = h.cluster.dc(2)
+        val moved = DcOption(id = 2, ipAddress = "127.0.0.2", port = dc2.port + 1)
+        h.updates.push(UpdateShort(UpdateDcOptions(listOf(moved)), (System.currentTimeMillis() / 1000).toInt()))
+        // the app hears of it too
+        val batch = assertIs<UpdateEvent.Batch>(h.next())
+        assertTrue(batch.updates.single() is UpdateDcOptions)
+        // dc 2's regular ipv4 address is the new one, kept with the session; the other dcs keep theirs
+        val dcs = withTimeout(5_000) {
+            var stored = assertNotNull(h.client.config.storage.load()).dcs
+            while (stored.none { it.host == "127.0.0.2" }) {
+                delay(20)
+                stored = assertNotNull(h.client.config.storage.load()).dcs
+            }
+            stored
+        }
+        assertEquals(listOf("127.0.0.2:${dc2.port + 1}"), dcs.filter { it.id == 2 && !it.media && !it.ipv6 }.map { "${it.host}:${it.port}" })
+        assertTrue(dcs.any { it.id == 1 }, "dc 1 lost its address")
     }
 
     @Test

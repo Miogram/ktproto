@@ -11,6 +11,7 @@ import cn.ellerotta.ktproto.api.functions.auth.LogOut
 import cn.ellerotta.ktproto.api.functions.help.GetConfig
 import cn.ellerotta.ktproto.api.functions.updates.GetState
 import cn.ellerotta.ktproto.api.types.Config
+import cn.ellerotta.ktproto.api.types.DcOption
 import cn.ellerotta.ktproto.api.types.User
 import cn.ellerotta.ktproto.api.types.auth.Authorization
 import cn.ellerotta.ktproto.crypto.AuthKey
@@ -665,6 +666,27 @@ public class TelegramClient(public val config: ClientConfig) {
             if (addresses.isNotEmpty()) configGeneration++
         }
         persist()
+    }
+
+    /**
+     * the dc options of an `updateDcOptions` (https://core.telegram.org/constructor/updateDcOptions) merged into the addresses
+     * the client dials: those of each dc, kind (media or not) and ip version they name replace the ones known, the others stay
+     * (telegram desktop's `addFromList`); kept with the session. the next dial of those dcs takes them, the next
+     * `help.getConfig` replaces the list again. [UpdatesManager] hands them on
+     */
+    internal fun mergeDcOptions(options: List<DcOption>) {
+        val added = dcAddresses(options, config.testMode)
+        if (added.isEmpty()) return
+        scope.launch {
+            val named = added.mapTo(HashSet()) { Triple(it.id, it.media, it.ipv6) }
+            lock.withLock {
+                val known = stored.dcs.ifEmpty { config.dcs }
+                stored = stored.copy(dcs = added + known.filter { Triple(it.id, it.media, it.ipv6) !in named })
+                configGeneration++
+            }
+            log("dc options from an update: ${added.joinToString { "dc${it.id} ${it.host}:${it.port}" }}")
+            persist()
+        }
     }
 
     /**

@@ -61,6 +61,7 @@ import cn.ellerotta.ktproto.api.types.UpdateChannelParticipant
 import cn.ellerotta.ktproto.api.types.UpdateChannelTooLong
 import cn.ellerotta.ktproto.api.types.UpdateChannelWebPage
 import cn.ellerotta.ktproto.api.types.UpdateChatParticipant
+import cn.ellerotta.ktproto.api.types.UpdateDcOptions
 import cn.ellerotta.ktproto.api.types.UpdateDeleteChannelMessages
 import cn.ellerotta.ktproto.api.types.UpdateDeleteMessages
 import cn.ellerotta.ktproto.api.types.UpdateEditChannelMessage
@@ -1189,6 +1190,8 @@ public class UpdatesManager(
 
     private fun accept(update: TypeUpdate, users: List<TypeUser>, chats: List<TypeChat>) {
         see(users, chats)
+        // telegram moved a dc: the client dials the new addresses next (telegram desktop's `addFromList`, android's `updateDcSettings`)
+        if (update is UpdateDcOptions) client.mergeDcOptions(update.dcOptions)
         outUpdates += update
         users.forEach { user -> userId(user)?.let { outUsers[it] = user } }
         chats.forEach { chat -> outChats[chatId(chat)] = chat }
