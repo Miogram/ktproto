@@ -147,6 +147,14 @@ again on its next start (the order telegram android keeps with its one storage q
 one transaction). the writer is the storage's only writer: saves, the clear of a log out and the
 state shown in `state` all go through it. a consumer that throws stops the saves until `close`
 
+an update state belongs to one login and has one writer in the process: one `UpdatesManager`
+on one client. the library keeps it so: a second client of a login cannot open a main session
+while the first has one (`MainSessions` refuses with `MainSessionTakenException`, journal 0201),
+a helper client for an account the app does not show (`ClientConfig.receiveUpdates` false) is
+never telegram's update target and refuses a manager, and the manager is the only one that
+saves, clears or shows its storage (journal 0200). an app keeps one storage per login and hands
+it to the manager of the one client that follows that login's updates
+
 a result is applied like a push, so an own message reaches the events at once: the `Updates` of
 `messages.sendMedia` and the other sends carry its `updateNewMessage` (or channel message), and
 the `updateShortSentMessage` of `messages.sendMessage`, which has only the id, pts, date and what
