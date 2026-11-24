@@ -134,7 +134,8 @@ class OnPathAttacksTest {
         ids: MessageIdGenerator = MessageIdGenerator(),
     ): MtProtoSession {
         val key = permanentKey(server, ids)
-        val connect = suspend { MtProtoTransport.connect("127.0.0.1", server.port, TransportOptions(), factory, random) }
+        // plain: the path reads and injects frames as they are on the wire
+        val connect = suspend { MtProtoTransport.connect("127.0.0.1", server.port, TransportOptions(obfuscated = false), factory, random) }
         return MtProtoSession(key.authKey, key.serverSalt, ids, random, connect, config, { log += it }, clock).also { it.start() }
     }
 
@@ -252,7 +253,7 @@ class OnPathAttacksTest {
             handshakeDcId = { server.address.handshakeDcId },
             bind = { permAuthKeyId, nonce, expiresAt, encryptedMessage -> BindTempAuthKey(permAuthKeyId, nonce, expiresAt, encryptedMessage) },
         )
-        val connect = suspend { MtProtoTransport.connect("127.0.0.1", server.port, TransportOptions(), factory, random) }
+        val connect = suspend { MtProtoTransport.connect("127.0.0.1", server.port, TransportOptions(obfuscated = false), factory, random) }
         val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 50, maxReconnectDelayMillis = 800)
         val session = MtProtoSession(permanent, 0L, MessageIdGenerator(), random, connect, config, temporaryKeys = keys)
         session.start()
@@ -268,7 +269,7 @@ class OnPathAttacksTest {
         withTimeout(60_000) {
             val connections = CopyOnWriteArrayList<PathConnection>()
             val factory = ConnectionFactory { _, _ -> PathConnection(null).also { connections += it } }
-            val connect = suspend { MtProtoTransport.connect("127.0.0.1", 1, TransportOptions(), factory, random) }
+            val connect = suspend { MtProtoTransport.connect("127.0.0.1", 1, TransportOptions(obfuscated = false), factory, random) }
             // the actor stops at the first frame it discards, as a slow phone decrypting large frames would
             val stall = CountDownLatch(1)
             val logger = ProtocolLogger { if (it.startsWith("discarding invalid message")) stall.await() }

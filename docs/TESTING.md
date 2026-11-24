@@ -191,7 +191,8 @@ exits with status 1 if anything failed
   connect failure and peer close; against a tarpit (accepts, then neither sends nor reads for
   10 s): a read under `withTimeout(300)` and a write under `withTimeout(1000)` end with the
   timeout within 3 and 4 s, the read leaving the socket closed, and a write with a 500 ms stall
-  limit ends with "write stalled" (journal 0147)
+  limit ends with "write stalled" (journal 0147); the default `TransportOptions` open a connection with the 64 bytes of
+  transport obfuscation, never the plain `eeeeeeee` tag, and no zero run of the message follows in the clear (journal 0211)
 - `ReadGrowingTest`: 100 bytes of a frame announced as 16 mib allocate less than 256 kib (the
   thread's allocation counter) before the end of the stream fails the read; lengths around the
   64 kib start and its doublings arrive whole from a stream giving 4093 bytes a read
@@ -357,7 +358,11 @@ simulated peer
   accepting and closing at once, like a vpn without a route) the main session is on ipv6 and the file sessions of a
   download on the ipv6 media address; ipv6 closed and ipv4 working, the main session moves and the next download's file
   sessions are on the ipv4 media address; a watcher sampling the proxies never sees ipv4 and ipv6 connections open
-  together for 150 ms or more
+  together for 150 ms or more. with the ipv6 addresses on closed ports (a vpn without an ipv6 route): a main session
+  whose connection ended silently dials the ipv6 address first and connects over ipv4, and the file sessions on the
+  ipv4 media address stay open (`LatencyProxy.accepted` unchanged, `dropLinks`); through a `FakeSocks5Proxy` whose
+  ipv4 connects take 600 ms (`connectDelayMillis`), so the ipv6 address is started and fails before ipv4 connects, a
+  download still comes over the ipv4 media address
 - `ReconnectTimingTest` over `LatencyProxy` (a tcp proxy adding 50 ms each way, its connects
   local, `blackhole` lets nothing through without closing) with the default `SessionConfig`,
   printing `reconnect timing:` lines into the test's system out: a resume after `disconnect`

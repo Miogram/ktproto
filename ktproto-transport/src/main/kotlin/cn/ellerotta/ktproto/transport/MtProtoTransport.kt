@@ -9,10 +9,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 /** how long the handshake after the tcp connect may take: a socks5 proxy's own connect to the dc and a fake tls answer fit */
 private const val HANDSHAKE_TIMEOUT_MILLIS = 10_000L
 
-/** settings of the transport layer; with a [proxy] every connection goes through it */
+/**
+ * settings of the transport layer; with a [proxy] every connection goes through it. [obfuscated] (the default) opens each
+ * connection with the 64 random bytes of transport obfuscation and encrypts the stream, as telegram's apps do: a plain
+ * transport starts with its protocol tag and shows each message's length and auth key id, a signature any dpi can match
+ * (https://core.telegram.org/mtproto/mtproto-transports#transport-obfuscation)
+ */
 public data class TransportOptions(
     val protocol: TransportProtocol = TransportProtocol.Intermediate,
-    val obfuscated: Boolean = false,
+    val obfuscated: Boolean = true,
     val proxy: TransportProxy? = null,
 )
 

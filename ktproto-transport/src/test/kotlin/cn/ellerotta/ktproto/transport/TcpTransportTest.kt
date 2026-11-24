@@ -116,6 +116,32 @@ class TcpTransportTest {
             client.close()
         }
     }
+
+    @Test
+    fun theDefaultTransportShowsNoProtocolTagOnTheWire() = runBlocking {
+        val written = mutableListOf<ByteArray>()
+        val wire = ConnectionFactory { _, _ ->
+            object : Connection {
+                override suspend fun write(bytes: ByteArray) {
+                    written += bytes.copyOf()
+                }
+
+                override suspend fun readExactly(count: Int): ByteArray = throw TransportClosedException("nothing to read")
+
+                override fun close() = Unit
+            }
+        }
+        val transport = MtProtoTransport.connect("149.154.167.51", 443, TransportOptions(), wire, random)
+        transport.send(ByteArray(40))
+        val first = written.first()
+        // telegram's apps open every connection with the 64 random bytes of transport obfuscation; a plain transport starts
+        // with its tag (`0xeeeeeeee`) and the length and auth key id of each message in the clear, a signature for any dpi
+        // (https://core.telegram.org/mtproto/mtproto-transports#transport-obfuscation)
+        assertEquals(64, first.size, "the first bytes on the wire: ${first.joinToString("") { "%02x".format(it) }}")
+        val stream = written.fold(ByteArray(0)) { a, b -> a + b }
+        assertTrue(stream.copyOfRange(0, 4).any { it != 0xee.toByte() })
+        assertTrue(stream.copyOfRange(64, stream.size).toList().windowed(4).none { window -> window.all { it == 0.toByte() } }, "plain zero runs of the message follow the header")
+    }
 }
 
 /** how long a [tarpit] holds a connection before it closes it, which also ends a read that ignores its caller */

@@ -15,7 +15,7 @@ for android (minSdk 31), built to be tree-shakeable
   temporary keys bound by `auth.bindTempAuthKey` (on by default)
 - mtproto 2.0 encryption, msg_id and seq_no rules, salts, acks, containers, gzip_packed,
   re-sends, pings, bad_msg_notification handling, reconnects
-- abridged, intermediate and padded intermediate transports over tcp, optional obfuscation
+- abridged, intermediate and padded intermediate transports over tcp, obfuscated by default
 - `TelegramClient`: coroutine based calls, dc migration, flood waits, authorization transfer,
   session storage, updates as a `Flow`, `disconnect` and `connect` again without losing state
 - file downloads (`downloadFile`): 128 kb parts, 512 kb and 1 mb ones on a fast link, 8 in flight over four download sessions and emitted in order,
