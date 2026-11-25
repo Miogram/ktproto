@@ -226,15 +226,24 @@ public class TelegramClient(public val config: ClientConfig) {
     /** the files downloading from each dc, see [setDownloadQueueLimits] */
     internal val downloadQueues = DownloadQueues()
 
-    /** the sessions of a dc: the main one, four the parts of downloads take turns on, four for the parts of uploads */
-    internal enum class Kind {
-        Main, Download, Download2, Download3, Download4, Upload, Upload2, Upload3, Upload4;
+    /** the client-side limits of file transfers, see [setTransferOptions] */
+    @Volatile internal var transferOptions: TransferOptions = TransferOptions()
 
+    /**
+     * the sessions of a dc: the main one, eight the parts of downloads take turns on and eight for the parts of uploads; a
+     * transfer uses the first four of them, an unthrottled one all eight ([TransferOptions.unthrottled])
+     */
+    internal enum class Kind(
         /** one of the download sessions */
-        val download: Boolean get() = this == Download || this == Download2 || this == Download3 || this == Download4
-
+        val download: Boolean = false,
         /** one of the upload sessions */
-        val upload: Boolean get() = this == Upload || this == Upload2 || this == Upload3 || this == Upload4
+        val upload: Boolean = false,
+    ) {
+        Main,
+        Download(download = true), Download2(download = true), Download3(download = true), Download4(download = true),
+        Download5(download = true), Download6(download = true), Download7(download = true), Download8(download = true),
+        Upload(upload = true), Upload2(upload = true), Upload3(upload = true), Upload4(upload = true),
+        Upload5(upload = true), Upload6(upload = true), Upload7(upload = true), Upload8(upload = true),
     }
 
     private inner class DcSession(val dcId: Int, val kind: Kind, val session: MtProtoSession, val authKeyId: Long) {

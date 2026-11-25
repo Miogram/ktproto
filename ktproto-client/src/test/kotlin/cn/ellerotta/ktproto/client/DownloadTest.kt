@@ -842,7 +842,60 @@ class DownloadTest {
         assertEquals(DOWNLOAD_PART_SIZE, slow.partSize)
     }
 
+    @Test
+    fun anUnthrottledDownloadAsksForOneMbPartsFromTheFirstOverEightSessions() = test(fileSize = HUGE_FILE) { cluster, client ->
+        client.setTransferOptions(TransferOptions(unthrottled = true))
+        cluster.downloadPartDelayMillis = 300
+        val size = cluster.fileBytes.size.toLong()
+        // the caller's parallel does not hold an unthrottled download back
+        val parts = client.downloadFile(location, dcId = 2, size = size, parallel = 2).toList()
+        assertContentEquals(cluster.fileBytes, parts.assembled())
+        // 1 mb parts from the first request on, no small ones while a pace is judged, each within the rules of upload.getFile
+        assertEquals(setOf(MAX_DOWNLOAD_PART_SIZE), cluster.downloadedLimits.toSet())
+        assertEquals(List(cluster.downloadedOffsets.size) { it.toLong() * MAX_DOWNLOAD_PART_SIZE }, cluster.downloadedOffsets.sorted())
+        // eight download sessions, answered at once (the fake server answers one call of a connection at a time), and more
+        // parts in flight than a throttled download's eight
+        assertEquals(UNTHROTTLED_FILE_SESSIONS, cluster.downloadSessions.size)
+        assertEquals(UNTHROTTLED_FILE_SESSIONS, cluster.maxActiveDownloads.get())
+        assertTrue(parts.maxOf { it.inFlight } > MAX_PARALLEL_DOWNLOADS, "parts in flight: ${parts.maxOf { it.inFlight }}")
+    }
+
+    @Test
+    fun anUnthrottledDownloadKeepsTheOffsetRulesWhenResumedAndWithoutASize() = test(fileSize = BIG_FILE) { cluster, client ->
+        client.setTransferOptions(TransferOptions(unthrottled = true))
+        val size = cluster.fileBytes.size.toLong()
+        val mb = 1024L * 1024
+        // resumed at 1.5 mb: a 512 kb part up to the next 1 mb boundary, so no part crosses one (the fake server refuses
+        // such a range like telegram), then 1 mb parts
+        val resumed = client.downloadFile(location, dcId = 2, size = size, offset = 3 * mb / 2).toList()
+        assertContentEquals(cluster.fileBytes.copyOfRange((3 * mb / 2).toInt(), size.toInt()), resumed.assembled())
+        assertEquals(listOf(3 * mb / 2) + (2L..12L).map { it * mb }, cluster.downloadedOffsets.sorted())
+        assertEquals(listOf(LARGE_DOWNLOAD_PART_SIZE) + List(11) { MAX_DOWNLOAD_PART_SIZE }, cluster.downloadedLimits.sorted())
+        // without a size the parts still go one at a time, 1 mb each, until the short one
+        cluster.downloadedLimits.clear()
+        val unknown = client.downloadFile(location, dcId = 2).toList()
+        assertContentEquals(cluster.fileBytes, unknown.assembled())
+        assertEquals(setOf(MAX_DOWNLOAD_PART_SIZE), cluster.downloadedLimits.toSet())
+        // switched back, a download starts with small parts again
+        client.setTransferOptions(TransferOptions())
+        cluster.downloadedLimits.clear()
+        client.downloadFile(location, dcId = 2, size = size).toList()
+        assertEquals(DOWNLOAD_PART_SIZE, cluster.downloadedLimits.first())
+    }
+
+    @Test
+    fun anUnthrottledPaceStaysAtTheLargestPart() {
+        val pace = DownloadPace(now = { 0L }, unthrottled = true)
+        assertEquals(MAX_DOWNLOAD_PART_SIZE, pace.partSize)
+        // a slow link does not take it down
+        pace.arrived(DOWNLOAD_PART_SIZE, inFlight = 1024L * 1024, latency = 10_000_000_000L)
+        assertEquals(MAX_DOWNLOAD_PART_SIZE, pace.partSize)
+        assertEquals(DOWNLOAD_PART_SIZE, pace.limitAt(DOWNLOAD_PART_SIZE.toLong()))
+        assertEquals(MAX_DOWNLOAD_PART_SIZE, pace.limitAt(4L * MAX_DOWNLOAD_PART_SIZE))
+    }
+
     private companion object {
         const val BIG_FILE = 12 * 1024 * 1024 + 77_777
+        const val HUGE_FILE = 30 * 1024 * 1024 + 77_777
     }
 }

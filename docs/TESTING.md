@@ -510,7 +510,13 @@ simulated peer
 - `TransferSpeedTest` (journal 0196): a 50 mb file down and up through `LatencyProxy` at 250 ms
   each way, half a second per part as on the owner's phone: byte for byte, every part within the
   `upload.getFile` rules, each way under 6 s (8.1 s down and 14.1 s up before; 4.4 s and 3.8 s
-  after), the upload over four sessions (`FakeCluster.uploadSessions`)
+  after), the upload over four sessions (`FakeCluster.uploadSessions`); unthrottled
+  (`TransferOptions`, journal 0215) the download is under 4 s (2.4 s, 4.7 s throttled in the same run)
+- unthrottled transfers (journal 0215): `DownloadTest` asks a 30 mb file with `parallel = 2` in 1 mb parts only, from the
+  first request, over eight download sessions with more than 8 parts in flight; resumed at 1.5 mb one 512 kb part then
+  1 mb ones (the fake server refuses a range across a 1 mb boundary); without a size 1 mb parts one at a time; switched
+  back, 128 kb parts first again; an unthrottled `DownloadPace` stays at 1 mb on a slow arrival. `UploadTest` sends 21
+  parts of 512 kb (only the last shorter) over eight upload sessions with `parallel = 1`
 - `ProxyTest` over `FakeSocks5Proxy`: a proxy in the config, `useProxy` on and off while
   connected, `pingProxy` through a working and a closed proxy, and through a socks5 and an `ee`
   tarpit: `TransportClosedException` within its 1 s timeout, not after the tarpit's 10 s

@@ -80,8 +80,9 @@ public sealed interface Upload {
  * telegram android spreads them over its upload connections (`FileUploadOperation`):
  * `upload.saveFilePart` with an md5 for files up to [BIG_FILE_SIZE], `upload.saveBigFilePart`
  * above. failed parts are retried up to [retries] times (network errors, server errors such as
- * -503, short flood waits); `FLOOD_PREMIUM_WAIT_X` is waited out without counting. the last event
- * is [Upload.Done]
+ * -503, short flood waits); `FLOOD_PREMIUM_WAIT_X` is waited out without counting. with
+ * [TransferOptions.unthrottled] (see [setTransferOptions]) [MAX_PARALLEL_UPLOADS] parts are in flight over eight upload
+ * sessions instead of [parallel] over four. the last event is [Upload.Done]
  *
  * the server keeps the parts for a while only; if using the file fails with
  * `FILE_PART_X_MISSING`, upload it again
@@ -99,9 +100,11 @@ public fun TelegramClient.uploadFile(name: String, source: UploadSource, paralle
     val next = AtomicInteger(0)
     val uploaded = AtomicLong(0)
     val premium = PremiumWaitNotice(upload = true)
-    val lanes = Lanes(uploadSessions.size)
+    val options = transferOptions
+    val sessions = uploadSessions.take(options.fileSessions)
+    val lanes = Lanes(sessions.size)
     val flying = AtomicInteger()
-    val workers = List(minOf(parallel, parts)) {
+    val workers = List(minOf(if (options.unthrottled) MAX_PARALLEL_UPLOADS else parallel, parts)) {
         launch {
             while (true) {
                 val part = next.getAndIncrement()
@@ -112,7 +115,7 @@ public fun TelegramClient.uploadFile(name: String, source: UploadSource, paralle
                 val lane = lanes.take()
                 flying.incrementAndGet()
                 val still = try {
-                    savePart(request, uploadSessions[lane], retries, premium)
+                    savePart(request, sessions[lane], retries, premium)
                     flying.decrementAndGet()
                 } finally {
                     lanes.release(lane)
@@ -126,7 +129,7 @@ public fun TelegramClient.uploadFile(name: String, source: UploadSource, paralle
     send(Upload.Done(file, source.size))
 }
 
-/** the upload sessions of a dc that the parts of a file take turns on */
+/** the upload sessions of a dc that the parts of a file take turns on, the first [FILE_SESSIONS] unless unthrottled */
 private val uploadSessions = TelegramClient.Kind.entries.filter { it.upload }
 
 private suspend fun TelegramClient.savePart(request: cn.ellerotta.ktproto.tl.TlFunction<Boolean>, session: TelegramClient.Kind, retries: Int, premium: PremiumWaitNotice) {

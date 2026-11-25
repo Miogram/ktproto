@@ -101,10 +101,24 @@ class TransferSpeedTest {
         assertEquals(4, cluster.uploadSessions.size, "upload sessions")
     }
 
+    @Test
+    fun anUnthrottledBigDownloadKeepsTwiceTheBytesInFlight() = test(fileSize = FILE_SIZE) { cluster, client ->
+        client.setTransferOptions(TransferOptions(unthrottled = true))
+        val size = cluster.fileBytes.size.toLong()
+        val started = System.nanoTime()
+        val parts = client.downloadFile(location, dcId = 2, size = size).toList()
+        val millis = (System.nanoTime() - started) / 1_000_000
+        report("unthrottled download", size, millis)
+        assertEquals(size, parts.sumOf { it.bytes.size.toLong() })
+        // 16 parts of 1 mb from the first round trip on, over eight sessions: 32 mb/s at most
+        assertTrue(millis < UNTHROTTLED_BOUND_MILLIS, "the download took $millis ms")
+    }
+
     private companion object {
         const val ONE_WAY_MILLIS = 250L
         const val MB = 1024 * 1024
         const val FILE_SIZE = 50 * MB + 77_777
         const val BOUND_MILLIS = 6_000L
+        const val UNTHROTTLED_BOUND_MILLIS = 4_000L
     }
 }

@@ -184,4 +184,17 @@ class UploadTest {
         }
         assertFailsWith<IllegalArgumentException> { client.uploadFile("huge", huge).toList() }
     }
+
+    @Test
+    fun anUnthrottledUploadSpreadsItsPartsOverEightSessionsInValidSizes() = test { cluster, client ->
+        client.setTransferOptions(TransferOptions(unthrottled = true))
+        val bytes = Random(8).nextBytes((BIG_FILE_SIZE + 300_000).toInt())
+        // the caller's parallel does not hold an unthrottled upload back
+        val done = client.uploadFile("video.mp4", UploadSource.of(bytes), parallel = 1).last() as Upload.Done
+        val file = assertIs<InputFileBig>(done.file)
+        assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
+        // the part size stays the largest telegram takes, 512 kb, only the last one shorter
+        assertEquals(setOf(UPLOAD_PART_SIZE), cluster.uploadedParts(file.id).values.toList().dropLast(1).map { it.size }.toSet())
+        assertEquals(UNTHROTTLED_FILE_SESSIONS, cluster.uploadSessions.size)
+    }
 }

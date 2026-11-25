@@ -27,6 +27,8 @@ for android (minSdk 31), built to be tree-shakeable
   in the session, optionally without the silent pushes of muted chats (`noMuted`), and decryption of encrypted pushes into a typed `PushNotification`
 - file uploads (`uploadFile`): 512 kb parts, 16 in flight over four upload sessions on the media
   address of the dc, md5 for small files, `saveBigFilePart` for big ones, retries per part
+- unthrottled transfers (`setTransferOptions(TransferOptions(unthrottled = true))`): 1 mb download parts from the first,
+  16 parts in flight, eight download and eight upload sessions per dc (telegram's own limit of accounts without premium stays)
 - voice message waveforms (`encodeWaveform`, `decodeWaveform`) and stripped photo thumbnails
   (`expandStrippedThumbnail`)
 - deep links (`parseTelegramLink`): every `tg:` and `t.me` link type of

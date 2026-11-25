@@ -86,7 +86,10 @@ internal const val EARLY_PACE_SIZE: Long = 4L * 1024 * 1024
  * with it a short part before [size], like a part longer than asked for, fails the download with
  * [MtProtoException]. parts are emitted in file order either way; the parts asked for and not yet
  * emitted stay within one and a half times [parallel] parts of 1 mb, so a slow part holds up the
- * parts after it only once that much arrived past it. the download starts at
+ * parts after it only once that much arrived past it. with [TransferOptions.unthrottled] (see [setTransferOptions]) the
+ * download asks for the largest part its offset allows (1 mb from the first 1 mb boundary on) also without [size], judges no
+ * pace, and keeps [UNTHROTTLED_PARALLEL_DOWNLOADS] parts in flight over eight download sessions instead of [parallel] over
+ * four. the download starts at
  * [offset] (to resume or seek): requests start at the [DOWNLOAD_PART_SIZE] boundary below it and
  * the first part is cut to begin exactly at [offset]. a part that fails with a server error
  * (-503 `Timeout`, 5xx) or a transport error is asked for again with a growing delay (up to
@@ -128,6 +131,8 @@ public fun TelegramClient.downloadFile(
     require(parallel in 1..MAX_PARALLEL_DOWNLOADS) { "parallel must be 1..$MAX_PARALLEL_DOWNLOADS" }
     if (size != null && offset >= size) return@flow
     val download = Download(this@downloadFile, location, dcId ?: homeDcId, size, retries, refresh, cdn)
+    val options = transferOptions
+    val inFlight = if (options.unthrottled) UNTHROTTLED_PARALLEL_DOWNLOADS else parallel
     val queue = downloadQueues.queue(dcId ?: homeDcId, large = size != null && size > LARGE_DOWNLOAD_SIZE)
     val turn = queue.enter(priority)
     try {
@@ -136,14 +141,19 @@ public fun TelegramClient.downloadFile(
             // a failed part surfaces only when its turn to be emitted comes, after every earlier part
             val workers = CoroutineScope(coroutineContext + SupervisorJob(coroutineContext.job))
             val first = offset - offset % DOWNLOAD_PART_SIZE
-            val slots = Semaphore(if (size == null) 1 else parallel)
+            val slots = Semaphore(if (size == null) 1 else inFlight)
             // a file of unknown size goes one part at a time, the next asked for once the last was emitted, so nothing past its end
-            val window = if (size == null) DOWNLOAD_PART_SIZE.toLong() else parallel.toLong() * MAX_DOWNLOAD_PART_SIZE * 3 / 2
+            val window = when {
+                size != null -> inFlight.toLong() * MAX_DOWNLOAD_PART_SIZE * 3 / 2
+                options.unthrottled -> MAX_DOWNLOAD_PART_SIZE.toLong()
+                else -> DOWNLOAD_PART_SIZE.toLong()
+            }
             // the end of the parts emitted so far
             val emitted = MutableStateFlow(first)
             val parts = Channel<RequestedPart>(Channel.UNLIMITED)
-            val pace = DownloadPace(early = size != null && size >= EARLY_PACE_SIZE)
-            val lanes = Lanes(downloadSessions.size)
+            val pace = DownloadPace(early = size != null && size >= EARLY_PACE_SIZE, unthrottled = options.unthrottled)
+            val sessions = downloadSessions.take(options.fileSessions)
+            val lanes = Lanes(sessions.size)
             val flying = AtomicInteger()
             val flyingBytes = AtomicLong()
             workers.launch {
@@ -153,7 +163,7 @@ public fun TelegramClient.downloadFile(
                     // paused for files of a higher priority: the parts in flight arrive, no new one is asked for
                     turn.await()
                     val partOffset = next
-                    val limit = if (size == null) DOWNLOAD_PART_SIZE else pace.limitAt(partOffset)
+                    val limit = if (size == null && !options.unthrottled) DOWNLOAD_PART_SIZE else pace.limitAt(partOffset)
                     // a slow part holds up the parts after it only once the window past it is full
                     emitted.first { partOffset + limit - it <= window }
                     val lane = lanes.take()
@@ -163,7 +173,7 @@ public fun TelegramClient.downloadFile(
                     parts.send(
                         RequestedPart(partOffset, limit, workers.async {
                             try {
-                                download.part(partOffset, limit, downloadSessions[lane]).also { pace.arrived(it.size, flyingBytes.get(), System.nanoTime() - asked) }
+                                download.part(partOffset, limit, sessions[lane]).also { pace.arrived(it.size, flyingBytes.get(), System.nanoTime() - asked) }
                             } finally {
                                 flying.decrementAndGet()
                                 flyingBytes.addAndGet(-limit.toLong())
@@ -196,7 +206,7 @@ public fun TelegramClient.downloadFile(
 /** a part asked for: [limit] bytes at [offset], arriving as [bytes] */
 private class RequestedPart(val offset: Long, val limit: Int, val bytes: Deferred<ByteArray>)
 
-/** the download sessions of a dc that the parts of a file take turns on */
+/** the download sessions of a dc that the parts of a file take turns on, the first [FILE_SESSIONS] unless unthrottled */
 private val downloadSessions = TelegramClient.Kind.entries.filter { it.download }
 
 /**
@@ -229,15 +239,16 @@ internal class Lanes(count: Int) {
  * size that follows from it: [DOWNLOAD_PART_SIZE], [LARGE_DOWNLOAD_PART_SIZE] from [FAST_DOWNLOAD_BYTES_PER_SECOND],
  * [MAX_DOWNLOAD_PART_SIZE] from [FASTER_DOWNLOAD_BYTES_PER_SECOND], back a size below a quarter of the rate that
  * brought it. until the arrivals span [MIN_PACE_SPAN_NANOS] an [early] pace takes the bytes in flight over the time a
- * part took (little's law), so a fast link gets large parts after one round trip instead of half a second of small ones
+ * part took (little's law), so a fast link gets large parts after one round trip instead of half a second of small ones.
+ * an [unthrottled] pace stays at [MAX_DOWNLOAD_PART_SIZE] from the start
  */
-internal class DownloadPace(private val early: Boolean = false, private val now: () -> Long = System::nanoTime) {
+internal class DownloadPace(private val early: Boolean = false, private val now: () -> Long = System::nanoTime, private val unthrottled: Boolean = false) {
     private val times = ArrayDeque<Long>()
     private val sizes = ArrayDeque<Int>()
     private var bytes = 0L
 
     /** the size the download asks its parts in */
-    @Volatile var partSize: Int = DOWNLOAD_PART_SIZE
+    @Volatile var partSize: Int = if (unthrottled) MAX_DOWNLOAD_PART_SIZE else DOWNLOAD_PART_SIZE
         private set
 
     /** the part to ask for at [offset]: the largest size up to [partSize] that [offset] is a multiple of, so it stays in one 1 mb chunk */
@@ -245,6 +256,7 @@ internal class DownloadPace(private val early: Boolean = false, private val now:
 
     /** a part of [size] bytes arrived [latency] ns after it was asked for, with [inFlight] bytes of the file on their way, its own included */
     @Synchronized fun arrived(size: Int, inFlight: Long = 0, latency: Long = 0) {
+        if (unthrottled) return
         val at = now()
         times.addLast(at)
         sizes.addLast(size)

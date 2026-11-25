@@ -241,11 +241,12 @@ and saved at most once a second and on `close`
 ```
 downloadFile --parts in order--> FilePart flow
    | up to 8 parts in flight (async in a supervisor scope, a semaphore freed on arrival, awaited in order,
-   | the parts not yet emitted within 1.5 x parallel mb)
-   | 128 kb parts, 512 kb from 1 mb/s, 1 mb from 2 mb/s (DownloadPace over the last 2 s; a 4 mb file from its first part)
+   | the parts not yet emitted within 1.5 x parallel mb); 16 when unthrottled (TransferOptions, journal 0215)
+   | 128 kb parts, 512 kb from 1 mb/s, 1 mb from 2 mb/s (DownloadPace over the last 2 s; a 4 mb file from its first part);
+   | 1 mb from the first part when unthrottled
    +--> Download: shared dc (FILE_MIGRATE), location (refresh), cdn state
-          +--> invokeOn(dc, upload.getFile, Kind.Download..Download4) --> four download sessions, each part on the one with the fewest of the file's parts (Lanes; media address first)
-          +--> CdnDownload --> CdnConnections (client extension) --> four cdn sessions on one key (own keys, no user)
+          +--> invokeOn(dc, upload.getFile, Kind.Download..Download4) --> four download sessions, each part on the one with the fewest of the file's parts (Lanes; media address first); Download..Download8 when unthrottled
+          +--> CdnDownload --> CdnConnections (client extension) --> four cdn sessions on one key (own keys, no user), eight when unthrottled
                   hashes, reuploads --> invokeOn(master dc, ..., Kind.Main)
 ```
 
