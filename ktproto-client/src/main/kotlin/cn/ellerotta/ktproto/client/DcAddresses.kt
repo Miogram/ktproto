@@ -37,11 +37,70 @@ internal fun candidates(known: List<DcAddress>, dcId: Int, media: Boolean): List
  * vpn may route ipv4 and ipv6 out different ways, and telegram would see the login in two places), of those the
  * `media_only` ones when there are any, as telegram android's download connections take a dc's download addresses
  * whenever it has some: parallel sessions belong on media dcs, the main dc takes one main session per login
- * (https://core.telegram.org/api/errors#406-not-acceptable)
+ * (https://core.telegram.org/api/errors#406-not-acceptable). with [regular] the regular ones of that ip version instead,
+ * for a file session whose media addresses do not work ([MediaRoute])
  */
-internal fun fileAddresses(all: List<DcAddress>, ipv6: Boolean?): List<DcAddress> {
+internal fun fileAddresses(all: List<DcAddress>, ipv6: Boolean?, regular: Boolean = false): List<DcAddress> {
     val version = if (ipv6 == null) all else all.filter { it.ipv6 == ipv6 }.ifEmpty { all }
-    return version.filter { it.media }.ifEmpty { version }
+    return version.filter { it.media != regular }.ifEmpty { version }
+}
+
+/**
+ * the addresses one file session of [dcId] takes: the dc's media ones, or its regular ones ([regular]) after
+ * [FALLBACK_AFTER] dials in a row onto a media address failed or gave a connection that ended before a byte came back (a
+ * network or vpn that breaks the media ips leaves every download stalled while the main session works; telegram desktop
+ * falls back from the media cluster the same way). a media connection that read a byte starts the count over. the switch
+ * holds for the session: the next one, after the idle file sessions closed, starts on the media addresses again. the
+ * regular address gets a temporary key of its own (`MtProtoSession` makes one for an address of the other kind), the media
+ * one stays stored for the next session
+ */
+internal class MediaRoute(private val dcId: Int, private val log: (String) -> Unit) {
+    /** the session dials the regular addresses of its dc */
+    @Volatile var regular: Boolean = false
+        private set
+
+    private var failures = 0
+
+    // the last connection onto a media address, judged by the dial after it
+    private var lastMedia: MtProtoTransport? = null
+
+    /** a dial of [dialer], counted while it goes to a media address; the caller hands a connection it keeps to [opened] */
+    suspend fun dial(dialer: Dialer): MtProtoTransport {
+        judgeLast()
+        return try {
+            dialer.dial()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (dialer.address.media) failed("no connect")
+            throw e
+        }
+    }
+
+    /** the session goes on with [transport] to [address] */
+    @Synchronized
+    fun opened(transport: MtProtoTransport, address: DcAddress) {
+        lastMedia = transport.takeIf { address.media }
+    }
+
+    @Synchronized
+    private fun judgeLast() {
+        val last = lastMedia ?: return
+        lastMedia = null
+        if (last.bytesRead > 0) failures = 0 else failed("nothing read")
+    }
+
+    @Synchronized
+    private fun failed(how: String) {
+        if (regular || ++failures < FALLBACK_AFTER) return
+        regular = true
+        log("the media address of dc $dcId failed $FALLBACK_AFTER times in a row ($how): this file session goes over the regular address, with a temporary key of its own")
+    }
+
+    private companion object {
+        // telegram desktop's kMediaConnectTimeoutsBeforeFallback
+        const val FALLBACK_AFTER = 2
+    }
 }
 
 /**

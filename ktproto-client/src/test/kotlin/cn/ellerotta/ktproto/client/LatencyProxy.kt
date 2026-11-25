@@ -13,7 +13,8 @@ import kotlin.concurrent.thread
  * a tcp proxy in front of [targetPort] that delivers every chunk [oneWayMillis] late in each
  * direction, so a round trip costs twice that like on a real network; [blackhole] makes the open
  * connections drop everything without closing, like a network that went away under them, [dropLinks] closes them, and
- * [refuse] closes new connections at once, like a vpn that accepts a connect and has no route behind it
+ * [refuse] closes new connections at once, like a vpn that accepts a connect and has no route behind it, [refuseNext] only
+ * the next ones
  */
 class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) : AutoCloseable {
     private val server = ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())
@@ -25,8 +26,14 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
     /** while true, a new connection is closed as soon as it is accepted */
     @Volatile var refuse: Boolean = false
 
+    /** this many of the next new connections are closed as soon as they are accepted */
+    val refuseNext: AtomicInteger = AtomicInteger()
+
     /** connections through the proxy open now */
     val openLinks: Int get() = links.count { it.open }
+
+    /** connections open now that have not delivered a byte to the client yet */
+    val quietLinks: Int get() = links.count { it.open && !it.answered }
 
     private val acceptedCount = AtomicInteger()
 
@@ -42,7 +49,7 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
                     break
                 }
                 acceptedCount.incrementAndGet()
-                if (refuse) {
+                if (refuse || refuseNext.getAndUpdate { maxOf(it - 1, 0) } > 0) {
                     client.close()
                     continue
                 }
@@ -77,6 +84,7 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
 
     private inner class Link(private val client: Socket, private val upstream: Socket) {
         @Volatile var dead = false
+        @Volatile var answered = false
         val open: Boolean get() = !client.isClosed && !upstream.isClosed
 
         fun start() {
@@ -105,7 +113,10 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
                         if (bytes.isEmpty()) break
                         val wait = at - System.nanoTime() / 1_000_000
                         if (wait > 0) Thread.sleep(wait)
-                        if (!dead) to.getOutputStream().write(bytes)
+                        if (!dead) {
+                            to.getOutputStream().write(bytes)
+                            if (to === client) answered = true
+                        }
                     }
                 } catch (_: IOException) {
                 }

@@ -251,7 +251,8 @@ downloadFile --parts in order--> FilePart flow
 
 every session dials its dc through a `Dialer` over the candidate addresses (ipv4 before ipv6,
 the media address first for downloads and uploads, raced 250 ms apart like happy eyeballs), read
-from the current config on every dial;
+from the current config on every dial; a file session's `MediaRoute` moves it to the regular addresses after two dials in
+a row onto the media one that failed or read nothing (journal 0214);
 `MTPROTO_CLUSTER_INVALID` on a part fetches the config once for all parts (`configGeneration`)
 and closes the dc's file sessions. download and upload sessions count their running calls and
 close after `ClientConfig.fileSessionIdleMillis` without one; the next file call opens a new one.

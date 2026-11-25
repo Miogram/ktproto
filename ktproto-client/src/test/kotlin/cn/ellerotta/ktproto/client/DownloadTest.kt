@@ -38,12 +38,15 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class DownloadTest {
@@ -53,6 +56,7 @@ class DownloadTest {
         homeDc: Int = 2,
         fileSize: Int = 7 * DOWNLOAD_PART_SIZE + 333_333,
         fileSessionIdleMillis: Long = 60_000,
+        storage: SessionStorage = InMemorySessionStorage(),
         block: suspend CoroutineScope.(FakeCluster, TelegramClient) -> Unit,
     ) = runBlocking {
         FakeCluster(fileSize = fileSize).use { cluster ->
@@ -67,6 +71,7 @@ class DownloadTest {
                         defaultDcId = homeDc,
                         session = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100),
                         fileSessionIdleMillis = fileSessionIdleMillis,
+                        storage = storage,
                     ),
                 )
                 client.connect()
@@ -365,6 +370,105 @@ class DownloadTest {
         val parts = client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).toList()
         assertContentEquals(cluster.fileBytes, parts.joined())
         assertEquals(dc.events.count { it == "media connection" } - media, dc.connectionsAccepted() - accepted, "every file connection went to a media address")
+    }
+
+    @Test
+    fun aMediaAddressThatEndsEveryConnectionAtOnceFallsBackToTheRegularOne() = test { cluster, client ->
+        // a vpn that takes every connect to the media ip and closes it before a byte comes back, the main dc's address works
+        LatencyProxy(cluster.dc(2).mediaPort, 0).use { media ->
+            media.refuse = true
+            assertDownloadsOverTheRegularAddress(cluster, client, media.port)
+            assertTrue(media.accepted >= 2, "the media address was not tried first")
+        }
+    }
+
+    @Test
+    fun aMediaAddressThatRefusesEveryConnectFallsBackToTheRegularOne() = test { cluster, client ->
+        assertDownloadsOverTheRegularAddress(cluster, client, closedPort())
+    }
+
+    private suspend fun assertDownloadsOverTheRegularAddress(cluster: FakeCluster, client: TelegramClient, mediaPort: Int) {
+        val dc = cluster.dc(2)
+        dc.dcOptions = listOf(dc.option, DcOption(mediaOnly = true, id = 2, ipAddress = "127.0.0.1", port = mediaPort))
+        client.connect()
+        val accepted = dc.connectionsAccepted()
+        val media = dc.events.count { it == "media connection" }
+        val bytes = withTimeoutOrNull(20_000) { client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).toList().joined() }
+        assertNotNull(bytes, "no download in 20 s: the file sessions dial the dead media address only")
+        assertContentEquals(cluster.fileBytes, bytes)
+        assertEquals(media, dc.events.count { it == "media connection" })
+        assertTrue(dc.connectionsAccepted() > accepted, "the file sessions did not go over the regular address")
+    }
+
+    @Test
+    fun aDownloadGoesOnOverTheRegularAddressWhenTheMediaOneDiesUnderIt() {
+        val storage = InMemorySessionStorage(keepsTemporaryKeys = true)
+        test(storage = storage) { cluster, client ->
+            val dc = cluster.dc(2)
+            LatencyProxy(dc.mediaPort, 20).use { media ->
+                dc.dcOptions = listOf(dc.option, DcOption(mediaOnly = true, id = 2, ipAddress = "127.0.0.1", port = media.port))
+                client.connect()
+                // each part takes a while on the server, so most of them are still to come when the first one is out
+                cluster.downloadPartDelayMillis = 200
+                val accepted = dc.connectionsAccepted()
+                val mediaBefore = dc.events.count { it == "media connection" }
+                var keys: Map<Int, StoredTemporaryKey>? = null
+                // after the first part the media ip goes dead: the path ends its connections and every one after them
+                val parts = client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).onEach { part ->
+                    if (part.offset == 0L) {
+                        keys = storage.load()?.temporaryKeys
+                        media.refuse = true
+                        media.dropLinks()
+                    }
+                }
+                val bytes = withTimeoutOrNull(20_000) { parts.toList().joined() }
+                assertNotNull(bytes, "the download stalled after the media address went dead")
+                assertContentEquals(cluster.fileBytes, bytes)
+                val mediaConnections = dc.events.count { it == "media connection" } - mediaBefore
+                assertTrue(dc.connectionsAccepted() - accepted > mediaConnections, "the rest of the download did not go over the regular address")
+                // the temporary keys of the test dc 2: 10002 for its regular addresses, -10002 for its media ones; a new one is
+                // stored once its session reported it
+                val before = assertNotNull(keys)
+                val after = withTimeoutOrNull(5_000) {
+                    var now = assertNotNull(storage.load()).temporaryKeys
+                    while (before.getValue(10002).key.contentEquals(now[10002]?.key)) {
+                        delay(10)
+                        now = assertNotNull(storage.load()).temporaryKeys
+                    }
+                    now
+                }
+                assertNotNull(after, "the regular address got no temporary key of its own")
+                assertContentEquals(before.getValue(-10002).key, after.getValue(-10002).key, "the media key stays for the next session")
+            }
+        }
+    }
+
+    @Test
+    fun aMediaAddressThatWorksBetweenSilentConnectionsKeepsTheFileSessions() = test { cluster, client ->
+        val dc = cluster.dc(2)
+        LatencyProxy(dc.mediaPort, 20).use { media ->
+            dc.dcOptions = listOf(dc.option, DcOption(mediaOnly = true, id = 2, ipAddress = "127.0.0.1", port = media.port))
+            client.connect()
+            val accepted = dc.connectionsAccepted()
+            val mediaBefore = dc.events.count { it == "media connection" }
+            // twice during the download the path ends every media connection and closes the next one of each session before a
+            // byte comes back; the connection after it answers, so no session counts two failures in a row
+            val parts = client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).onEach { part ->
+                if (part.offset == 2L * DOWNLOAD_PART_SIZE || part.offset == 5L * DOWNLOAD_PART_SIZE) {
+                    val open = media.openLinks
+                    media.refuseNext.set(open)
+                    media.dropLinks()
+                    withTimeoutOrNull(5_000) { while (media.refuseNext.get() > 0) delay(2) }
+                    media.refuseNext.set(0)
+                    // a connection the path ends within a round trip reads nothing either: the next drop waits for the answers
+                    withTimeoutOrNull(5_000) { while (media.openLinks < open || media.quietLinks > 0) delay(2) }
+                }
+            }.toList()
+            assertContentEquals(cluster.fileBytes, parts.joined())
+            val mediaConnections = dc.events.count { it == "media connection" } - mediaBefore
+            assertTrue(media.accepted - mediaConnections >= 2, "the path closed ${media.accepted - mediaConnections} connection(s) at once")
+            assertEquals(mediaConnections, dc.connectionsAccepted() - accepted, "every file connection went to the media address")
+        }
     }
 
     @Test

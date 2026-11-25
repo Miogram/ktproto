@@ -473,9 +473,14 @@ simulated peer
   download session (`FakeTelegramServer.moveMediaAddress`: `MTPROTO_CLUSTER_INVALID`, one
   `help.getConfig` for 4 parallel parts) and before a new one with an expired config
   (`configSeconds = 1`: fetched again first, no error at all), an
-  unreachable media or ipv4 address falling back to the regular or ipv6 one, a closed first
+  unreachable media address passed over for the next media one, an ipv4 address falling back to the ipv6 one, a closed first
   ipv4 address falling back to the second one, `tcpo_only` options dropped and duplicates
-  removed, the address order,
+  removed, the address order; a media address that refuses every connect, or behind a `LatencyProxy` closes every
+  connection before a byte comes back (`refuse`), downloads within 20 s over the regular address, and one that goes dead
+  after the first part of a download (200 ms per part) finishes it there with a new temporary key for the regular
+  address and the media one kept
+  (journal 0214); a media address whose connections end twice during a download, the next one of each session closed at
+  once (`refuseNext`) and the one after it answering (`quietLinks`), keeps every file connection (journal 0214),
   an expired file reference refreshed once for all parts, `FILE_REFERENCE_*` errors without a
   working refresh; against the fake cdn dc of `FakeCluster.enableCdn()` (its own rsa key,
   aes-256-ctr parts, master dc hashes and reuploads): a redirected download with and without a

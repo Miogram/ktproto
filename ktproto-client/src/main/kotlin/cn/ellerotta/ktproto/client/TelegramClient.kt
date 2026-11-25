@@ -740,20 +740,23 @@ public class TelegramClient(public val config: ClientConfig) {
     }
 
     /**
-     * dials the addresses of [dcId], for file sessions those of [fileAddresses] (https://core.telegram.org/api/files),
-     * the built-in ones of the config after those of the server, so a server's list that leads nowhere does not
-     * strand the session; through an mtproxy one address per handshake dc id, the proxy picks the dc's address itself
+     * dials the addresses of [dcId], for file sessions those of [fileAddresses] (https://core.telegram.org/api/files) on the
+     * [route] of the session, the built-in ones of the config after those of the server, so a server's list that leads nowhere
+     * does not strand the session; through an mtproxy one address per handshake dc id, the proxy picks the dc's address itself
      */
-    private fun dialer(dcId: Int, media: Boolean): Dialer {
-        val addresses = { viaProxy(addresses(dcId, media)) }
+    private fun dialer(dcId: Int, route: MediaRoute? = null): Dialer {
+        val addresses = { viaProxy(addresses(dcId, media = route != null, regular = route?.regular == true)) }
         if (addresses().isEmpty()) throw MtProtoException("no address known for dc $dcId")
         return Dialer(addresses, ::connectTo, ::log)
     }
 
-    /** the addresses of [dcId] to dial, for file sessions ([media]) in the ip version of the main connection ([ipVersion]) */
-    private fun addresses(dcId: Int, media: Boolean): List<DcAddress> {
+    /**
+     * the addresses of [dcId] to dial, for file sessions ([media]) in the ip version of the main connection ([ipVersion]),
+     * the regular ones of it for a file session that left the media addresses ([regular])
+     */
+    private fun addresses(dcId: Int, media: Boolean, regular: Boolean = false): List<DcAddress> {
         val all = (candidates(stored.dcs, dcId, media) + candidates(config.dcs, dcId, media)).distinct()
-        return if (media) fileAddresses(all, ipVersion(dcId)) else all
+        return if (media) fileAddresses(all, ipVersion(dcId), regular) else all
     }
 
     // the ip version of the address each dc's main session connected over last: its file sessions take the same one
@@ -795,10 +798,11 @@ public class TelegramClient(public val config: ClientConfig) {
         val dcLock = lock.withLock { dcLocks.getOrPut(dcId) { Mutex() } }
         return dcLock.withLock {
             lock.withLock { sessions[dcId to kind]?.also { it.calls.incrementAndGet() } }?.let { return@withLock it }
-            val dialer = dialer(dcId, media = kind != Kind.Main)
+            val route = if (kind == Kind.Main) null else MediaRoute(dcId, ::log)
+            val dialer = dialer(dcId, route)
             val messageIds = MessageIdGenerator()
             var opened: DcSession? = null
-            val connect: suspend () -> MtProtoTransport = if (kind == Kind.Main) ({
+            val connect: suspend () -> MtProtoTransport = if (route == null) ({
                 val transport = dialer.dial()
                 try {
                     pinIpVersion(dcId, dialer.address.ipv6)
@@ -808,14 +812,15 @@ public class TelegramClient(public val config: ClientConfig) {
                 }
                 transport
             }) else ({
-                val transport = dialer.dial()
-                val ipv6 = dialer.address.ipv6
+                val transport = route.dial(dialer)
+                val address = dialer.address
                 // the main session moved to the other ip version while this one dialed
-                if (addresses(dcId, media = true).none { it.ipv6 == ipv6 }) {
+                if (addresses(dcId, media = true).none { it.ipv6 == address.ipv6 }) {
                     transport.close()
                     throw IOException("the main session of dc $dcId moved to the other ip version")
                 }
-                opened?.ipv6 = ipv6
+                route.opened(transport, address)
+                opened?.ipv6 = address.ipv6
                 transport
             })
             val known = lock.withLock { stored.authKeys[dcId] }
@@ -892,7 +897,7 @@ public class TelegramClient(public val config: ClientConfig) {
      * failed checks are not (https://core.telegram.org/mtproto/security_guidelines)
      */
     private suspend fun createPermanentKey(dcId: Int, messageIds: MessageIdGenerator): AuthKeyResult {
-        val regular = dialer(dcId, media = false)
+        val regular = dialer(dcId)
         var backoff = config.session.reconnectDelayMillis
         var attempt = 1
         while (true) {

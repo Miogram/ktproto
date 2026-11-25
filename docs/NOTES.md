@@ -87,10 +87,12 @@ see [decisions/](decisions/) for ADRs
 - the client does not hard-code dc4/dc5 of the test servers: only dc1-3 are published as test
   dcs, but every address announced by `help.getConfig` (any dc id, media-only entries included)
   replaces the built-in list, and migrations to any dc id work
-- download and upload sessions are separate sessions that connect to the dc's `media_only` address when
-  `help.getConfig` announces one, and to the regular address when it does not or cannot be
-  reached. the permanent key is still created over a regular address with the positive dc id,
-  like the main connection; the media address uses the same key
+- download and upload sessions are separate sessions that connect to the dc's `media_only` addresses when
+  `help.getConfig` announces some, and to the regular address when it does not. a file session whose dials onto the
+  media address failed or gave a connection that read nothing twice in a row goes over the regular address for the
+  rest of its life, with a temporary key of its own; the next session starts on the media address again (journal 0214,
+  telegram desktop's media cluster fall back). the permanent key is still created over a regular address with the
+  positive dc id, like the main connection; the media address uses the same key
 - the config is fetched by `connect()`, and again whenever its `expires` passes while the client
   is connected: a timer started by `connect()` and stopped by `disconnect()` (journal 0102; at
   most once a second, a failure tried again a minute later), and before a new session when the
