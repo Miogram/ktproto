@@ -26,11 +26,16 @@ public class RequestTooLargeException(public val size: Int, public val limit: In
  */
 public class BadMessageException(public val errorCode: Int) : MtProtoException("bad_msg_notification $errorCode")
 
-/** an `rpc_error` returned for an RPC call, see https://core.telegram.org/api/errors */
+/**
+ * an `rpc_error` returned for an RPC call, see https://core.telegram.org/api/errors. [method] is the schema name of the
+ * call it answered (`channels.getFullChannel`, the call inside `invokeWithLayer` and `initConnection`), null when unknown;
+ * the message names it: `400 CHANNEL_PRIVATE (channels.getFullChannel)`
+ */
 public open class RpcException(
     public val code: Int,
     public val errorMessage: String,
-) : MtProtoException("$code $errorMessage") {
+    public val method: String? = null,
+) : MtProtoException(if (method == null) "$code $errorMessage" else "$code $errorMessage ($method)") {
     /** the error message with a trailing numeric parameter removed (`FLOOD_WAIT_17` -> `FLOOD_WAIT`) */
     public val type: String get() = errorMessage.replace(TRAILING_NUMBER, "")
 
@@ -40,15 +45,15 @@ public open class RpcException(
     public companion object {
         private val TRAILING_NUMBER = Regex("_\\d+$")
 
-        /** creates the most specific exception for an `rpc_error` */
-        public fun of(code: Int, message: String): RpcException {
-            val probe = RpcException(code, message)
+        /** creates the most specific exception for an `rpc_error` answering [method] */
+        public fun of(code: Int, message: String, method: String? = null): RpcException {
+            val probe = RpcException(code, message, method)
             val parameter = probe.parameter
             return when {
                 code == 303 && parameter != null && probe.type.endsWith("_MIGRATE") ->
-                    MigrateException(code, message, probe.type.removeSuffix("_MIGRATE"), parameter)
+                    MigrateException(code, message, probe.type.removeSuffix("_MIGRATE"), parameter, method)
                 code == 420 && parameter != null && probe.type.contains("WAIT") ->
-                    FloodWaitException(code, message, parameter)
+                    FloodWaitException(code, message, parameter, method)
                 else -> probe
             }
         }
@@ -64,14 +69,16 @@ public class MigrateException(
     errorMessage: String,
     public val kind: String,
     public val dcId: Int,
-) : RpcException(code, errorMessage)
+    method: String? = null,
+) : RpcException(code, errorMessage, method)
 
 /** `420 FLOOD`: `FLOOD_WAIT_X`, `FLOOD_PREMIUM_WAIT_X`, `SLOWMODE_WAIT_X` */
 public class FloodWaitException(
     code: Int,
     errorMessage: String,
     public val seconds: Int,
-) : RpcException(code, errorMessage)
+    method: String? = null,
+) : RpcException(code, errorMessage, method)
 
 /**
  * the server does not know the permanent auth key: `auth.bindTempAuthKey` answered

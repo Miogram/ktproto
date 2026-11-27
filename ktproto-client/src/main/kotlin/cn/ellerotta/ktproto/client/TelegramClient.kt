@@ -387,91 +387,96 @@ public class TelegramClient(public val config: ClientConfig) {
     public suspend fun <R> invokeOn(dcId: Int, function: TlFunction<R>): R = invokeOn(dcId, function, Kind.Main)
 
     // waitWhileOffline: a call while disconnect() holds the client offline waits for connect(), or fails without it.
-    // movesHome: [dcId] becomes the home dc once it answered, like the dc of a migration
+    // movesHome: [dcId] becomes the home dc once it answered, like the dc of a migration.
+    // telegram's answer leaves as a copy made here, with the caller's stack (inCaller)
     internal suspend fun <R> invokeOn(dcId: Int?, function: TlFunction<R>, kind: Kind, waitWhileOffline: Boolean = true, movesHome: Boolean = false): R {
-        ensureLoaded()
-        var target = dcId ?: homeDcId
-        var migrations = 0
-        // seconds as a long: a server's FLOOD_WAIT_2147483647 added to an earlier wait must not wrap below the threshold
-        var floodWaited = 0L
-        var keyResets = 0
-        var reimports = 0
-        // the dc of a PHONE_, NETWORK_ or USER_MIGRATE: the home dc once it answered a call
-        var newHome: Int? = if (movesHome) dcId else null
-        while (true) {
-            if (offline.value) {
-                if (!waitWhileOffline) throw SessionClosedException("disconnected")
-                offline.first { !it }
-                if (stateFlow.value == ClientState.Closed) throw SessionClosedException("the client was closed")
-            }
-            val closed = floodGate.closed(function.constructorId)
-            if (closed != null) {
-                // telegram gave this method a flood wait: the call waits it out instead of being sent
-                val e = closed.error()
-                // file parts wait out premium waits themselves and announce them (backOff)
-                if (kind != Kind.Main && closed.type == "FLOOD_PREMIUM_WAIT") throw e
-                floodWaited += e.seconds
-                if (floodWaited > config.floodWaitThresholdSeconds) throw e
-                log("flood wait ${e.seconds} s for ${function.toString().takeWhile { it.isLetterOrDigit() || it == '_' }}")
-                delay(closed.millis)
-                continue
-            }
-            val follow = dcId == null && kind == Kind.Main
-            val user = stored.userId
-            var used: DcSession? = null
-            try {
-                val session = sessionFor(target, kind)
-                used = session
+        try {
+            ensureLoaded()
+            var target = dcId ?: homeDcId
+            var migrations = 0
+            // seconds as a long: a server's FLOOD_WAIT_2147483647 added to an earlier wait must not wrap below the threshold
+            var floodWaited = 0L
+            var keyResets = 0
+            var reimports = 0
+            // the dc of a PHONE_, NETWORK_ or USER_MIGRATE: the home dc once it answered a call
+            var newHome: Int? = if (movesHome) dcId else null
+            while (true) {
+                if (offline.value) {
+                    if (!waitWhileOffline) throw SessionClosedException("disconnected")
+                    offline.first { !it }
+                    if (stateFlow.value == ClientState.Closed) throw SessionClosedException("the client was closed")
+                }
+                val closed = floodGate.closed(function.constructorId)
+                if (closed != null) {
+                    // telegram gave this method a flood wait: the call waits it out instead of being sent
+                    val e = closed.error()
+                    // file parts wait out premium waits themselves and announce them (backOff)
+                    if (kind != Kind.Main && closed.type == "FLOOD_PREMIUM_WAIT") throw e
+                    floodWaited += e.seconds
+                    if (floodWaited > config.floodWaitThresholdSeconds) throw e
+                    log("flood wait ${e.seconds} s for ${function.toString().takeWhile { it.isLetterOrDigit() || it == '_' }}")
+                    delay(closed.millis)
+                    continue
+                }
+                val follow = dcId == null && kind == Kind.Main
+                val user = stored.userId
+                var used: DcSession? = null
                 try {
-                    if (target != homeDcId && target != newHome && stored.userId != null && target !in stored.authorizedDcs) importAuthorization(target, session)
-                    val result = try {
-                        session.call(function)
-                    } catch (e: RpcException) {
-                        // an error of the dc itself, e.g. SESSION_PASSWORD_NEEDED after USER_MIGRATE, proves it as well
-                        if (target == newHome && e !is MigrateException) setHomeDc(target)
+                    val session = sessionFor(target, kind)
+                    used = session
+                    try {
+                        if (target != homeDcId && target != newHome && stored.userId != null && target !in stored.authorizedDcs) importAuthorization(target, session)
+                        val result = try {
+                            session.call(function)
+                        } catch (e: RpcException) {
+                            // an error of the dc itself, e.g. SESSION_PASSWORD_NEEDED after USER_MIGRATE, proves it as well
+                            if (target == newHome && e !is MigrateException) setHomeDc(target)
+                            throw e
+                        }
+                        if (target == newHome) setHomeDc(target)
+                        afterCall(target, function, result)
+                        if (kind == Kind.Main && target == homeDcId) resultListeners.forEach { it(function, result) }
+                        return result
+                    } finally {
+                        session.release()
+                    }
+                } catch (e: MigrateException) {
+                    // downloads follow FILE_MIGRATE themselves so every part goes to the file's dc
+                    if (kind.download || ++migrations > MAX_MIGRATIONS) throw e
+                    log("${e.errorMessage}: moving to dc ${e.dcId}")
+                    // stored only after the dc answered: a server naming a dc that cannot be reached must not leave the session there
+                    newHome = if (follow && e.kind in setOf("PHONE", "NETWORK", "USER")) e.dcId else null
+                    target = e.dcId
+                } catch (e: FloodWaitException) {
+                    // SLOWMODE_WAIT_X belongs to a chat and goes to the caller, like the other 420 waits that are no flood wait
+                    if (!floodGate.close(function.constructorId, e)) throw e
+                    if (kind != Kind.Main && e.type == "FLOOD_PREMIUM_WAIT") throw e
+                    if (floodWaited + e.seconds > config.floodWaitThresholdSeconds) throw e
+                    // the gate holds this call, and every other call of the method, until the wait is over
+                } catch (e: RpcException) {
+                    if (e.code == 406 && e.errorMessage == AUTH_KEY_DUPLICATED) {
+                        if (!duplicated(target, user, used?.authKeyId) || ++keyResets > 1) throw e
+                    } else if (e.code != 401 || !unauthorized(target, user, e) || ++reimports > 1) {
                         throw e
                     }
-                    if (target == newHome) setHomeDc(target)
-                    afterCall(target, function, result)
-                    if (kind == Kind.Main && target == homeDcId) resultListeners.forEach { it(function, result) }
-                    return result
-                } finally {
-                    session.release()
+                } catch (e: TransportErrorException) {
+                    if (e.code != 404 || ++keyResets > 1) throw e
+                    resetKey(target, used?.authKeyId)
+                } catch (e: AuthKeyUnknownException) {
+                    if (++keyResets > 1) throw e
+                    resetKey(target, used?.authKeyId)
+                } catch (e: SessionClosedException) {
+                    if (stateFlow.value == ClientState.Closed) throw e
+                    // disconnect() closed it: the call waits for connect() and goes out on the new connection
+                    if (offline.value && waitWhileOffline) continue
+                    if (offline.value) throw e
+                    if (++keyResets > 1) throw e
+                    // only the closed session goes; another one of the dc may have replaced it already
+                    used?.let { forget(it) }
                 }
-            } catch (e: MigrateException) {
-                // downloads follow FILE_MIGRATE themselves so every part goes to the file's dc
-                if (kind.download || ++migrations > MAX_MIGRATIONS) throw e
-                log("${e.errorMessage}: moving to dc ${e.dcId}")
-                // stored only after the dc answered: a server naming a dc that cannot be reached must not leave the session there
-                newHome = if (follow && e.kind in setOf("PHONE", "NETWORK", "USER")) e.dcId else null
-                target = e.dcId
-            } catch (e: FloodWaitException) {
-                // SLOWMODE_WAIT_X belongs to a chat and goes to the caller, like the other 420 waits that are no flood wait
-                if (!floodGate.close(function.constructorId, e)) throw e
-                if (kind != Kind.Main && e.type == "FLOOD_PREMIUM_WAIT") throw e
-                if (floodWaited + e.seconds > config.floodWaitThresholdSeconds) throw e
-                // the gate holds this call, and every other call of the method, until the wait is over
-            } catch (e: RpcException) {
-                if (e.code == 406 && e.errorMessage == AUTH_KEY_DUPLICATED) {
-                    if (!duplicated(target, user, used?.authKeyId) || ++keyResets > 1) throw e
-                } else if (e.code != 401 || !unauthorized(target, user, e) || ++reimports > 1) {
-                    throw e
-                }
-            } catch (e: TransportErrorException) {
-                if (e.code != 404 || ++keyResets > 1) throw e
-                resetKey(target, used?.authKeyId)
-            } catch (e: AuthKeyUnknownException) {
-                if (++keyResets > 1) throw e
-                resetKey(target, used?.authKeyId)
-            } catch (e: SessionClosedException) {
-                if (stateFlow.value == ClientState.Closed) throw e
-                // disconnect() closed it: the call waits for connect() and goes out on the new connection
-                if (offline.value && waitWhileOffline) continue
-                if (offline.value) throw e
-                if (++keyResets > 1) throw e
-                // only the closed session goes; another one of the dc may have replaced it already
-                used?.let { forget(it) }
             }
+        } catch (e: RpcException) {
+            throw e.inCaller(function)
         }
     }
 

@@ -339,6 +339,34 @@ class TelegramClientTest {
         client.close()
     }
 
+    // a caller of the client: its frame is what a report of telegram's answer must show
+    private suspend fun nearestDcOfTheCaller(client: TelegramClient): Int = client.invoke(GetNearestDc).thisDc.also { check(it > 0) }
+
+    @Test
+    fun telegramsAnswerNamesTheCallAndCarriesTheCallersStack() = test { cluster ->
+        val client = TelegramClient(config(cluster))
+        client.connect()
+        cluster.dc(2).rpc.on(GetNearestDc.CONSTRUCTOR_ID) { FakeAnswer.Error(400, "CHANNEL_PRIVATE") }
+        val e = assertFailsWith<RpcException> { nearestDcOfTheCaller(client) }
+        assertEquals("400 CHANNEL_PRIVATE (help.getNearestDc)", e.message)
+        assertEquals("help.getNearestDc", e.method)
+        val frames = e.stackTrace.toList()
+        val trace = frames.joinToString("\n")
+        // the suspended callers come first: the client's call, then the function that called it, then where the thread's stack starts
+        val boundary = frames.indexOfFirst { it.className == "_COROUTINE._BOUNDARY" }
+        assertTrue(boundary > 0, trace)
+        assertEquals(TelegramClient::class.java.name, frames.first().className, trace)
+        val caller = frames.indexOfFirst { it.methodName == "nearestDcOfTheCaller" }
+        assertTrue(caller in 1 until boundary, trace)
+        // nothing of the session's actor, which completed the call
+        assertTrue(frames.none { it.className.startsWith("cn.ellerotta.ktproto.session.MtProtoSession") }, trace)
+        // a flood wait the client answers itself from its gate is named as well, and keeps its type
+        cluster.dc(2).rpc.on(GetNearestDc.CONSTRUCTOR_ID) { FakeAnswer.Error(420, "FLOOD_WAIT_1000") }
+        assertEquals("help.getNearestDc", assertFailsWith<FloodWaitException> { client.invoke(GetNearestDc) }.method)
+        assertEquals("help.getNearestDc", assertFailsWith<FloodWaitException> { client.invoke(GetNearestDc) }.method)
+        client.close()
+    }
+
     @Test
     fun twoSavesLandInTheOrderOfTheirSnapshots() = runBlocking {
         val saving = CompletableDeferred<Unit>()

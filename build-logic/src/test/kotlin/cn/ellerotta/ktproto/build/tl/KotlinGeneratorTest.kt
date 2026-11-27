@@ -37,6 +37,19 @@ class KotlinGeneratorTest {
     }
 
     @Test
+    fun functionsKnowTheirSchemaNameAndWrappersTheirQuery() {
+        val files = generate("a#1 = A;\n---functions---\nhelp.getA#2 = A;\nchannels.getB#4 x:int = A;\ninvokeWithLayer#3 {X:Type} layer:int query:!X = X;").generate()
+        val help = files.getValue("p/functions/help/FunctionsHelp.kt")
+        assertTrue("override val methodName: kotlin.String get() = \"help.getA\"" in help)
+        assertTrue("wrappedQuery" !in help)
+        val channels = files.getValue("p/functions/channels/FunctionsChannels.kt")
+        assertTrue("override val methodName: kotlin.String get() = \"channels.getB\"" in channels)
+        val root = files.getValue("p/functions/Functions.kt")
+        assertTrue("override val methodName: kotlin.String get() = \"invokeWithLayer\"" in root)
+        assertTrue("override val wrappedQuery: cn.ellerotta.ktproto.tl.TlFunction<X> get() = this.query" in root)
+    }
+
+    @Test
     fun objectReferencesAreSkippedTransitively() {
         val g = generate("box#1 o:Object = Box;\nholder#2 b:Box = Holder;\nok#3 = Ok;")
         assertEquals(listOf("ok"), g.supportedConstructors.map { it.name })

@@ -27,6 +27,7 @@ import cn.ellerotta.ktproto.tl.TlFunction
 import cn.ellerotta.ktproto.tl.TlObject
 import cn.ellerotta.ktproto.tl.TlReader
 import cn.ellerotta.ktproto.tl.TlWriter
+import cn.ellerotta.ktproto.tl.innermost
 import cn.ellerotta.ktproto.tl.toByteArray
 import cn.ellerotta.ktproto.tl.unwrapGzipPacked
 import cn.ellerotta.ktproto.traced
@@ -1688,7 +1689,9 @@ public class MtProtoSession(
                 requeue(pending, sameId = false)
                 return
             }
-            return finish(pending, RpcException.of(error.errorCode, error.errorMessage), null)
+            // the call as made, before the initConnection wrapper and inside any wrapper of the caller's own
+            val method = pending.function?.innermost()?.methodName ?: pending.description.ifEmpty { null }
+            return finish(pending, RpcException.of(error.errorCode, error.errorMessage, method), null)
         }
         try {
             // one message or update of a newer layer costs that element, not the whole result

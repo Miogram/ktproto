@@ -155,7 +155,7 @@ class KotlinGenerator(
 
     private val reservedMembers = setOf(
         "constructorId", "serialize", "serializeBare", "decodeResult", "equals", "hashCode", "toString",
-        "CONSTRUCTOR_ID", "Companion", "decode", "decodeBare", "writer", "reader",
+        "CONSTRUCTOR_ID", "Companion", "decode", "decodeBare", "writer", "reader", "methodName", "wrappedQuery",
     )
 
     private val keywords = setOf(
@@ -277,6 +277,15 @@ class KotlinGenerator(
             return "this.${camel(query.name)}.decodeResult(reader)"
         }
         return readExpr(result)
+    }
+
+    // the schema name for errors and logs; a wrapper (`invokeWithLayer`, `initConnection`) names the call it carries too
+    private fun StringBuilder.methodMembers(f: TlCombinator) {
+        append("\n    override val methodName: kotlin.String get() = \"${f.name}\"\n")
+        val result = f.result as TlTypeRef.Named
+        if (result.name !in f.typeParams) return
+        val query = f.params.first { (it.type as? TlTypeRef.Bang)?.param == result.name }
+        append("\n    override val wrappedQuery: $runtimePackage.TlFunction<${result.name}> get() = this.${camel(query.name)}\n")
     }
 
     // ---------------------------------------------------------------- fields
@@ -492,6 +501,7 @@ class KotlinGenerator(
             append("    override fun serializeBare(writer: TlWriter) {}\n")
             if (resultType != null) {
                 append("\n    override fun decodeResult(reader: TlReader): $resultType = ${resultExpr(c)}\n")
+                methodMembers(c)
             }
             append("\n    override fun decode(reader: TlReader): $className {\n")
             append("        reader.expectConstructor(CONSTRUCTOR_ID, \"${c.name}\")\n")
@@ -522,6 +532,7 @@ class KotlinGenerator(
         append("    }\n")
         if (resultType != null) {
             append("\n    override fun decodeResult(reader: TlReader): $resultType = ${resultExpr(c)}\n")
+            methodMembers(c)
         }
         equalsHashToString(className, starArgs, fs, c)
         if (generic) {

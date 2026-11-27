@@ -159,7 +159,9 @@ secret.sendText(chat.id, "hello")                                     // once it
 ```
 
 errors are typed: `RpcException` (with `FloodWaitException`, `MigrateException`),
-`TransportErrorException`, `AuthKeyExchangeException`, `SessionClosedException`
+`TransportErrorException`, `AuthKeyExchangeException`, `SessionClosedException`. an `RpcException`
+names the call it answered (`method`, in the message: `400 CHANNEL_PRIVATE (channels.getFullChannel)`),
+and one thrown by `TelegramClient.invoke` has the caller's suspended functions in its stack
 
 get your own `api_id` and `api_hash` on https://my.telegram.org
 

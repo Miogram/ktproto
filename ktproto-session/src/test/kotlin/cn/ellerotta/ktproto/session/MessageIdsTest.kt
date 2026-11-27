@@ -120,6 +120,10 @@ class MessageIdsTest {
         assertEquals(RpcException::class, plain::class)
         assertEquals(null, plain.parameter)
         assertEquals("400 PHONE_NUMBER_INVALID", plain.message)
+        val named = RpcException.of(400, "CHANNEL_PRIVATE", "channels.getFullChannel")
+        assertEquals("400 CHANNEL_PRIVATE (channels.getFullChannel)", named.message)
+        assertEquals("channels.getFullChannel", named.method)
+        assertEquals("help.getConfig", (RpcException.of(420, "FLOOD_WAIT_3", "help.getConfig") as FloodWaitException).method)
     }
 
     @Test

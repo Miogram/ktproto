@@ -17,8 +17,20 @@ public interface TlObject {
 
 /** a TL function (an RPC method) whose result has Kotlin type [R] */
 public interface TlFunction<out R> : TlObject {
+    /** the method's name in the schema, `channels.getFullChannel`; generated functions have it, others give their class name */
+    public val methodName: String get() = this::class.simpleName.orEmpty()
+
+    /** the call a wrapper (`invokeWithLayer`, `initConnection`, `invokeAfterMsg`, …) carries in its `query`, null for other methods */
+    public val wrappedQuery: TlFunction<*>? get() = null
+
     /** decodes the boxed result of this function from [reader] */
     public fun decodeResult(reader: TlReader): R
+}
+
+/** the call inside every wrapper ([TlFunction.wrappedQuery]), this one when it wraps nothing */
+public fun TlFunction<*>.innermost(): TlFunction<*> {
+    var f: TlFunction<*> = this
+    while (true) f = f.wrappedQuery ?: return f
 }
 
 /** decodes values of type [T] from a [TlReader] */
