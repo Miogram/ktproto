@@ -203,19 +203,25 @@ source: https://core.telegram.org/mtproto/service_messages#deferred-connection-c
 - a connection on which a new message decrypted and that lasted at least a second is opened again
   at once when it drops; a connection that connected and ended before a single byte came back (a
   vpn that takes every connect on the phone) waits 1 s and starts the backoff over, like telegram
-  android's 1 s reconnect timer (journal 0210); a failed connect, or a connection that dropped
-  sooner after bytes came, waits 1 s, doubling up to 30 s until a message decrypts again (a frame
-  that does not decrypt or a replayed one does not count, journal 0149). requests without an
+  android's 1 s reconnect timer (journal 0210); a failed connect, a connection that dropped
+  sooner after bytes came, and one the session ended because a call got no answer (below) wait
+  1 s, doubling up to 30 s until a message decrypts again, past the first step up to a quarter
+  longer at random so the sessions of a dc do not dial together (a frame that does not decrypt or
+  a replayed one does not count, journal 0149; journal 0216). requests without an
   answer are sent again on the new connection
   (same msg_id while it is younger than 250 s, so the server answers from its cache instead of
   running them twice)
 - no new message for the ping interval plus 10 s (30 s by default, under the 35 s disconnect
-  delay) closes the connection and opens a new one
+  delay) closes the connection and opens a new one, unless bytes of a frame arrived meanwhile
 - a call takes a `ping_delay_disconnect` along (first in its container) unless one is out
-  already; when nothing at all arrives within `answerTimeoutMillis` (7 s)
-  after it, and no byte of a longer frame either, the connection is taken for dead and replaced,
-  so a call on a connection that died without a reset waits 7 s, not 30
-  (https://core.telegram.org/mtproto/service_messages#deferred-connection-closure--ping).
+  already; when nothing at all arrives within the answer timeout after it, and no byte of a
+  longer frame either, the connection is taken for dead and replaced, so a call on a connection
+  that died without a reset waits 15 s, not 30
+  (https://core.telegram.org/mtproto/service_messages#deferred-connection-closure--ping). the
+  answer timeout is `answerTimeoutMillis` (15 s) or four times the dc's recent answer time
+  (`AnswerTimes`, shared by the sessions of a dc) when longer, doubled after each connection in a
+  row that got no answer, up to 60 s (journal 0216). while the main session of a dc (else of the
+  home dc) gets no answer (`MtProtoSession.gettingThrough`), its file sessions do not dial.
   `checkConnection` sends such a ping without a call, e.g. when an app comes back to the foreground
 - `MtProtoSession.reconnectNow` (`TelegramClient.reconnectNow`) ends a reconnect wait at once and
   resets the backoff, or drops the current connection, or gives up a connect under way (its

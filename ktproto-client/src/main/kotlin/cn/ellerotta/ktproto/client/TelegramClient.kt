@@ -16,6 +16,7 @@ import cn.ellerotta.ktproto.api.types.User
 import cn.ellerotta.ktproto.api.types.auth.Authorization
 import cn.ellerotta.ktproto.crypto.AuthKey
 import cn.ellerotta.ktproto.crypto.SecureRandomSource
+import cn.ellerotta.ktproto.session.AnswerTimes
 import cn.ellerotta.ktproto.session.AuthKeyExchange
 import cn.ellerotta.ktproto.session.AuthKeyExchangeException
 import cn.ellerotta.ktproto.session.AuthKeyResult
@@ -774,6 +775,21 @@ public class TelegramClient(public val config: ClientConfig) {
     /** the ip version the file sessions of [dcId] take: its main session's, else the home dc's; null before either connected */
     private fun ipVersion(dcId: Int): Boolean? = mainIpVersions[dcId] ?: mainIpVersions[homeDcId]
 
+    // the answer time of each dc, shared by its sessions
+    private val answerTimes = ConcurrentHashMap<Int, AnswerTimes>()
+
+    /**
+     * a file session of [dcId] about to dial waits while the main session of the dc, else of the home dc, gets no answer
+     * ([MtProtoSession.gettingThrough]): on a throttled path its connections go unanswered as well, and four to eight
+     * sessions dialing a second apart each only made the path worse
+     */
+    private suspend fun awaitMainSession(dcId: Int) {
+        val main = lock.withLock { sessions[dcId to Kind.Main] ?: sessions[homeDcId to Kind.Main] } ?: return
+        if (main.session.gettingThrough.value) return
+        log("the main session of dc ${main.dcId} gets no answer: a file session of dc $dcId waits for it before dialing")
+        main.session.gettingThrough.first { it }
+    }
+
     /**
      * the main session of [dcId] connected over an address of [ipv6]: file sessions whose connection is of an ip version they
      * may no longer take close, so the key is not used over both for longer than that (a vpn may send ipv4 and ipv6 out
@@ -821,6 +837,7 @@ public class TelegramClient(public val config: ClientConfig) {
                 }
                 transport
             }) else ({
+                awaitMainSession(dcId)
                 val transport = route.dial(dialer)
                 val address = dialer.address
                 // the main session moved to the other ip version while this one dialed
@@ -872,7 +889,7 @@ public class TelegramClient(public val config: ClientConfig) {
             val session = MtProtoSession(
                 key, salts.current, messageIds, random, connect, config.session, config.logger,
                 initialFutureSalts = salts.future, temporaryKeys = temporaryKeys, connectionInit = connectionInit,
-                resumeKey = resumeKey,
+                resumeKey = resumeKey, answerTimes = answerTimes.getOrPut(dcId) { AnswerTimes() },
             )
             val dcSession = DcSession(dcId, kind, session, key.id)
             opened = dcSession
@@ -1109,8 +1126,8 @@ public class TelegramClient(public val config: ClientConfig) {
 
     /**
      * checks every open connection now with a ping, e.g. when the app comes back to the foreground:
-     * one that died meanwhile without being closed is replaced after
-     * [SessionConfig.answerTimeoutMillis][cn.ellerotta.ktproto.session.SessionConfig.answerTimeoutMillis]
+     * one that died meanwhile without being closed is replaced after the answer timeout (at least
+     * [SessionConfig.answerTimeoutMillis][cn.ellerotta.ktproto.session.SessionConfig.answerTimeoutMillis])
      * instead of the ping interval and its grace
      */
     public fun checkConnection() {

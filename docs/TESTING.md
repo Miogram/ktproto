@@ -240,14 +240,21 @@ exits with status 1 if anything failed
   as `<- result NearestDc` by default and with its fields only with `logRequestBodies`. the
   first call on a connection takes a ping along, so the idle test counts pings from there.
   reconnects (journal 0141): a call on a connection that went silent takes a ping along and goes
-  out again on a new connection once the 7 s answer timeout of the test clock is over (not 1 ms
+  out again on a new connection once the 15 s answer timeout of the test clock is over (not 1 ms
   before), a frame still arriving (`SilenceableConnection.arriving`, `Connection.bytesRead`)
   keeps the connection one more timeout, `checkConnection` replaces a connection that died while
   idle after the answer timeout, a connection that worked for over a second is replaced without
   a 60 s backoff, and `reconnectNow` gives up a connect that never returns. four failed dials log
-  their waits as `next connect in 500 ms, attempt 2` up to `next connect in 4 s, attempt 5`
+  their waits as `next connect in 500 ms, attempt 2` up to `next connect in 4 s, attempt 5`, each
+  step past the first up to a quarter longer
   (journal 0195); five connections closed before a byte came back each wait the first step
-  (`next connect in 200 ms`, attempts 2 to 6) and the call is answered within 3 s (journal 0210)
+  (`next connect in 200 ms`, attempts 2 to 6) and the call is answered within 3 s (journal 0210).
+  a throttled path (journal 0216, `LateConnection`: bytes reach the reader a set time of the test
+  clock after the last write): a call answered 10 s late completes on its connection, and after
+  that one an answer 18 s late too (four times the dc's answer time), no "nothing received", one
+  connection; a path that never answers (`SilenceableConnection` silent from the start) keeps
+  each connection 15, 30, 60, 60, 60 and 60 s of the test clock (not 1 ms less) and waits
+  100 ms, then 200, 400, 800, 800 and 800 ms (up to a quarter longer) before the next dial
 - `RequestNameTest`: request names without fields, wrappers unwrapped, a `query` field of a
   normal function not followed, only the wrapper classes followed (`InvokeWebViewCustomMethod`
   with a `query=` in its json named alone, journal 0149); results as their constructor, a
@@ -255,7 +262,7 @@ exits with status 1 if anything failed
 - `OnPathAttacksTest` (journal 0149): what someone on the network path does with captured,
   withheld or junk frames, through `PathConnection` (records the server's frames, drops them,
   injects its own): a replayed packet neither acknowledged again nor keeping a black-holed
-  connection past 30 s of the test clock, nor a call past its 7 s answer timeout; a junk frame and
+  connection past 30 s of the test clock, nor a call past its 15 s answer timeout; a junk frame and
   -404 after every temporary key exchange backing off to the cap (gaps of at least 750 ms with an
   800 ms cap); 400 frames of 64 kib
   against an actor held at the first one read only as far as the 8 mib queue; a
@@ -362,13 +369,16 @@ simulated peer
   whose connection ended silently dials the ipv6 address first and connects over ipv4, and the file sessions on the
   ipv4 media address stay open (`LatencyProxy.accepted` unchanged, `dropLinks`); through a `FakeSocks5Proxy` whose
   ipv4 connects take 600 ms (`connectDelayMillis`), so the ipv6 address is started and fails before ipv4 connects, a
-  download still comes over the ipv4 media address
+  download still comes over the ipv4 media address. while every connection to dc 2's regular address is taken and lets
+  nothing through (`LatencyProxy.blackholeNew`, a 1 s answer timeout) a download's file sessions never dial the media
+  address (`accepted` stays 0 for 3 s, "a file session of dc 2 waits for it before dialing"); once the main session
+  gets an answer again the call and the download complete (journal 0216)
 - `ReconnectTimingTest` over `LatencyProxy` (a tcp proxy adding 50 ms each way, its connects
   local, `blackhole` lets nothing through without closing) with the default `SessionConfig`,
   printing `reconnect timing:` lines into the test's system out: a resume after `disconnect`
   catches up a missed message in under 4 round trips, a dropped connection in under 800 ms, a
   network change (`reconnectNow` over black-holed connections) in under 800 ms, and a call on a
-  black-holed connection is answered within the 7 s answer timeout plus 2 s
+  black-holed connection is answered within the 15 s answer timeout plus 2 s
 
 - `FloodGateTest` with a fake clock: a flood wait closes its method only, the rest counts down
   to open, the longer wait wins, `FLOOD_WAIT_0` closes for a second, `SLOWMODE_WAIT_X` and

@@ -14,7 +14,7 @@ import kotlin.concurrent.thread
  * direction, so a round trip costs twice that like on a real network; [blackhole] makes the open
  * connections drop everything without closing, like a network that went away under them, [dropLinks] closes them, and
  * [refuse] closes new connections at once, like a vpn that accepts a connect and has no route behind it, [refuseNext] only
- * the next ones
+ * the next ones, and [blackholeNew] takes new ones and lets nothing through them, like a throttling network
  */
 class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) : AutoCloseable {
     private val server = ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())
@@ -28,6 +28,9 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
 
     /** this many of the next new connections are closed as soon as they are accepted */
     val refuseNext: AtomicInteger = AtomicInteger()
+
+    /** while true, a new connection is taken and delivers nothing in either direction, like [blackhole] from its start */
+    @Volatile var blackholeNew: Boolean = false
 
     /** connections through the proxy open now */
     val openLinks: Int get() = links.count { it.open }
@@ -62,7 +65,10 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
                 }
                 client.tcpNoDelay = true
                 upstream.tcpNoDelay = true
-                links += Link(client, upstream).also { it.start() }
+                links += Link(client, upstream).also {
+                    it.dead = blackholeNew
+                    it.start()
+                }
             }
         }
     }

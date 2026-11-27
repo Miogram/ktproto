@@ -39,6 +39,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
@@ -80,9 +81,11 @@ public data class SessionConfig(
     val temporaryKeySeconds: Int = 86_400,
     /**
      * a call takes a ping along unless one is out already; when nothing at all arrives for this
-     * long after it, the connection is taken for dead and replaced
+     * long after it, the connection is taken for dead and replaced. the least wait: four times the
+     * dc's answer time ([AnswerTimes]) when that is longer, doubled after each connection in a row
+     * that got no answer, up to 60 s; bytes still arriving extend it
      */
-    val answerTimeoutMillis: Long = 7_000,
+    val answerTimeoutMillis: Long = 15_000,
 )
 
 /**
@@ -175,6 +178,7 @@ public class MtProtoSession(
     private val temporaryKeys: TemporaryKeys? = null,
     private val connectionInit: ConnectionInit? = null,
     resumeKey: BoundTemporaryKey? = null,
+    private val answerTimes: AnswerTimes = AnswerTimes(),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val events = Channel<Event>(Channel.UNLIMITED)
@@ -193,6 +197,14 @@ public class MtProtoSession(
 
     /** notable session events */
     public val sessionEvents: SharedFlow<SessionEvent> = eventFlow.asSharedFlow()
+
+    private val gettingThroughFlow = MutableStateFlow(true)
+
+    /**
+     * false from a connection that got no answer to a call (or a temporary key exchange that timed out) until a
+     * message decrypts again: the path to the dc is throttled or a black hole. true again once the session closes
+     */
+    public val gettingThrough: StateFlow<Boolean> = gettingThroughFlow.asStateFlow()
 
 
     private var sessionId: Long = random.nextLong()
@@ -224,9 +236,18 @@ public class MtProtoSession(
     private var lastReceivedAt = 0L
     private var closed = false
 
-    // a call went out with a ping beside it at probeSentAt (0: none) on a connection that had read probeBytes then
+    // a call went out with a ping beside it at probeSentAt (0: none) on a connection that had read probeBytes then;
+    // probeSentAt moves on while bytes arrive, probeStartedAt stays for the answer time, probeTimeout is its wait
     private var probeSentAt = 0L
+    private var probeStartedAt = 0L
     private var probeBytes = 0L
+    private var probeTimeout = 0L
+
+    // the bytes the connection had read at lastReceivedAt: more since then are a frame still arriving
+    private var receivedBytes = 0L
+
+    // connections in a row on which a call's ping got no answer, each doubling the next answer timeout
+    private var unansweredInARow = 0
 
     private var saltsRequest: Pending? = null
     private var saltsRequestedAt = 0L
@@ -405,7 +426,7 @@ public class MtProtoSession(
 
     /**
      * checks the connection now, e.g. when the app comes back to the foreground: a ping goes out,
-     * and when nothing arrives within [SessionConfig.answerTimeoutMillis] the connection is replaced
+     * and when nothing arrives within the answer timeout (at least [SessionConfig.answerTimeoutMillis]) the connection is replaced
      */
     public fun checkConnection() {
         events.trySend(Event.Check)
@@ -475,7 +496,10 @@ public class MtProtoSession(
                         loopState(SessionState.Disconnected)
                         retryIfSwitched(e)
                         failures++
-                        backoff = if (t.bytesRead == 0L) pauseAfterSilence() else pause(backoff)
+                        // no answer within the exchange's step timeout: a throttled path, the waits grow as after a failed connect
+                        val timedOut = e is AuthKeyExchangeException && e.cause is TimeoutCancellationException
+                        if (timedOut) gettingThroughFlow.value = false
+                        backoff = if (t.bytesRead == 0L && !timedOut) pauseAfterSilence() else pause(backoff)
                         continue
                     }
                 } else {
@@ -536,6 +560,10 @@ public class MtProtoSession(
                 if (worked && (System.nanoTime() - openedAt) / 1_000_000 >= STABLE_CONNECTION_MILLIS) {
                     // a connection that worked for a while went down: the first try is at once, the backoff is for the ones after it
                     wake.tryReceive()
+                } else if (!worked && unansweredConnection == id) {
+                    // the session ended it after a call's ping got no answer: a throttled path (russian mobile networks) answers
+                    // late or never, and a dial a second after each such connection kept every session of the dc dialing
+                    backoff = pause(backoff)
                 } else if (!worked && t.bytesRead == 0L) {
                     backoff = pauseAfterSilence()
                 } else {
@@ -600,13 +628,15 @@ public class MtProtoSession(
     }
 
     /**
-     * waits [backoff] or until [reconnectNow] or [retryNow]; returns the next backoff. an attempt a
+     * waits [backoff] or until [reconnectNow] or [retryNow]; returns the next backoff. past the first step the wait is up to a
+     * quarter longer at random, so the sessions of a dc that failed together do not dial again together. an attempt a
      * retry starts comes at least [SessionConfig.reconnectDelayMillis] after the one before, so
      * network callbacks cannot make attempts faster than the first step of the backoff
      */
     private suspend fun pause(backoff: Long): Long {
-        log("next connect in ${delayText(backoff)}, attempt ${failures + 1}")
-        val woken = withTimeoutOrNull(backoff) {
+        val wait = if (backoff > config.reconnectDelayMillis) backoff + (random.nextLong() ushr 1) % (backoff / 4 + 1) else backoff
+        log("next connect in ${delayText(wait)}, attempt ${failures + 1}")
+        val woken = withTimeoutOrNull(wait) {
             select {
                 wake.onReceive { true }
                 retry.onReceive { false }
@@ -627,8 +657,8 @@ public class MtProtoSession(
      * when its upstream fails does that to a share of all connections, and the next one mostly works: a growing wait would
      * leave the session waiting 16 or 30 s for nothing. telegram android dials again after a fixed second after such a
      * connection (`Connection::onDisconnectedInternal`, `reconnectTimer->setTimeout(1000)`), and the dialer tries the next
-     * address first. a connect that fails and a connection that got bytes but never a message that decrypted (junk, -404)
-     * still back off ([pause])
+     * address first. a connect that fails, a connection that got bytes but never a message that decrypted (junk, -404) and
+     * one the session ended because a call got no answer still back off ([pause])
      */
     private suspend fun pauseAfterSilence(): Long {
         pause(config.reconnectDelayMillis)
@@ -706,6 +736,10 @@ public class MtProtoSession(
     @Volatile
     private var authenticatedConnection = 0
 
+    // the last connection the actor ended because a call's ping got no answer: the loop backs off after it
+    @Volatile
+    private var unansweredConnection = 0
+
     @Volatile
     private var loopTransport: MtProtoTransport? = null
 
@@ -742,11 +776,13 @@ public class MtProtoSession(
     /** the earliest time [onTick] or the acks in [flush] have something to do; [Long.MAX_VALUE] for none */
     private fun nextDeadline(): Long {
         if (transport == null) return Long.MAX_VALUE
-        var at = minOf(
-            lastPingAt + config.pingIntervalMillis,
-            lastReceivedAt + config.pingIntervalMillis + DEAD_CONNECTION_GRACE_MILLIS + 1,
-            saltsDueAt(),
-        )
+        var at = minOf(lastPingAt + config.pingIntervalMillis, saltsDueAt())
+        // while a call's ping waits for its answer, its own timeout judges the connection, which may be longer than the grace
+        at = if (probeSentAt != 0L) {
+            minOf(at, probeSentAt + probeTimeout)
+        } else {
+            minOf(at, lastReceivedAt + config.pingIntervalMillis + DEAD_CONNECTION_GRACE_MILLIS + 1)
+        }
         if (rebindAtMillis != 0L) at = minOf(at, rebindAtMillis)
         if (temporaryKeys != null && bound && !temporaryKeyNeeded) {
             at = minOf(at, temporaryExpiresAtMillis - forceRenewMillis)
@@ -761,7 +797,6 @@ public class MtProtoSession(
         }
         // with pfs nothing but the binding goes out before it is bound, acks neither
         if (bound && pendingAcks.isNotEmpty()) at = minOf(at, firstAckPendingAt + config.ackDelayMillis)
-        if (probeSentAt != 0L) at = minOf(at, probeSentAt + config.answerTimeoutMillis)
         return at
     }
 
@@ -837,6 +872,7 @@ public class MtProtoSession(
         transport = event.transport
         connectionId = event.connection
         lastReceivedAt = clock.nowMillis()
+        receivedBytes = event.transport.bytesRead
         lastPingAt = clock.nowMillis()
         probeSentAt = 0L
         repeats = 0
@@ -850,8 +886,9 @@ public class MtProtoSession(
             val unanswered = sent.values.sortedBy { it.messageId }
             sent.clear()
             unanswered.forEach { if (it.resend) requeue(it, sameId = isFresh(it.messageId)) }
-            // the answer proves the key and makes the connection ready without waiting for a call
-            if (readyReportOwed) {
+            // the answer proves the key and makes the connection ready without waiting for a call; it also tells the
+            // file sessions waiting for a session that got no answer before ([gettingThrough])
+            if (readyReportOwed || !gettingThroughFlow.value) {
                 if (bound) probe(event.transport, clock.nowMillis()) else enqueuePing()
             }
         }
@@ -876,12 +913,25 @@ public class MtProtoSession(
         eventFlow.tryEmit(SessionEvent.Connected(connectionId))
     }
 
-    /** a ping now, beside whatever goes out with it; nothing at all arriving within [SessionConfig.answerTimeoutMillis] drops the connection ([onTick]) */
+    /** a ping now, beside whatever goes out with it; nothing at all arriving within [answerTimeout] drops the connection ([onTick]) */
     private fun probe(t: MtProtoTransport, now: Long) {
         // first in its container: a server that runs the messages in order answers it before a slow call
         enqueuePing(first = true)
         probeSentAt = now
+        probeStartedAt = now
         probeBytes = t.bytesRead
+        probeTimeout = answerTimeout()
+    }
+
+    /**
+     * how long a call's ping may go without anything back: [SessionConfig.answerTimeoutMillis], or four times the dc's
+     * answer time when that is longer, doubled after each connection in a row that got no answer, up to 60 s. a throttled
+     * path answers in 10 s or more, and a fixed 7 s ended every connection before its answer came
+     */
+    private fun answerTimeout(): Long {
+        val least = config.answerTimeoutMillis
+        val base = maxOf(least, ANSWER_TIME_FACTOR * answerTimes.millis)
+        return minOf(base shl minOf(unansweredInARow, MAX_ANSWER_DOUBLINGS), maxOf(least, MAX_ANSWER_TIMEOUT_MILLIS))
     }
 
     /** keeps [handedKey] in step with the bound temporary key in use and its salts */
@@ -1055,6 +1105,7 @@ public class MtProtoSession(
         transport = next.transport
         connectionId = next.connection
         lastReceivedAt = clock.nowMillis()
+        receivedBytes = next.transport.bytesRead
         lastPingAt = clock.nowMillis()
         probeSentAt = 0L
         repeats = 0
@@ -1081,6 +1132,8 @@ public class MtProtoSession(
         closed = true
         dropNextKey()
         stateFlow.value = SessionState.Closed
+        // whoever waits for this session to get through goes on
+        gettingThroughFlow.value = true
         val all = sent.values + outbox + resendSameId
         all.forEach { it.deferred.completeExceptionally(cause) }
         sent.clear()
@@ -1125,7 +1178,7 @@ public class MtProtoSession(
         }
         fetchSaltsIfLow(force = false)
         if (now - lastPingAt >= config.pingIntervalMillis) enqueuePing()
-        if (probeSentAt != 0L && now - probeSentAt >= config.answerTimeoutMillis) {
+        if (probeSentAt != 0L && now - probeSentAt >= probeTimeout) {
             val read = t.bytesRead
             if (read != probeBytes) {
                 // a long frame is still arriving: the connection works, the answer comes behind it
@@ -1134,15 +1187,25 @@ public class MtProtoSession(
             } else {
                 log("nothing received ${now - probeSentAt} ms after a call, reconnecting")
                 probeSentAt = 0L
+                unansweredInARow++
+                unansweredConnection = connectionId
+                gettingThroughFlow.value = false
                 t.close()
                 return
             }
         }
-        if (now - lastReceivedAt > config.pingIntervalMillis + DEAD_CONNECTION_GRACE_MILLIS) {
-            log("no data for ${now - lastReceivedAt} ms, reconnecting")
-            lastReceivedAt = now
-            t.close()
-            return
+        if (probeSentAt == 0L && now - lastReceivedAt > config.pingIntervalMillis + DEAD_CONNECTION_GRACE_MILLIS) {
+            val read = t.bytesRead
+            if (read != receivedBytes) {
+                // a frame is still arriving, slowly: looked at again a while later
+                lastReceivedAt = now
+                receivedBytes = read
+            } else {
+                log("no data for ${now - lastReceivedAt} ms, reconnecting")
+                lastReceivedAt = now
+                t.close()
+                return
+            }
         }
         // like telegram android's tgnet, nothing is sent again on a connection that works: a file part's
         // answer streaming in at 50 kb/s takes longer than resendAfterMillis without any ack, and sending
@@ -1392,13 +1455,22 @@ public class MtProtoSession(
         }
         if (!fresh) {
             // nor are its bytes a longer answer arriving behind the probe ([onTick])
-            if (probeSentAt != 0L) transport?.let { probeBytes = it.bytesRead }
+            transport?.let {
+                if (probeSentAt != 0L) probeBytes = it.bytesRead
+                receivedBytes = it.bytesRead
+            }
             return
         }
         // only a new message within the window is a sign of life: the server has the key and the connection works
         notFoundAgainIsFatal = false
+        val now = clock.nowMillis()
+        // the answer time of a ping that no slow frame held up
+        if (probeSentAt != 0L && probeSentAt == probeStartedAt) answerTimes.record(now - probeStartedAt)
         probeSentAt = 0L
-        lastReceivedAt = clock.nowMillis()
+        unansweredInARow = 0
+        gettingThroughFlow.value = true
+        lastReceivedAt = now
+        transport?.let { receivedBytes = it.bytesRead }
         authenticatedConnection = connectionId
         onReadyCandidate()
     }
@@ -1758,6 +1830,11 @@ public class MtProtoSession(
         const val DEAD_CONNECTION_GRACE_MILLIS = 10_000L
         // a connection that lasted this long and got answers is reconnected at once when it drops; one that drops sooner backs off
         const val STABLE_CONNECTION_MILLIS = 1_000L
+        // the answer timeout: this many times the dc's answer time, doubled up to twice after connections without an answer,
+        // never past a minute (the server closes a connection without a ping after 35 s, a ping goes out every 20 s)
+        const val ANSWER_TIME_FACTOR = 4L
+        const val MAX_ANSWER_DOUBLINGS = 2
+        const val MAX_ANSWER_TIMEOUT_MILLIS = 60_000L
         const val FRESH_SECONDS = 250L
         const val SALT_MARGIN_SECONDS = 60L
         // https://core.telegram.org/mtproto/description#message-identifier-msg-id

@@ -18,6 +18,7 @@ import cn.ellerotta.ktproto.transport.TransportOptions
 import cn.ellerotta.ktproto.transport.TransportProxy
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.isActive
@@ -262,6 +263,51 @@ class ParallelSessionsTest {
                     regular4.close()
                     media4.close()
                 }
+            }
+        }
+    }
+
+    @Test
+    fun fileSessionsDoNotDialWhileTheMainSessionGetsNoAnswer() = runBlocking {
+        FakeCluster().use { cluster ->
+            val dc = cluster.dc(2)
+            val regular4 = LatencyProxy(dc.port, 0)
+            val media4 = LatencyProxy(dc.mediaPort, 0)
+            try {
+                withTimeout(90_000) {
+                    dc.dcOptions = vpnWithoutIpv6(regular4.port, media4.port)
+                    val builtIn = listOf(cluster.dc(1).address, DcAddress(2, "127.0.0.1", regular4.port, test = true))
+                    val log = CopyOnWriteArrayList<String>()
+                    val base = config(cluster, InMemorySessionStorage(), builtIn)
+                    // a short answer timeout, so the test need not wait 15 s for each unanswered connection
+                    val session = base.session.copy(answerTimeoutMillis = 1_000, maxReconnectDelayMillis = 400)
+                    val client = TelegramClient(base.copy(logger = ProtocolLogger { log += it }, session = session))
+                    client.connect()
+                    client.login()
+                    assertEquals(0, media4.accepted)
+
+                    // a throttling network, as on a russian mobile one in an owner's log: every connection to dc 2 is taken and
+                    // nothing comes back; there the main session and six file sessions each dialed again a second later
+                    regular4.blackhole()
+                    regular4.blackholeNew = true
+                    val call = async { client.invoke(GetUsers(listOf(InputUserSelf))) }
+                    withTimeout(10_000) { while (log.none { it.startsWith("nothing received") }) delay(10) }
+                    val download = async { client.download(cluster) }
+                    delay(3_000)
+                    assertEquals(0, media4.accepted, "a file session dialed while the main session got no answer")
+                    assertTrue(log.any { "a file session of dc 2 waits for it before dialing" in it }, log.toString())
+                    assertTrue(download.isActive)
+
+                    // the main session gets through again, and the file sessions with it
+                    regular4.blackholeNew = false
+                    withTimeout(20_000) { call.await() }
+                    assertContentEquals(cluster.fileBytes, withTimeout(20_000) { download.await() })
+                    assertTrue(media4.accepted > 0)
+                    client.close()
+                }
+            } finally {
+                regular4.close()
+                media4.close()
             }
         }
     }

@@ -190,9 +190,11 @@ class OnPathAttacksTest {
         assertEquals(acks, server.receivedAcks.size, "a replay was acknowledged again")
         assertEquals(1, pushes.size, "a replay is not processed twice")
         assertEquals(1, connections.size, "still within the ping interval and its grace")
-        // 32 s after the last real message: the replays did not count, the connection is replaced
-        clock.advance(10_000)
+        // 32 s after the last real message: the replays did not count, the connection is replaced. the replay goes first, so
+        // its bytes are no frame still arriving when the time is up
         captured.forEach { path.inject(it) }
+        delay(300)
+        clock.advance(10_000)
         withTimeout(5_000) { while (connections.size < 2) delay(20) }
         assertTrue(log.any { it.startsWith("no data for") }, log.toString())
         assertEquals(server.dcId, withTimeout(5_000) { session.invoke(GetNearestDc) }.thisDc)
@@ -216,14 +218,14 @@ class OnPathAttacksTest {
         val pings = server.events.count { it == "ping_delay_disconnect" }
         val call = async { session.invoke(GetNearestDc) }
         withTimeout(5_000) { while (server.events.count { it == "ping_delay_disconnect" } == pings) delay(20) }
-        repeat(2) {
+        repeat(4) {
             clock.advance(3_000)
             captured.forEach { path.inject(it) }
             delay(300)
         }
         assertEquals(1, connections.size, "still within the answer timeout")
-        // 7 s after the call: its bytes were no answer arriving either, the connection is replaced
-        clock.advance(1_000)
+        // 15 s after the call: its bytes were no answer arriving either, the connection is replaced
+        clock.advance(3_000)
         assertEquals(server.dcId, withTimeout(5_000) { call.await() }.thisDc)
         assertEquals(2, connections.size)
         receiver.cancel()

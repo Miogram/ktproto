@@ -345,9 +345,11 @@ class FakeServerSessionTest {
         // the 4 s wait is cut to the 0.5 s floor
         assertTrue(millis < 2_500, "connected $millis ms after the abort")
         assertEquals(5, attempts.get())
-        // each wait says how long and which attempt comes after it
+        // each wait says how long and which attempt comes after it; past the first step up to a quarter longer at random
         val waits = synchronized(log) { log.filter { it.startsWith("next connect in") } }
-        assertEquals(listOf("next connect in 500 ms, attempt 2", "next connect in 1 s, attempt 3", "next connect in 2 s, attempt 4", "next connect in 4 s, attempt 5"), waits)
+        assertEquals(List(4) { "attempt ${it + 2}" }, waits.map { it.substringAfter(", ") }, waits.toString())
+        assertEquals("next connect in 500 ms", waits.first().substringBefore(","))
+        listOf(1_000L, 2_000L, 4_000L).zip(waits.drop(1)).forEach { (step, line) -> assertTrue(waitMillis(line) in step..step + step / 4, line) }
         session.close()
     }
 
@@ -538,7 +540,7 @@ class FakeServerSessionTest {
     @Test
     fun aCallOnAConnectionThatDiedIsSentAgainAfterTheAnswerTimeout() = test { server ->
         val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100)
-        assertEquals(7_000, config.answerTimeoutMillis)
+        assertEquals(15_000, config.answerTimeoutMillis)
         val clock = TestClock()
         val (session, connections) = silenceableSession(server, config, clock)
         assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
@@ -582,6 +584,109 @@ class FakeServerSessionTest {
         assertEquals(server.dcId, withTimeout(5_000) { call.await() }.thisDc)
         assertEquals(2, connections.size)
         session.close()
+    }
+
+    @Test
+    fun anAnswerTenSecondsLateCompletesTheCallOnItsConnection() = test { server ->
+        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100)
+        val clock = TestClock()
+        val late = AtomicLong()
+        val connections = CopyOnWriteArrayList<LateConnection>()
+        val factory = ConnectionFactory { host, port -> LateConnection(TcpConnection.factory().connect(host, port), clock, late).also { connections += it } }
+        val connect = suspend { MtProtoTransport.connect("127.0.0.1", server.port, TransportOptions(obfuscated = false), factory, random) }
+        val log = mutableListOf<String>()
+        val session = openSession(server, config, log = log, clock = clock) { connect }
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        // a throttled path, as on a russian mobile network: the answer comes 10 s after the call (the 7 s timeout ended
+        // every such connection and its answer never came)
+        late.set(10_000)
+        val call = async { session.invoke(GetNearestDc) }
+        withTimeout(5_000) { while ((server.executions[GetNearestDc.CONSTRUCTOR_ID] ?: 0) < 2) delay(20) }
+        clock.advance(9_999)
+        delay(500)
+        assertTrue(call.isActive)
+        clock.advance(1)
+        assertEquals(server.dcId, withTimeout(5_000) { call.await() }.thisDc)
+        // the dc answers in 10 s now: the next call waits four times that, so an answer after 18 s still comes in
+        late.set(18_000)
+        val slower = async { session.invoke(GetNearestDc) }
+        withTimeout(5_000) { while ((server.executions[GetNearestDc.CONSTRUCTOR_ID] ?: 0) < 3) delay(20) }
+        clock.advance(17_999)
+        delay(500)
+        assertTrue(slower.isActive)
+        clock.advance(1)
+        assertEquals(server.dcId, withTimeout(5_000) { slower.await() }.thisDc)
+        assertEquals(1, connections.size, "reconnected under a slow answer")
+        assertTrue(synchronized(log) { log.none { it.startsWith("nothing received") || it.startsWith("no data") } }, log.toString())
+        session.close()
+    }
+
+    @Test
+    fun aPathThatNeverAnswersWaitsLongerOnEachConnectionAndDialsLessOften() = test { server ->
+        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100, maxReconnectDelayMillis = 800)
+        val clock = TestClock()
+        val connections = CopyOnWriteArrayList<SilenceableConnection>()
+        // every connection connects, takes what is sent and never gets a byte back
+        val factory = ConnectionFactory { host, port ->
+            SilenceableConnection(TcpConnection.factory().connect(host, port)).also {
+                it.silent.set(true)
+                connections += it
+            }
+        }
+        val connect = suspend { MtProtoTransport.connect("127.0.0.1", server.port, TransportOptions(obfuscated = false), factory, random) }
+        val log = mutableListOf<String>()
+        val session = openSession(server, config, log = log, clock = clock) { connect }
+        fun connected() = synchronized(log) { log.count { it.startsWith("connected (session") } }
+        withTimeout(5_000) { while (connected() < 1) delay(20) }
+        // it fails when the session closes at the end
+        val call = async { runCatching { session.invoke(GetNearestDc) } }
+        // 15 s, then doubled after each connection without an answer, up to a minute
+        val timeouts = listOf(15_000L, 30_000L, 60_000L, 60_000L, 60_000L, 60_000L)
+        for ((index, timeout) in timeouts.withIndex()) {
+            withTimeout(5_000) { while (connected() < index + 1) delay(20) }
+            // the call goes again with a ping on the new connection
+            delay(300)
+            clock.advance(timeout - 1)
+            delay(300)
+            assertEquals(index + 1, connections.size, "connection ${index + 1} ended before its $timeout ms")
+            clock.advance(1)
+            withTimeout(5_000) { while (connections.size < index + 2) delay(20) }
+        }
+        assertTrue(call.isActive)
+        session.close()
+        val waits = synchronized(log) { log.filter { it.startsWith("next connect in") } }
+        assertEquals(timeouts.size, waits.size, waits.toString())
+        // the backoff of a failed connect, 100 ms doubling to the 800 ms cap, each step past the first up to a quarter longer;
+        // a dial every 100 ms (journal 0210's wait after a silent connection) kept all sessions of a dc dialing
+        assertEquals("next connect in 100 ms", waits.first().substringBefore(","))
+        listOf(200L, 400L, 800L, 800L, 800L).zip(waits.drop(1)).forEach { (step, line) -> assertTrue(waitMillis(line) in step..step + step / 4, waits.toString()) }
+    }
+
+    private fun waitMillis(line: String): Long {
+        val text = line.removePrefix("next connect in ").substringBefore(",")
+        return if (text.endsWith(" ms")) text.removeSuffix(" ms").toLong() else text.removeSuffix(" s").toLong() * 1_000
+    }
+
+    /** a connection whose incoming bytes reach the reader [late] of [clock] time after the last write, like a throttled path */
+    private class LateConnection(private val inner: Connection, private val clock: TestClock, private val late: AtomicLong) : Connection {
+        @Volatile private var answerAt = 0L
+        private val delivered = AtomicLong()
+
+        override suspend fun write(bytes: ByteArray) {
+            answerAt = clock.nowMillis() + late.get()
+            inner.write(bytes)
+        }
+
+        override suspend fun readExactly(count: Int): ByteArray {
+            val bytes = inner.readExactly(count)
+            clock.delayUntil(answerAt)
+            delivered.addAndGet(count.toLong())
+            return bytes
+        }
+
+        override val bytesRead: Long get() = delivered.get()
+
+        override fun close() = inner.close()
     }
 
     @Test

@@ -124,8 +124,11 @@ see [decisions/](decisions/) for ADRs
   ping alike and still close after `fileSessionIdleMillis` without a call
 - the 30 s only cover an idle connection: a call takes a ping along (unless one is out already)
   and the connection is replaced when nothing at all (no pong, no byte of a longer frame) arrives
-  within 7 s (`SessionConfig.answerTimeoutMillis`, journal 0141), like tdlib's and telegram
-  desktop's timeouts while online (a few seconds, rtt-based there). a slow answer is no dead
+  within the answer timeout (journal 0141): 15 s (`SessionConfig.answerTimeoutMillis`) or four
+  times the dc's recent answer time, doubled after each connection without an answer, at most
+  60 s (journal 0216). it was 7 s, like tdlib's and telegram desktop's timeouts while online,
+  until a russian mobile network that answers in 10 s or more saw every connection end before
+  its answer (owner's log of build 1189). a slow answer is no dead
   connection, the pong comes first; a frame still arriving counts through `Connection.bytesRead`.
   the ping costs about 50 bytes per call, and only when none is waiting for its pong
 - the addresses of a dc are raced (happy eyeballs, rfc 8305: the next after 250 ms or a
