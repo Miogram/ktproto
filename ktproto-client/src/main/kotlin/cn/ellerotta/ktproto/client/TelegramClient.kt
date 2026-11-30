@@ -33,6 +33,7 @@ import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.SessionClosedException
 import cn.ellerotta.ktproto.session.SessionEvent
 import cn.ellerotta.ktproto.session.ServerSalts
+import cn.ellerotta.ktproto.session.SessionConfig
 import cn.ellerotta.ktproto.session.SessionState
 import cn.ellerotta.ktproto.session.TemporaryKeys
 import cn.ellerotta.ktproto.session.TransportErrorException
@@ -796,6 +797,19 @@ public class TelegramClient(public val config: ClientConfig) {
     }
 
     /**
+     * whether a session of [dcId] among [kinds], or the dc's main session, lost a connection for want of an answer and no
+     * message came through since ([MtProtoSession.gettingThrough]): the uploads of the dc keep one part in flight meanwhile
+     */
+    internal suspend fun struggling(dcId: Int, kinds: List<Kind>): Boolean {
+        val open = lock.withLock { (kinds + Kind.Main).mapNotNull { sessions[dcId to it] } }
+        return open.any { !it.session.gettingThrough.value }
+    }
+
+    /** the settings of a [kind] session: the containers of a file session take one upload part each ([FILE_CONTAINER_CALL_BYTES]) */
+    private fun sessionConfig(kind: Kind): SessionConfig = if (kind == Kind.Main) config.session else
+        config.session.copy(maxContainerCallBytes = minOf(config.session.maxContainerCallBytes, FILE_CONTAINER_CALL_BYTES))
+
+    /**
      * the main session of [dcId] connected over an address of [ipv6]: file sessions whose connection is of an ip version they
      * may no longer take close, so the key is not used over both for longer than that (a vpn may send ipv4 and ipv6 out
      * different ways); they dial in the new one with their next call. only the address that connected counts: the dialer
@@ -892,7 +906,7 @@ public class TelegramClient(public val config: ClientConfig) {
                 ?.takeIf { it.permanentKeyId == key.id && usable(it, System.currentTimeMillis()) }
                 ?.let { BoundTemporaryKey(AuthKey(it.key), handshakeDcId, it.expiresAtMillis, it.renewAtMillis, it.bindExpiresAt, it.salts.current, it.salts.future) }
             val session = MtProtoSession(
-                key, salts.current, messageIds, random, connect, config.session, config.logger,
+                key, salts.current, messageIds, random, connect, sessionConfig(kind), config.logger,
                 initialFutureSalts = salts.future, temporaryKeys = temporaryKeys, connectionInit = connectionInit,
                 resumeKey = resumeKey, answerTimes = answerTimes.getOrPut(dcId) { AnswerTimes() },
             )

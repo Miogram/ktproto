@@ -226,7 +226,10 @@ exits with status 1 if anything failed
   reconnect without executing twice, a late answer to the msg_id a call went out under before a
   `bad_msg_notification` 20 sent it again completing the call (journal 0144), a call answered after 2 s
   without an ack while data keeps arriving never sent again with a 300 ms resend interval (no
-  "re-sending", no duplicate on the server, journal 0145), `reconnectNow` ending a 60 s backoff at once and replacing a
+  "re-sending", no duplicate on the server, journal 0145), a 256 kb part written at 64 kb/s (4 s, `SlowUplink`) with a 1 s
+  answer timeout answered on its one connection without "nothing received", "no data" or "re-sending", four 128 kb parts
+  with `maxContainerCallBytes` 64 kb each in a message under 256 kb while ten small calls still share containers
+  (journal 0218), `reconnectNow` ending a 60 s backoff at once and replacing a
   connection that stopped answering (the request completes on the new one), pushed updates,
   pings and future salts, close, unknown key (two -404s), a single -404 twice with a decrypted
   answer in between (a new session each time, the key stays; `SessionBehaviour.notFoundOnce`), a
@@ -463,14 +466,20 @@ simulated peer
   accepted for an account on a dc without an address fails the flow and leaves dc 2 home and stored;
   `anAccountOnAnotherDcMovesTheHomeDc` also has a push of dc 1 reach `updates()` after the scan
 - `UploadTest` against `FakeCluster`, which checks part numbers, sizes, the big file part count
-  and the authorization like the server: a 3 part file with its md5, a 21 part big file in 6
+  and the authorization like the server: a 10 part file of 128 kb parts with its md5, an 83 part big file in 6
   parallel workers with equal parts, parts failing once with `500 INTERNAL` retried, a file read
   in place, empty, unauthorized and too big uploads, parts sent over the media address when the
   dc announces one, `-503 Timeout` retried, `FLOOD_PREMIUM_WAIT_1` waited out four times under a
   0 s threshold with one `ClientEvent.PremiumSpeedLimited` for the upload, `FLOOD_WAIT_0` waiting a second, a 406 not retried
   (`FakeCluster.uploadPartErrors` answers queued errors per part), a media address moved under
-  an open upload session (`MTPROTO_CLUSTER_INVALID`, one new config, the file completes); two
-  parts in flight open two upload sessions on the media address (journal 0196)
+  an open upload session (`MTPROTO_CLUSTER_INVALID`, one new config, the file completes); the
+  upload sessions that stored parts open one media connection each (journal 0196). part sizes grow
+  from 128 kb only past 4000 parts; an `UploadResume` sends only the parts it lacks, under its file
+  id (`FakeCluster.uploadPartCalls`), and one that does not fit the file is ignored;
+  `aSlowUplinkGetsEveryPartThroughWithoutSendingItOverAndOver`: 768 kb through a `LatencyProxy` whose
+  uplink carries 88 kb/s (`upBytesPerSecond`) with a 4 s answer timeout: done within a minute,
+  progress at most 128 kb a step, no part stored more than twice and at most twice the file's bytes
+  up (`upBytes`) (journal 0218)
 - `DownloadTest` against `FakeCluster`, which enforces the offset and limit rules of
   `upload.getFile` like the server: `FLOOD_PREMIUM_WAIT_1` on two parts announced once per
   download (`FakeCluster.downloadPartErrors` answers queued errors per offset), a multi-mb file of odd size in 4 parallel parts emitted in

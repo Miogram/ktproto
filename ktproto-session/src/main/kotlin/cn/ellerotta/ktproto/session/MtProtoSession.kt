@@ -82,11 +82,18 @@ public data class SessionConfig(
     val temporaryKeySeconds: Int = 86_400,
     /**
      * a call takes a ping along unless one is out already; when nothing at all arrives for this
-     * long after it, the connection is taken for dead and replaced. the least wait: four times the
-     * dc's answer time ([AnswerTimes]) when that is longer, doubled after each connection in a row
-     * that got no answer, up to 60 s; bytes still arriving extend it
+     * long after the write that took them out ended, the connection is taken for dead and replaced.
+     * the least wait: four times the dc's answer time ([AnswerTimes]) when that is longer, doubled
+     * after each connection in a row that got no answer, up to 60 s; bytes still arriving extend
+     * it, and so does the time a later write takes
      */
     val answerTimeoutMillis: Long = 15_000,
+    /**
+     * the calls in one container come to at most this many bytes past the first call, which always goes (behind the acks and
+     * the ping in front of it). file sessions keep it under one upload part, so no part's answer waits behind another part's
+     * bytes on a slow uplink
+     */
+    val maxContainerCallBytes: Int = 1 shl 20,
 )
 
 /**
@@ -1282,10 +1289,17 @@ public class MtProtoSession(
                 (pendingAcks.isNotEmpty() && now - firstAckPendingAt >= config.ackDelayMillis)
             if (!hasPayload && !acksDue) return
             val batch = ArrayList<Outgoing>()
+            // after an earlier container of this flush, whose write took a while
+            val at = clock.nowMillis()
             // the bytes of the container: its header and msg_id, seqno and length before each message
             var size = CONTAINER_HEADER_BYTES
-            fun fits(body: ByteArray) = batch.isEmpty() ||
-                (batch.size < config.maxContainerMessages && size + ITEM_HEADER_BYTES + body.size <= MAX_CONTAINER_BYTES)
+            // the bytes of the calls in it
+            var callBytes = 0
+            fun fits(p: Pending): Boolean {
+                if (batch.isEmpty()) return true
+                if (batch.size >= config.maxContainerMessages || size + ITEM_HEADER_BYTES + p.body.size > MAX_CONTAINER_BYTES) return false
+                return p.function == null || callBytes == 0 || callBytes + p.body.size <= config.maxContainerCallBytes
+            }
             if (pendingAcks.isNotEmpty()) {
                 val ids = pendingAcks.take(MAX_IDS)
                 pendingAcks.subList(0, ids.size).clear()
@@ -1294,25 +1308,27 @@ public class MtProtoSession(
                 size += ITEM_HEADER_BYTES + ack.size
                 logLazy { "-> msgs_ack ${ids.size}" }
             }
-            while (resendSameId.isNotEmpty() && fits(resendSameId.first().body)) {
+            while (resendSameId.isNotEmpty() && fits(resendSameId.first())) {
                 val p = resendSameId.removeFirst()
                 batch += Outgoing(p.messageId, p.seqNo, p.body)
                 size += ITEM_HEADER_BYTES + p.body.size
-                p.sentAt = now
+                if (p.function != null) callBytes += p.body.size
+                p.sentAt = at
                 p.readAtSend = t.bytesRead
                 sent[p.messageId] = p
             }
-            while (!hold && outbox.isNotEmpty() && fits(outbox.first().body)) {
+            while (!hold && outbox.isNotEmpty() && fits(outbox.first())) {
                 val p = outbox.removeFirst()
                 p.messageId = messageIds.next()
                 p.seqNo = seqNo.next(p.contentRelated)
                 prepare(p)
-                p.sentAt = now
+                p.sentAt = at
                 p.readAtSend = t.bytesRead
                 p.acked = false
                 if (p.contentRelated) sent[p.messageId] = p
                 batch += Outgoing(p.messageId, p.seqNo, p.body)
                 size += ITEM_HEADER_BYTES + p.body.size
+                if (p.function != null) callBytes += p.body.size
                 logLazy { "-> ${logName(p)} (msg ${p.messageId.toULong().toString(16)}, seq ${p.seqNo})" }
             }
             val single = batch.singleOrNull()
@@ -1335,8 +1351,27 @@ public class MtProtoSession(
                 Triple(containerId, seqNo.next(contentRelated = false), w.toByteArray())
             }
             if (firstPacketAfterReport == 0L) firstPacketAfterReport = messageId
+            val writing = clock.nowMillis()
             if (!send(t, messageId, seq, body)) return
+            wrote(clock.nowMillis() - writing)
         }
+    }
+
+    /**
+     * a write took [millis], the network taking its bytes all that while (a write waits only while the socket's buffer is
+     * full): that time does not count against the connection. the wait for the probe's answer, the 30 s without data and
+     * the resend interval of the messages out start that much later, so a part going out over a slow uplink is not taken for
+     * a dead connection and sent again from its first byte. the answer to a container cannot come before the server has all
+     * of it, so the probe's wait starts when its write ended
+     */
+    private fun wrote(millis: Long) {
+        if (millis <= 0L) return
+        if (probeSentAt != 0L) {
+            if (probeSentAt == probeStartedAt) probeStartedAt += millis
+            probeSentAt += millis
+        }
+        lastReceivedAt += millis
+        for (p in sent.values) p.sentAt += millis
     }
 
     /** with pfs nothing but the binding may use an unbound temporary key; it goes alone */

@@ -7,6 +7,7 @@ import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
 /**
@@ -14,7 +15,8 @@ import kotlin.concurrent.thread
  * direction, so a round trip costs twice that like on a real network; [blackhole] makes the open
  * connections drop everything without closing, like a network that went away under them, [dropLinks] closes them, and
  * [refuse] closes new connections at once, like a vpn that accepts a connect and has no route behind it, [refuseNext] only
- * the next ones, and [blackholeNew] takes new ones and lets nothing through them, like a throttling network
+ * the next ones, and [blackholeNew] takes new ones and lets nothing through them, like a throttling network.
+ * [upBytesPerSecond] caps what all its connections together deliver toward the server, like a slow mobile uplink
  */
 class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) : AutoCloseable {
     private val server = ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())
@@ -42,6 +44,29 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
 
     /** connections the proxy accepted so far, the refused ones too */
     val accepted: Int get() = acceptedCount.get()
+
+    /** bytes per second all connections together deliver toward the server; 0 for no cap */
+    @Volatile var upBytesPerSecond: Long = 0
+
+    private val upSent = AtomicLong()
+
+    /** bytes delivered toward the server so far */
+    val upBytes: Long get() = upSent.get()
+
+    // System.nanoTime() at which the capped uplink is free for the next bytes
+    private var upFreeAt = 0L
+
+    /** waits until the capped uplink has carried [count] more bytes */
+    private fun uplink(count: Int) {
+        val rate = upBytesPerSecond
+        if (rate <= 0) return
+        val done = synchronized(this) {
+            upFreeAt = maxOf(upFreeAt, System.nanoTime()) + count * 1_000_000_000L / rate
+            upFreeAt
+        }
+        val wait = done - System.nanoTime()
+        if (wait > 0) Thread.sleep(wait / 1_000_000, (wait % 1_000_000).toInt())
+    }
 
     init {
         thread(isDaemon = true, name = "latency-proxy") {
@@ -120,8 +145,19 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
                         val wait = at - System.nanoTime() / 1_000_000
                         if (wait > 0) Thread.sleep(wait)
                         if (!dead) {
-                            to.getOutputStream().write(bytes)
-                            if (to === client) answered = true
+                            if (to === upstream) {
+                                var sent = 0
+                                while (sent < bytes.size) {
+                                    val n = minOf(UPLINK_SLICE, bytes.size - sent)
+                                    uplink(n)
+                                    to.getOutputStream().write(bytes, sent, n)
+                                    upSent.addAndGet(n.toLong())
+                                    sent += n
+                                }
+                            } else {
+                                to.getOutputStream().write(bytes)
+                                answered = true
+                            }
                         }
                     }
                 } catch (_: IOException) {
@@ -136,3 +172,6 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
         }
     }
 }
+
+/** the pieces a capped uplink delivers its bytes in */
+private const val UPLINK_SLICE = 4 * 1024

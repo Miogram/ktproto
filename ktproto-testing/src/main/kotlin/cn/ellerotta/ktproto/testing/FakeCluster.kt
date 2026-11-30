@@ -43,6 +43,7 @@ import cn.ellerotta.ktproto.crypto.constantTimeEquals
 import cn.ellerotta.ktproto.crypto.toFixedBytes
 import cn.ellerotta.ktproto.crypto.unsignedBigInteger
 import cn.ellerotta.ktproto.tl.TlWriter
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import java.math.BigInteger
 import java.util.concurrent.ConcurrentHashMap
@@ -173,6 +174,15 @@ public class FakeCluster(
 
     /** errors the next `upload.saveFilePart` calls of a part number get, one per call in order, such as `-503 Timeout` or `FLOOD_PREMIUM_WAIT_X` */
     public val uploadPartErrors: MutableMap<Int, ConcurrentLinkedQueue<FakeAnswer.Error>> = ConcurrentHashMap()
+
+    /** how often `upload.saveFilePart` or `upload.saveBigFilePart` of each file id and part number reached the server */
+    public val uploadPartCalls: MutableMap<Pair<Long, Int>, Int> = ConcurrentHashMap()
+
+    /**
+     * part numbers whose next `upload.saveFilePart` waits on the server until its deferred completes, then goes on; the calls
+     * behind it on its connection wait as well, the server running a connection's calls in order
+     */
+    public val heldUploadParts: MutableMap<Int, CompletableDeferred<Unit>> = ConcurrentHashMap()
 
     /** the session_ids that stored upload parts came from */
     public val uploadSessions: MutableSet<Long> = ConcurrentHashMap.newKeySet()
@@ -420,7 +430,9 @@ public class FakeCluster(
         cdn = created
     }
 
-    private fun FakeCall.savePart(fileId: Long, part: Int, total: Int?, bytes: ByteArray): FakeAnswer {
+    private suspend fun FakeCall.savePart(fileId: Long, part: Int, total: Int?, bytes: ByteArray): FakeAnswer {
+        uploadPartCalls.merge(fileId to part, 1, Int::plus)
+        heldUploadParts.remove(part)?.await()
         if (!authorizedKeys.containsKey(authKeyId)) return unauthorized()
         if (part < 0 || part >= MAX_PARTS || (total != null && part >= total)) return FakeAnswer.Error(400, "FILE_PART_INVALID")
         if (bytes.size > UPLOAD_PART_MAX) return FakeAnswer.Error(400, "FILE_PART_TOO_BIG")

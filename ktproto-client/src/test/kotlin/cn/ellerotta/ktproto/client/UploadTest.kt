@@ -4,6 +4,7 @@ import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
 import cn.ellerotta.ktproto.api.functions.help.GetConfig
 import cn.ellerotta.ktproto.api.types.CodeSettings
+import cn.ellerotta.ktproto.api.types.DcOption
 import cn.ellerotta.ktproto.api.types.InputFile
 import cn.ellerotta.ktproto.api.types.InputFileBig
 import cn.ellerotta.ktproto.api.types.auth.SentCode
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -28,12 +30,14 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class UploadTest {
     private fun test(
         login: Boolean = true,
         floodWaitThresholdSeconds: Int = 10,
+        session: SessionConfig = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100),
         block: suspend CoroutineScope.(FakeCluster, TelegramClient) -> Unit,
     ) = runBlocking {
         FakeCluster().use { cluster ->
@@ -45,7 +49,7 @@ class UploadTest {
                         testMode = true,
                         dcs = cluster.servers.map { it.address },
                         serverKeys = listOf(FakeServerKey.shared.publicKey),
-                        session = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100),
+                        session = session,
                         floodWaitThresholdSeconds = floodWaitThresholdSeconds,
                     ),
                 )
@@ -62,12 +66,40 @@ class UploadTest {
     }
 
     @Test
+    fun aSlowUplinkGetsEveryPartThroughWithoutSendingItOverAndOver() = test(
+        session = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100, answerTimeoutMillis = 4_000),
+    ) { cluster, client ->
+        // a tester's phone on a lossy mobile uplink: parts of 512 kb went ten at a time in containers of two, each call's
+        // answer timed from before its write, so every connection was taken for dead before a part got through and every
+        // part went again from its first byte on the next one; nothing arrived in 25 min. here a 128 kb part takes 1.5 s
+        // alone, longer than a third of the answer timeout, and two of them 3 s, within it
+        val dc = cluster.dc(2)
+        LatencyProxy(dc.mediaPort, 20).use { media ->
+            media.upBytesPerSecond = 88L * 1024
+            dc.dcOptions = listOf(dc.option, DcOption(mediaOnly = true, id = 2, ipAddress = "127.0.0.1", port = media.port))
+            client.connect()
+            val bytes = Random(9).nextBytes(768 * 1024)
+            val events = withTimeoutOrNull(60_000) { client.uploadFile("video.mp4", UploadSource.of(bytes)).toList() }
+            assertNotNull(events, "the upload did not end within a minute, ${media.upBytes} bytes went up: ${cluster.uploadPartCalls}")
+            val file = assertIs<InputFile>(assertIs<Upload.Done>(events.last()).file)
+            assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
+            // the bubble moves part by part
+            val progress = listOf(0L) + events.filterIsInstance<Upload.Progress>().map { it.uploaded }
+            assertTrue(progress.zipWithNext { a, b -> b - a }.all { it in 1..128 * 1024 }, progress.toString())
+            // no part went more than twice, nor the file as a whole
+            val calls = cluster.uploadPartCalls.filterKeys { it.first == file.id }
+            assertTrue(calls.values.all { it <= 2 }, calls.toString())
+            assertTrue(media.upBytes <= 2L * bytes.size + 64 * 1024, "${media.upBytes} bytes went up for ${bytes.size}")
+        }
+    }
+
+    @Test
     fun smallFileWithMd5() = test { cluster, client ->
         val bytes = Random(1).nextBytes(1_300_000)
         val events = client.uploadFile("photo.jpg", UploadSource.of(bytes)).toList()
         val done = assertIs<Upload.Done>(events.last())
         val file = assertIs<InputFile>(done.file)
-        assertEquals(3, file.parts)
+        assertEquals(10, file.parts)
         assertEquals("photo.jpg", file.name)
         val md5 = MessageDigest.getInstance("MD5").digest(bytes).joinToString("") { "%02x".format(it) }
         assertEquals(md5, file.md5Checksum)
@@ -84,7 +116,7 @@ class UploadTest {
         val bytes = Random(2).nextBytes((BIG_FILE_SIZE + 300_000).toInt())
         val done = client.uploadFile("video.mp4", UploadSource.of(bytes), parallel = 6).last() as Upload.Done
         val file = assertIs<InputFileBig>(done.file)
-        assertEquals(21, file.parts)
+        assertEquals(83, file.parts)
         assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
         assertEquals(setOf(UPLOAD_PART_SIZE), cluster.uploadedParts(file.id).values.toList().dropLast(1).map { it.size }.toSet())
     }
@@ -109,8 +141,36 @@ class UploadTest {
         val bytes = Random(4).nextBytes(700_000)
         val file = (client.uploadFile("doc.bin", UploadSource.of(bytes)).last() as Upload.Done).file as InputFile
         assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
-        // only the upload sessions went to the media address, one for each of the two parts in flight
-        assertEquals(2, dc.events.count { it == "media connection" })
+        // only the upload sessions went to the media address, one connection each
+        assertEquals(cluster.uploadSessions.size, dc.events.count { it == "media connection" })
+    }
+
+    @Test
+    fun partsGrowOnlyToStayWithinThePartLimit() {
+        assertEquals(UPLOAD_PART_SIZE, uploadPartSize(1))
+        assertEquals(UPLOAD_PART_SIZE, uploadPartSize(MAX_UPLOAD_PARTS.toLong() * UPLOAD_PART_SIZE))
+        assertEquals(2 * UPLOAD_PART_SIZE, uploadPartSize(MAX_UPLOAD_PARTS.toLong() * UPLOAD_PART_SIZE + 1))
+        assertEquals(MAX_UPLOAD_PART_SIZE, uploadPartSize(MAX_UPLOAD_PARTS.toLong() * MAX_UPLOAD_PART_SIZE))
+    }
+
+    @Test
+    fun aResumedUploadSendsOnlyThePartsTelegramLacks() = test { cluster, client ->
+        val bytes = Random(10).nextBytes(5 * UPLOAD_PART_SIZE + 1_000)
+        val first = client.uploadFile("doc.bin", UploadSource.of(bytes)).toList().filterIsInstance<Upload.Progress>()
+        val fileId = first.first().fileId
+        assertEquals(setOf(fileId), first.map { it.fileId }.toSet())
+        assertEquals((0..5).toSet(), first.map { it.part }.toSet())
+        // the upload stopped after the first four parts: only the last two go again, under the same file id
+        val events = client.uploadFile("doc.bin", UploadSource.of(bytes), resume = UploadResume(fileId, UPLOAD_PART_SIZE, setOf(0, 1, 2, 3))).toList()
+        val file = assertIs<InputFile>(assertIs<Upload.Done>(events.last()).file)
+        assertEquals(fileId, file.id)
+        assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
+        assertEquals(4L * UPLOAD_PART_SIZE, assertIs<Upload.Progress>(events.first()).uploaded)
+        assertEquals(mapOf(0 to 1, 1 to 1, 2 to 1, 3 to 1, 4 to 2, 5 to 2), cluster.uploadPartCalls.filterKeys { it.first == fileId }.mapKeys { it.key.second })
+        // a resume of other bytes is no resume
+        val other = Random(11).nextBytes(2_000)
+        val fresh = client.uploadFile("small.bin", UploadSource.of(other), resume = UploadResume(fileId, UPLOAD_PART_SIZE, setOf(4))).last() as Upload.Done
+        assertTrue((fresh.file as InputFile).id != fileId)
     }
 
     @Test
@@ -179,7 +239,7 @@ class UploadTest {
         val error = assertFailsWith<RpcException> { client.uploadFile("x", UploadSource.of(ByteArray(10))).toList() }
         assertEquals("AUTH_KEY_UNREGISTERED", error.errorMessage)
         val huge = object : UploadSource {
-            override val size: Long = MAX_UPLOAD_PARTS.toLong() * UPLOAD_PART_SIZE + 1
+            override val size: Long = MAX_UPLOAD_PARTS.toLong() * MAX_UPLOAD_PART_SIZE + 1
             override suspend fun read(offset: Long, length: Int): ByteArray = ByteArray(length)
         }
         assertFailsWith<IllegalArgumentException> { client.uploadFile("huge", huge).toList() }
@@ -193,8 +253,8 @@ class UploadTest {
         val done = client.uploadFile("video.mp4", UploadSource.of(bytes), parallel = 1).last() as Upload.Done
         val file = assertIs<InputFileBig>(done.file)
         assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
-        // the part size stays the largest telegram takes, 512 kb, only the last one shorter
-        assertEquals(setOf(UPLOAD_PART_SIZE), cluster.uploadedParts(file.id).values.toList().dropLast(1).map { it.size }.toSet())
+        // the part size is the largest telegram takes, 512 kb, only the last one shorter
+        assertEquals(setOf(MAX_UPLOAD_PART_SIZE), cluster.uploadedParts(file.id).values.toList().dropLast(1).map { it.size }.toSet())
         assertEquals(UNTHROTTLED_FILE_SESSIONS, cluster.uploadSessions.size)
     }
 }

@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -184,6 +185,63 @@ class FakeServerSessionTest {
         assertTrue(lines.none { it.startsWith("re-sending") }, lines.toString())
         assertTrue(server.events.none { it == "duplicate request, cached answer" }, server.events.toString())
         session.close()
+    }
+
+    @Test
+    fun aLargeWriteOnASlowUplinkIsNotMistakenForADeadConnection() = test { server ->
+        // a 256 kb part over an uplink of 64 kb/s: its write takes 4 s, four times the answer timeout. timed from before the
+        // write, the call looked unanswered once it was out, its connection was ended and the part sent again from its first
+        // byte, on every connection (a tester's 5 mb video that never got up in 25 min)
+        server.rpc.on(SaveFilePart.CONSTRUCTOR_ID) {
+            val w = TlWriter()
+            w.writeBool(true)
+            FakeAnswer.Raw(w.toByteArray())
+        }
+        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100, answerTimeoutMillis = 1_000)
+        val connections = CopyOnWriteArrayList<SlowUplink>()
+        val factory = ConnectionFactory { host, port -> SlowUplink(TcpConnection.factory().connect(host, port), 64 * 1024).also { connections += it } }
+        val connect = suspend { MtProtoTransport.connect("127.0.0.1", server.port, TransportOptions(obfuscated = false), factory, random) }
+        val log = mutableListOf<String>()
+        val session = openSession(server, config, log = log) { connect }
+        val saved = withTimeoutOrNull(20_000) { session.invoke(SaveFilePart(1L, 0, ByteArray(256 * 1024))) }
+        val lines = synchronized(log) { log.toList() }
+        assertEquals(true, saved, lines.toString())
+        assertEquals(1, connections.size, lines.toString())
+        assertTrue(lines.none { it.startsWith("nothing received") || it.startsWith("no data") || it.startsWith("re-sending") }, lines.toString())
+        assertEquals(1, server.executions[SaveFilePart.CONSTRUCTOR_ID])
+        session.close()
+    }
+
+    /**
+     * a mobile uplink of [bytesPerSecond] under [inner]: a write goes out in 4 kb pieces at that rate, and what comes back is
+     * read 300 ms after the last write ended, a round trip later
+     */
+    private class SlowUplink(private val inner: Connection, private val bytesPerSecond: Int) : Connection {
+        @Volatile private var readableAt = 0L
+        private val delivered = AtomicLong()
+
+        override suspend fun write(bytes: ByteArray) {
+            var at = 0
+            while (at < bytes.size) {
+                val n = minOf(4 * 1024, bytes.size - at)
+                delay(n * 1_000L / bytesPerSecond)
+                inner.write(bytes.copyOfRange(at, at + n))
+                at += n
+            }
+            readableAt = System.currentTimeMillis() + 300
+        }
+
+        override suspend fun readExactly(count: Int): ByteArray {
+            val bytes = inner.readExactly(count)
+            val wait = readableAt - System.currentTimeMillis()
+            if (wait > 0) delay(wait)
+            delivered.addAndGet(count.toLong())
+            return bytes
+        }
+
+        override val bytesRead: Long get() = delivered.get()
+
+        override fun close() = inner.close()
     }
 
     @Test
@@ -849,6 +907,24 @@ class FakeServerSessionTest {
         assertEquals(listOf(true, true, true, true), withTimeout(10_000) { parts.awaitAll() })
         assertTrue(server.largestMessageBytes.get() <= 1 shl 20, "largest message ${server.largestMessageBytes.get()} bytes")
         release.complete(Unit)
+        session.close()
+    }
+
+    @Test
+    fun aFileSessionSendsEachPartInAContainerOfItsOwn() = test { server ->
+        server.rpc.on(SaveFilePart.CONSTRUCTOR_ID) {
+            val w = TlWriter()
+            w.writeBool(true)
+            FakeAnswer.Raw(w.toByteArray())
+        }
+        val session = openSession(server, SessionConfig(fetchFutureSalts = false, maxContainerCallBytes = 64 * 1024))
+        val parts = List(4) { part -> async { session.invoke(SaveFilePart(1L, part, ByteArray(128 * 1024))) } }
+        assertEquals(List(4) { true }, withTimeout(10_000) { parts.awaitAll() })
+        // a part's answer waits for no other part's bytes; the acks and the ping in front of the first one still go along
+        assertTrue(server.largestMessageBytes.get() < 2 * 128 * 1024, "largest message ${server.largestMessageBytes.get()} bytes")
+        // small calls still share their containers
+        val small = List(10) { async { session.invoke(GetNearestDc) } }
+        assertEquals(List(10) { server.dcId }, withTimeout(10_000) { small.awaitAll() }.map { it.thisDc })
         session.close()
     }
 
