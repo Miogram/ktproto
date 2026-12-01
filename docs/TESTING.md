@@ -540,7 +540,7 @@ simulated peer
   connected, `pingProxy` through a working and a closed proxy, and through a socks5 and an `ee`
   tarpit: `TransportClosedException` within its 1 s timeout, not after the tarpit's 10 s
   (journal 0147)
-- `UpdatesManagerTest` against `FakeCluster.updates`: live updates once and in order (short,
+- `UpdatesManagerTest` against `FakeCluster.updates`: an answer's updates before a push behind it while its caller's dispatcher is held (journal 0219), live updates once and in order (short,
   container, a repeated push dropped by pts and seq), a short message from a user never seen
   fetched by `updates.getDifference` with the user and the next one applied as it is,
   `updatePtsChanged` (`FakeUpdates.ptsChanged`) followed by `updates.getState`, a pts gap filled by `updates.getDifference`,

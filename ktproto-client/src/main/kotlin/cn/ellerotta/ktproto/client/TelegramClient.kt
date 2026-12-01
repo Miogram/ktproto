@@ -213,8 +213,17 @@ public class TelegramClient(public val config: ClientConfig) {
         extensions.values.forEach { (it as? CdnConnections)?.reconnectNow() }
     }
 
-    /** called with every call to the home dc and its result, used by [UpdatesManager] for results that move pts */
+    /**
+     * called with every call to the home dc and its result, used by [UpdatesManager] for results that move pts: on the receiving
+     * side as the answer comes, in order with [pushListeners], before the caller resumes (journal 0219)
+     */
     internal val resultListeners = CopyOnWriteArrayList<(TlFunction<*>, Any?) -> Unit>()
+
+    /** called with every object the home dc pushes (what [rawUpdates] gets), on the receiving side in order with [resultListeners] */
+    internal val pushListeners = CopyOnWriteArrayList<(ByteArray) -> Unit>()
+
+    // the main session of the home dc whose pushes go to pushListeners
+    private var homeFollowed: DcSession? = null
 
     /** started [UpdatesManager]s; they catch up on [ClientEvent.UpdatesGap], so the client does not subscribe itself */
     internal val updateFollowers = AtomicInteger()
@@ -270,8 +279,8 @@ public class TelegramClient(public val config: ClientConfig) {
 
         // a client without updates sends every call of its main sessions in invokeWithoutUpdates, so telegram never makes this
         // connection the one it sends updates to (https://core.telegram.org/api/updates#subscribing-to-updates)
-        suspend fun <R> call(function: TlFunction<R>): R =
-            session.invoke(if (kind == Kind.Main && !config.receiveUpdates) InvokeWithoutUpdates(function) else function)
+        suspend fun <R> call(function: TlFunction<R>, onAnswer: ((R) -> Unit)? = null): R =
+            session.invoke(if (kind == Kind.Main && !config.receiveUpdates) InvokeWithoutUpdates(function) else function, onAnswer)
 
         fun release() {
             idleSince = System.currentTimeMillis()
@@ -427,8 +436,11 @@ public class TelegramClient(public val config: ClientConfig) {
                     used = session
                     try {
                         if (target != homeDcId && target != newHome && stored.userId != null && target !in stored.authorizedDcs) importAuthorization(target, session)
+                        // the answer's updates go on as it is received, before a push that comes after it: the caller's
+                        // dispatcher (an app's main thread) may resume it only later (journal 0219)
+                        val home = kind == Kind.Main && (target == homeDcId || target == newHome)
                         val result = try {
-                            session.call(function)
+                            session.call(function, if (home) { value -> resultListeners.forEach { it(function, value) } } else null)
                         } catch (e: RpcException) {
                             // an error of the dc itself, e.g. SESSION_PASSWORD_NEEDED after USER_MIGRATE, proves it as well
                             if (target == newHome && e !is MigrateException) setHomeDc(target)
@@ -436,7 +448,6 @@ public class TelegramClient(public val config: ClientConfig) {
                         }
                         if (target == newHome) setHomeDc(target)
                         afterCall(target, function, result)
-                        if (kind == Kind.Main && target == homeDcId) resultListeners.forEach { it(function, result) }
                         return result
                     } finally {
                         session.release()
@@ -993,6 +1004,9 @@ public class TelegramClient(public val config: ClientConfig) {
     @Synchronized
     private fun followHome(dcSession: DcSession) {
         homeJob?.cancel()
+        homeFollowed?.session?.onUnhandled = null
+        homeFollowed = dcSession
+        dcSession.session.onUnhandled = { bytes -> pushListeners.forEach { it(bytes) } }
         homeJob = scope.launch {
             launch { dcSession.session.unhandled.collect { updatesFlow.tryEmit(it) } }
             dcSession.session.state.collect { s ->
@@ -1174,6 +1188,8 @@ public class TelegramClient(public val config: ClientConfig) {
         val all = lock.withLock { sessions.values.toList().also { sessions.clear() } }
         homeJob?.cancel()
         homeJob = null
+        homeFollowed?.session?.onUnhandled = null
+        homeFollowed = null
         configTimer?.cancel()
         configTimer = null
         all.forEach { it.close() }

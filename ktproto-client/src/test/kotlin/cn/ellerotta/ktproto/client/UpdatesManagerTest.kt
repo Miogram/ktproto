@@ -1,5 +1,16 @@
 package cn.ellerotta.ktproto.client
 
+import cn.ellerotta.ktproto.api.functions.help.GetNearestDc
+import cn.ellerotta.ktproto.api.functions.messages.SendReaction
+import cn.ellerotta.ktproto.api.types.MessageReactions
+import cn.ellerotta.ktproto.api.types.ReactionCount
+import cn.ellerotta.ktproto.api.types.ReactionEmoji
+import cn.ellerotta.ktproto.api.types.UpdateMessageReactions
+import cn.ellerotta.ktproto.api.types.Updates
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.asCoroutineDispatcher
 import cn.ellerotta.ktproto.api.functions.auth.LogOut
 import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
@@ -1108,6 +1119,55 @@ class UpdatesManagerTest {
             checked++
         }
         assertEquals(32, checked)
+    }
+
+    /**
+     * journal 0219: an answer's updates go on as the answer is received, not when its caller resumes. the caller's dispatcher is
+     * held (an app's busy main thread) from before the answer until after a push that came behind it: the answer's count (2)
+     * comes out first and the push's (7) last. before, the push came out first and the answer's old count after it
+     */
+    @Test
+    fun anAnswersUpdatesGoOnBeforeAPushBehindItWhileItsCallerWaits() = test { h ->
+        fun counts(count: Int) = MessageReactions(results = listOf(ReactionCount(reaction = ReactionEmoji("👍"), count = count)))
+        val received = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        h.cluster.servers.forEach { server ->
+            server.rpc.on(SendReaction.CONSTRUCTOR_ID) {
+                received.complete(Unit)
+                answer.await()
+                FakeAnswer.Result(Updates(listOf(UpdateMessageReactions(PeerUser(7), 5, reactions = counts(2))), emptyList(), emptyList(), 0, 0))
+            }
+        }
+        val caller = Executors.newSingleThreadExecutor()
+        try {
+            val call = launch(caller.asCoroutineDispatcher()) { h.client.invoke(SendReaction(peer = InputPeerUser(7, 21), msgId = 5)) }
+            received.await()
+            // the caller waits for its answer: its thread is free, and now held
+            val held = CountDownLatch(1)
+            val holding = CountDownLatch(1)
+            caller.execute { holding.countDown(); held.await() }
+            holding.await()
+            answer.complete(Unit)
+            // a call after it on the same connection comes back after its answer
+            h.client.invoke(GetNearestDc)
+            h.updates.push(UpdateShort(UpdateMessageReactions(PeerUser(7), 5, reactions = counts(7)), 0))
+            val shown = mutableListOf<Int>()
+            withTimeoutOrNull(1_500) {
+                while (shown.size < 2) {
+                    val event = h.next()
+                    if (event is UpdateEvent.Batch) shown += event.updates.filterIsInstance<UpdateMessageReactions>().flatMap { it.reactions.results.map { r -> r.count } }
+                }
+            }
+            held.countDown()
+            call.join()
+            while (shown.size < 2) {
+                val event = h.next()
+                if (event is UpdateEvent.Batch) shown += event.updates.filterIsInstance<UpdateMessageReactions>().flatMap { it.reactions.results.map { r -> r.count } }
+            }
+            assertEquals(listOf(2, 7), shown)
+        } finally {
+            caller.shutdownNow()
+        }
     }
 }
 

@@ -201,6 +201,13 @@ public class MtProtoSession(
     /** serialized objects pushed by the server that are not service messages, such as `Updates` */
     public val unhandled: SharedFlow<ByteArray> = unhandledFlow.asSharedFlow()
 
+    /**
+     * takes each object [unhandled] gets (pushes), on the receiving side and in the order of everything the session receives,
+     * answers handed to `invoke`'s `onAnswer` included
+     */
+    @Volatile
+    public var onUnhandled: ((ByteArray) -> Unit)? = null
+
     private val eventFlow = MutableSharedFlow<SessionEvent>(extraBufferCapacity = 64)
 
     /** notable session events */
@@ -336,6 +343,8 @@ public class MtProtoSession(
         val build: ((Long) -> ByteArray)? = null,
         // false for a ping: a lost one is not sent again, the next ping goes out on its own
         val resend: Boolean = true,
+        // takes the result on the receiving side, before the caller resumes
+        val onAnswer: ((Any?) -> Unit)? = null,
     ) {
         // the constructor of the request as made, before any initConnection wrapper; 0 for a built body
         val request: Int = if (body.size >= 4) TlReader(body).peekInt() else 0
@@ -392,9 +401,10 @@ public class MtProtoSession(
 
     /**
      * sends [function] and suspends until its result arrives; a request over about 1 mb fails with
-     * [RequestTooLargeException] without being sent
+     * [RequestTooLargeException] without being sent. [onAnswer] takes the result as it is received, in the order of everything
+     * the session receives (pushes reach [onUnhandled] the same way) and before the caller resumes, whose dispatcher may be busy
      */
-    public suspend fun <R> invoke(function: TlFunction<R>): R {
+    public suspend fun <R> invoke(function: TlFunction<R>, onAnswer: ((R) -> Unit)? = null): R {
         val body = function.toByteArray()
         // sent anyway, it would be sent again after every reconnect
         if (body.size > MAX_REQUEST_BYTES) throw RequestTooLargeException(body.size, MAX_REQUEST_BYTES)
@@ -404,7 +414,8 @@ public class MtProtoSession(
             config.logRequestBodies -> function.toString().take(MAX_LOG)
             else -> requestName(function.toString())
         }
-        val pending = Pending(body, description, { function.decodeResult(it) }, deferred, function = function)
+        @Suppress("UNCHECKED_CAST")
+        val pending = Pending(body, description, { function.decodeResult(it) }, deferred, function = function, onAnswer = onAnswer?.let { take -> { value -> take(value as R) } })
         if (!events.trySend(Event.Send(pending)).isSuccess) throw SessionClosedException()
         try {
             @Suppress("UNCHECKED_CAST")
@@ -1688,6 +1699,13 @@ public class MtProtoSession(
             MsgsAllInfo.CONSTRUCTOR_ID, MsgsStateInfo.CONSTRUCTOR_ID -> Unit
             else -> {
                 logLazy { "<- object 0x${reader.peekInt().toUInt().toString(16)} (${body.size} bytes)" }
+                onUnhandled?.let { take ->
+                    try {
+                        take(body)
+                    } catch (e: Exception) {
+                        log("push listener failed: ${e.message}")
+                    }
+                }
                 unhandledFlow.tryEmit(body)
             }
         }
@@ -1744,6 +1762,13 @@ public class MtProtoSession(
     }
 
     private fun finish(pending: Pending, error: Throwable?, value: Any?) {
+        if (error == null) pending.onAnswer?.let { take ->
+            try {
+                take(value)
+            } catch (e: Exception) {
+                log("answer listener failed for ${pending.description}: ${e.message}")
+            }
+        }
         if (error == null) pending.deferred.complete(value) else pending.deferred.completeExceptionally(error)
         if (pending === initCarrier) {
             // initConnection counts once a wrapped call succeeded; otherwise the next call carries it

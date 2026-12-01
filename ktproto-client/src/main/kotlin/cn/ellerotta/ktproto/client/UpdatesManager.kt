@@ -200,7 +200,8 @@ public class UpdatesManager(
     private val ptsTotalLimit: (firstCatchUp: Boolean) -> Int? = { null },
 ) {
     private sealed interface Input {
-        class Push(val updates: TypeUpdates) : Input
+        // as received: decoded by the manager, so the receiving side only queues it
+        class Push(val bytes: ByteArray) : Input
         // channel is the channel whose box an affected* result moves, null for the common box
         class Result(val value: Any, val channel: Long?) : Input
         data object Gap : Input
@@ -234,6 +235,17 @@ public class UpdatesManager(
     private val stateFlow = MutableStateFlow<UpdateState?>(null)
     private val catchingUpFlow = MutableStateFlow(false)
     private val channelsCatchingUpFlow = MutableStateFlow<Set<Long>>(emptySet())
+    // pushes and answers both come on the receiving side, in the order they were received: an answer's updates are never
+    // applied after a push that came behind it (journal 0219)
+    private val pushListener: (ByteArray) -> Unit = { bytes ->
+        if (queuedPushes.incrementAndGet() <= MAX_QUEUED_PUSHES) {
+            inbox.trySend(Input.Push(bytes))
+        } else {
+            queuedPushes.decrementAndGet()
+            if (pushesDropped.compareAndSet(false, true)) inbox.trySend(Input.Gap)
+        }
+    }
+
     private val listener: (TlFunction<*>, Any?) -> Unit = { function, value ->
         val result = when {
             // messages.importChatInvite and channels.joinChannel wrap the updates of a join
@@ -360,16 +372,10 @@ public class UpdatesManager(
         val started = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         scope = started
         client.resultListeners += listener
+        client.pushListeners += pushListener
         client.updateFollowers.incrementAndGet()
         following = true
         started.launch { write() }
-        started.launch(start = CoroutineStart.UNDISPATCHED) {
-            client.updates().collect {
-                if (queuedPushes.incrementAndGet() <= MAX_QUEUED_PUSHES) return@collect inbox.send(Input.Push(it))
-                queuedPushes.decrementAndGet()
-                if (pushesDropped.compareAndSet(false, true)) inbox.send(Input.Gap)
-            }
-        }
         started.launch(start = CoroutineStart.UNDISPATCHED) {
             client.events.collect { event ->
                 when (event) {
@@ -411,6 +417,7 @@ public class UpdatesManager(
      */
     public suspend fun close() {
         client.resultListeners -= listener
+        client.pushListeners -= pushListener
         val started = scope ?: return
         if (!following) return
         following = false
@@ -524,7 +531,12 @@ public class UpdatesManager(
                     if (early.size < MAX_EARLY) early += input
                     return
                 }
-                traced("ktproto:updatesApply") { if (input is Input.Push) process(input.updates, "push") else (input as Input.Result).let { processResult(it.value, it.channel) } }
+                if (input is Input.Push) {
+                    val updates = client.decodeUpdates(input.bytes) ?: return
+                    traced("ktproto:updatesApply") { process(updates, "push") }
+                } else {
+                    traced("ktproto:updatesApply") { (input as Input.Result).let { processResult(it.value, it.channel) } }
+                }
             }
             Input.Gap -> {
                 pushesDropped.set(false)
