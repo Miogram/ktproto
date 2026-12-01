@@ -485,12 +485,21 @@ simulated peer
   (`FakeCluster.uploadPartErrors` answers queued errors per part), a media address moved under
   an open upload session (`MTPROTO_CLUSTER_INVALID`, one new config, the file completes); the
   upload sessions that stored parts open one media connection each (journal 0196). part sizes grow
-  from 128 kb only past 4000 parts; an `UploadResume` sends only the parts it lacks, under its file
+  from 128 kb (32 kb on a slow uplink) only past 4000 parts; an `UploadResume` sends only the parts it lacks, under its file
   id (`FakeCluster.uploadPartCalls`), and one that does not fit the file is ignored;
   `aSlowUplinkGetsEveryPartThroughWithoutSendingItOverAndOver`: 768 kb through a `LatencyProxy` whose
   uplink carries 88 kb/s (`upBytesPerSecond`) with a 4 s answer timeout: done within a minute,
   progress at most 128 kb a step, no part stored more than twice and at most twice the file's bytes
   up (`upBytes`) (journal 0218)
+- `UploadPaceTest` (journal 0227): every session of dc 2, the main one too, through a `LatencyProxy` whose uplink is one
+  queue, first in first out, like a phone vpn's tunnel (`oneUplink`; `upStalled` holds it): a 234 kb photo at 12 kb/s in
+  32 kb parts, each stored once, within 1.3 times the time of its bytes, while a `help.getConfig` every 2 s is answered
+  within 4 s; the same photo with a 36 s stall in the middle: done, under 6 small parts more up than the file, a read made
+  during the stall answered within 8 s after it; after a slow photo with the uplink fast again a 4 mb file within 8 s with
+  8 or more parts in flight; a 1.5 mb file at 20 kb/s starting in 128 kb parts starts over after two of them in 32 kb
+  parts under a new file id (`Upload.Progress` 0 bytes, part -1). on `Uplink` with a test clock: one 32 kb part at a time
+  at 12 kb/s, none while a main call waits and the held one going once it is answered, no hold past 10 s of its wait; a
+  part answered in 100 ms after one held 40 s letting 640 kb out, one at a time while struggling
 - `DownloadTest` against `FakeCluster`, which enforces the offset and limit rules of
   `upload.getFile` like the server: `FLOOD_PREMIUM_WAIT_1` on two parts announced once per
   download (`FakeCluster.downloadPartErrors` answers queued errors per offset), a multi-mb file of odd size in 4 parallel parts emitted in

@@ -151,22 +151,28 @@ class UploadTest {
         assertEquals(UPLOAD_PART_SIZE, uploadPartSize(MAX_UPLOAD_PARTS.toLong() * UPLOAD_PART_SIZE))
         assertEquals(2 * UPLOAD_PART_SIZE, uploadPartSize(MAX_UPLOAD_PARTS.toLong() * UPLOAD_PART_SIZE + 1))
         assertEquals(MAX_UPLOAD_PART_SIZE, uploadPartSize(MAX_UPLOAD_PARTS.toLong() * MAX_UPLOAD_PART_SIZE))
+        // a slow uplink's parts, valid for telegram as well: 32 kb, doubled past 4000 of them
+        assertEquals(SLOW_UPLOAD_PART_SIZE, uploadPartSize(1, slow = true))
+        assertEquals(2 * SLOW_UPLOAD_PART_SIZE, uploadPartSize(MAX_UPLOAD_PARTS.toLong() * SLOW_UPLOAD_PART_SIZE + 1, slow = true))
+        assertEquals(MAX_UPLOAD_PART_SIZE, uploadPartSize(MAX_UPLOAD_PARTS.toLong() * MAX_UPLOAD_PART_SIZE, slow = true))
     }
 
     @Test
     fun aResumedUploadSendsOnlyThePartsTelegramLacks() = test { cluster, client ->
-        val bytes = Random(10).nextBytes(5 * UPLOAD_PART_SIZE + 1_000)
+        // over 1 mb, so in 128 kb parts while the pace of the uplink is not known yet
+        val bytes = Random(10).nextBytes(9 * UPLOAD_PART_SIZE + 1_000)
         val first = client.uploadFile("doc.bin", UploadSource.of(bytes)).toList().filterIsInstance<Upload.Progress>()
         val fileId = first.first().fileId
         assertEquals(setOf(fileId), first.map { it.fileId }.toSet())
-        assertEquals((0..5).toSet(), first.map { it.part }.toSet())
-        // the upload stopped after the first four parts: only the last two go again, under the same file id
-        val events = client.uploadFile("doc.bin", UploadSource.of(bytes), resume = UploadResume(fileId, UPLOAD_PART_SIZE, setOf(0, 1, 2, 3))).toList()
+        assertEquals(setOf(UPLOAD_PART_SIZE), first.map { it.partSize }.toSet())
+        assertEquals((0..9).toSet(), first.map { it.part }.toSet())
+        // the upload stopped after the first eight parts: only the last two go again, under the same file id
+        val events = client.uploadFile("doc.bin", UploadSource.of(bytes), resume = UploadResume(fileId, UPLOAD_PART_SIZE, (0..7).toSet())).toList()
         val file = assertIs<InputFile>(assertIs<Upload.Done>(events.last()).file)
         assertEquals(fileId, file.id)
         assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
-        assertEquals(4L * UPLOAD_PART_SIZE, assertIs<Upload.Progress>(events.first()).uploaded)
-        assertEquals(mapOf(0 to 1, 1 to 1, 2 to 1, 3 to 1, 4 to 2, 5 to 2), cluster.uploadPartCalls.filterKeys { it.first == fileId }.mapKeys { it.key.second })
+        assertEquals(8L * UPLOAD_PART_SIZE, assertIs<Upload.Progress>(events.first()).uploaded)
+        assertEquals((0..7).associateWith { 1 } + mapOf(8 to 2, 9 to 2), cluster.uploadPartCalls.filterKeys { it.first == fileId }.mapKeys { it.key.second })
         // a resume of other bytes is no resume
         val other = Random(11).nextBytes(2_000)
         val fresh = client.uploadFile("small.bin", UploadSource.of(other), resume = UploadResume(fileId, UPLOAD_PART_SIZE, setOf(4))).last() as Upload.Done

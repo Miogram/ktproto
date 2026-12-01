@@ -9,6 +9,8 @@ import cn.ellerotta.ktproto.crypto.SecureRandomSource
 import cn.ellerotta.ktproto.session.MtProtoException
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.TransportErrorException
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.channelFlow
@@ -20,6 +22,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.RandomAccessFile
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -40,13 +44,22 @@ public const val MAX_UPLOAD_PARTS: Int = 4000
 
 /**
  * at most this many parts of one file are in flight, and as many by default: 8 mb of 128 kb parts, what 16 parts of 512 kb
- * were before (journal 0196), so a fast path with a long round trip stays as fast. an upload starts with
- * [START_UPLOAD_WINDOW] and grows to it only while its parts come back quickly ([UploadWindow])
+ * were before (journal 0196), so a fast path with a long round trip stays as fast. the uploads of a dc keep only what
+ * their uplink carries in about two seconds in flight together ([Uplink])
  */
 public const val MAX_PARALLEL_UPLOADS: Int = 64
 
-/** the parts in flight an upload starts with, before it knows how fast its parts get through */
-internal const val START_UPLOAD_WINDOW: Int = 2
+/** the part size on a slow uplink: 32 kb, as telegram android's `FileUploadOperation` uses on a slow network */
+internal const val SLOW_UPLOAD_PART_SIZE: Int = 32 * 1024
+
+/** an uplink that carries less than this, 32 kb/s, is slow: its uploads go in [SLOW_UPLOAD_PART_SIZE] parts */
+internal const val SLOW_UPLINK_BYTES_PER_SECOND: Long = 32L * 1024
+
+/** a file up to this size takes [SLOW_UPLOAD_PART_SIZE] parts while the pace of the uplink is not known: 32 of them at most */
+internal const val SMALL_UPLOAD_SIZE: Long = 1024L * 1024
+
+/** an upload in parts larger than [SLOW_UPLOAD_PART_SIZE] that finds the uplink slow after this many parts starts over in smaller ones */
+internal const val START_OVER_AFTER_PARTS: Int = 2
 
 /** random-access bytes of a file to upload; [read] may be called from several coroutines at once */
 public interface UploadSource {
@@ -83,7 +96,8 @@ public interface UploadSource {
 public sealed interface Upload {
     /**
      * [uploaded] of [total] bytes are on the server, with [inFlight] parts of the file still on their way: part [part] of
-     * [partSize] bytes of the upload's [fileId] just arrived (-1: the parts a resumed upload started with, see [UploadResume])
+     * [partSize] bytes of the upload's [fileId] just arrived (-1: the parts a resumed upload started with, see [UploadResume],
+     * or none when an upload starts over in smaller parts under a new [fileId], see [uploadFile])
      */
     public class Progress(
         public val uploaded: Long,
@@ -108,16 +122,21 @@ public class UploadResume(public val fileId: Long, public val partSize: Int, pub
  * uploads [source] as [name] to the home dc on the four upload sessions (connections) of the dc, each part on the session
  * with the fewest parts of the file in flight, as telegram android spreads them over its upload connections
  * (`FileUploadOperation`): `upload.saveFilePart` with an md5 for files up to [BIG_FILE_SIZE], `upload.saveBigFilePart`
- * above. the parts are [UPLOAD_PART_SIZE], larger only to stay within [MAX_UPLOAD_PARTS]. up to [parallel] parts are in
- * flight once they come back quickly, fewer while they are slow, one while a session of the upload or the main session of
- * the dc gets no answer ([UploadWindow]). failed parts are retried up to [retries] times (network errors, server errors
- * such as -503, short flood waits); `FLOOD_PREMIUM_WAIT_X` is waited out without counting. with
- * [TransferOptions.unthrottled] (see [setTransferOptions]) [UNTHROTTLED_PARALLEL_UPLOADS] parts of [MAX_UPLOAD_PART_SIZE] are in
- * flight over eight upload sessions instead. the last event is [Upload.Done]
+ * above. the parts are [UPLOAD_PART_SIZE], larger only to stay within [MAX_UPLOAD_PARTS]; 32 kb on an uplink known to
+ * carry less than 32 kb/s, and for a file up to 1 mb while that is not known yet ([Uplink.partSize]). up to [parallel]
+ * parts are in flight, as many as the uplink of the dc carries in about two seconds with the other uploads of the dc, at
+ * least one; one while a session of the upload or the main session of the dc gets no answer, and none while a call of the
+ * main session waits for its answer ([Uplink]). an upload in larger parts that finds the uplink slow after its first two
+ * parts, with no more than a quarter of the file up, starts over once in 32 kb parts under a new file id: an
+ * [Upload.Progress] of 0 bytes with part -1 and the new [Upload.Progress.fileId] says so. failed parts are retried up to
+ * [retries] times (network errors, server errors such as -503, short flood waits); `FLOOD_PREMIUM_WAIT_X` is waited out
+ * without counting. with [TransferOptions.unthrottled] (see [setTransferOptions]) [UNTHROTTLED_PARALLEL_UPLOADS] parts of
+ * [MAX_UPLOAD_PART_SIZE] are in flight over eight upload sessions instead, whatever the uplink. the last event is
+ * [Upload.Done]
  *
  * with [resume] from an earlier upload of the same bytes only the parts it has not [UploadResume.saved] go, under its file
- * id; a resume that does not fit the file is ignored. the server keeps the parts for a while only; if using the file fails
- * with `FILE_PART_X_MISSING`, upload it again without one
+ * id and part size; a resume that does not fit the file is ignored. the server keeps the parts for a while only; if using
+ * the file fails with `FILE_PART_X_MISSING`, upload it again without one
  *
  * see https://core.telegram.org/api/files#uploading-files
  */
@@ -133,55 +152,87 @@ public fun TelegramClient.uploadFile(
     require(source.size <= MAX_UPLOAD_PARTS.toLong() * MAX_UPLOAD_PART_SIZE) { "file too big: ${source.size} bytes" }
     val options = transferOptions
     val resumed = resume?.takeIf { it.fits(source.size) }
-    val partSize = resumed?.partSize ?: if (options.unthrottled) MAX_UPLOAD_PART_SIZE else uploadPartSize(source.size)
-    val parts = ((source.size + partSize - 1) / partSize).toInt()
+    val dcId = homeDcId
+    // an unthrottled upload goes as fast as it can, whatever the uplink
+    val uplink = if (options.unthrottled) null else this@uploadFile.uplink(dcId)
     val big = source.size > BIG_FILE_SIZE
-    val fileId = resumed?.fileId ?: SecureRandomSource().nextLong()
     val md5 = if (big) null else md5Of(source)
-    val saved = resumed?.saved.orEmpty()
-    val todo = (0 until parts).filter { it !in saved }
-    val next = AtomicInteger(0)
-    val uploaded = AtomicLong(saved.sumOf { partLength(source.size, partSize, it).toLong() })
-    if (saved.isNotEmpty()) send(Upload.Progress(uploaded.get(), source.size, 0, fileId, partSize))
+    var partSize = resumed?.partSize ?: uplink?.partSize(source.size) ?: MAX_UPLOAD_PART_SIZE
+    var fileId = resumed?.fileId ?: SecureRandomSource().nextLong()
+    var saved = resumed?.saved.orEmpty()
+    // a resumed upload keeps the part size its parts on the server have
+    var mayStartOver = resumed == null && uplink != null && partSize > SLOW_UPLOAD_PART_SIZE
     val premium = PremiumWaitNotice(upload = true)
     val sessions = uploadSessions.take(options.fileSessions)
-    val lanes = Lanes(sessions.size)
     val most = if (options.unthrottled) UNTHROTTLED_PARALLEL_UPLOADS else parallel
-    val window = UploadWindow(most, adaptive = !options.unthrottled, targetNanos = config.session.answerTimeoutMillis * 1_000_000L / 3)
-    val dcId = homeDcId
-    val workers = List(minOf(most, todo.size)) {
-        launch {
-            while (next.get() < todo.size) {
-                window.enter { struggling(dcId, sessions) }
-                val index = next.getAndIncrement()
-                if (index >= todo.size) {
-                    window.leave()
-                    break
+    while (true) {
+        val size = partSize
+        val id = fileId
+        val parts = ((source.size + size - 1) / size).toInt()
+        val todo = (0 until parts).filter { it !in saved }
+        val next = AtomicInteger(0)
+        val uploaded = AtomicLong(saved.sumOf { partLength(source.size, size, it).toLong() })
+        if (saved.isNotEmpty()) send(Upload.Progress(uploaded.get(), source.size, 0, id, size))
+        val lanes = Lanes(sessions.size)
+        val flying = AtomicInteger()
+        val answered = AtomicInteger()
+        val startOver = AtomicBoolean()
+        val checkStartOver = mayStartOver
+        coroutineScope {
+            repeat(minOf(most, todo.size)) {
+                launch {
+                    while (!startOver.get()) {
+                        val ticket = uplink?.enter(size) { struggling(dcId, sessions) }
+                        val index = next.getAndIncrement()
+                        if (index >= todo.size || startOver.get()) {
+                            ticket?.leave()
+                            break
+                        }
+                        val part = todo[index]
+                        val bytes = source.read(part.toLong() * size, partLength(source.size, size, part))
+                        val request = if (big) SaveBigFilePart(id, part, parts, bytes) else SaveFilePart(id, part, bytes)
+                        val lane = lanes.take()
+                        flying.incrementAndGet()
+                        try {
+                            savePart(request, sessions[lane], retries, premium)
+                            ticket?.answered()
+                        } finally {
+                            lanes.release(lane)
+                            flying.decrementAndGet()
+                            ticket?.leave()
+                        }
+                        val done = uploaded.addAndGet(bytes.size.toLong())
+                        send(Upload.Progress(done, source.size, flying.get(), id, size, part))
+                        if (checkStartOver && answered.incrementAndGet() >= START_OVER_AFTER_PARTS && done <= source.size / 4 &&
+                            uplink!!.slow() && startOver.compareAndSet(false, true)
+                        ) {
+                            // the parts in flight are given up: the upload goes again from its first byte in small parts
+                            this@coroutineScope.coroutineContext.cancelChildren()
+                        }
+                    }
                 }
-                val part = todo[index]
-                val bytes = source.read(part.toLong() * partSize, partLength(source.size, partSize, part))
-                val request = if (big) SaveBigFilePart(fileId, part, parts, bytes) else SaveFilePart(fileId, part, bytes)
-                val lane = lanes.take()
-                val started = System.nanoTime()
-                val still = try {
-                    savePart(request, sessions[lane], retries, premium)
-                    window.answered(System.nanoTime() - started)
-                } finally {
-                    lanes.release(lane)
-                    window.leave()
-                }
-                send(Upload.Progress(uploaded.addAndGet(bytes.size.toLong()), source.size, still, fileId, partSize, part))
             }
         }
+        if (!startOver.get()) {
+            val file = if (big) InputFileBig(id, parts, name) else InputFile(id, parts, name, md5!!)
+            send(Upload.Done(file, source.size))
+            return@channelFlow
+        }
+        config.logger?.log("the uplink of dc $dcId carries ${uplink!!.rate()} bytes/s: the upload of $name starts over in ${SLOW_UPLOAD_PART_SIZE / 1024} kb parts")
+        partSize = uploadPartSize(source.size, slow = true)
+        fileId = SecureRandomSource().nextLong()
+        saved = emptySet()
+        mayStartOver = false
+        send(Upload.Progress(0, source.size, 0, fileId, partSize))
     }
-    workers.forEach { it.join() }
-    val file = if (big) InputFileBig(fileId, parts, name) else InputFile(fileId, parts, name, md5!!)
-    send(Upload.Done(file, source.size))
 }
 
-/** the part size of a file of [size] bytes: [UPLOAD_PART_SIZE], doubled while the file would need more than [MAX_UPLOAD_PARTS] */
-internal fun uploadPartSize(size: Long): Int {
-    var part = UPLOAD_PART_SIZE
+/**
+ * the part size of a file of [size] bytes: [UPLOAD_PART_SIZE], [SLOW_UPLOAD_PART_SIZE] on a [slow] uplink, doubled while
+ * the file would need more than [MAX_UPLOAD_PARTS]
+ */
+internal fun uploadPartSize(size: Long, slow: Boolean = false): Int {
+    var part = if (slow) SLOW_UPLOAD_PART_SIZE else UPLOAD_PART_SIZE
     while (part < MAX_UPLOAD_PART_SIZE && (size + part - 1) / part > MAX_UPLOAD_PARTS) part *= 2
     return part
 }
@@ -196,63 +247,143 @@ private fun UploadResume.fits(size: Long): Boolean {
 }
 
 /**
- * how many parts of one upload may be in flight. an [adaptive] window starts at [START_UPLOAD_WINDOW] and takes two more
- * for each part answered within [targetNanos] (a third of the session's answer timeout), up to [most]; a part that took
- * longer halves it, at least to one, once for each window's worth of answers. whatever its size, one part goes at a time
- * while a session of the upload or the main session of the dc gets no answer
- * ([cn.ellerotta.ktproto.session.MtProtoSession.gettingThrough]). a slow uplink then carries a few seconds' worth of parts,
- * each answered well within the answer timeout, instead of every part queued behind the others and the connection taken
- * for dead before any of them got through; a fast one grows to [most] within a few round trips, like tcp's slow start
+ * the uplink of a dc as its uploads find it ([TelegramClient.uplink]), and the calls of its main session waiting for an
+ * answer. its pace is what the uploads of the dc got answered while a part was in flight over the time the part was: the
+ * most of the samples of the last [RATE_WINDOW_NANOS], else the last one if it is younger than [RATE_MEMORY_NANOS]. the
+ * uploads keep as many bytes in flight together as that pace carries in [PACE_NANOS], one part while it is not known,
+ * and always at least one part; one part while a session of the upload or the main session of the dc gets no
+ * answer ([cn.ellerotta.ktproto.session.MtProtoSession.gettingThrough]). no new part goes while a call of the main
+ * session has waited for its answer longer than [HOLD_AFTER_NANOS] (from its start on a slow uplink), until it has
+ * waited [HOLD_MOST_NANOS]
+ *
+ * a mobile uplink that carries 12 kb/s, or nothing for a while, so has one small part out at a time, behind which a
+ * message or a read waits a few seconds at most, not a queue of parts; a stall leaves that one part waiting, and the first
+ * part answered quickly afterwards takes the pace back up. a fast one grows from the first answers like tcp's slow start,
+ * each round trip letting out two seconds' worth of what the parts in flight brought back in it
  */
-internal class UploadWindow(private val most: Int, private val adaptive: Boolean, private val targetNanos: Long) {
-    @Volatile var size: Int = if (adaptive) minOf(START_UPLOAD_WINDOW, most) else most
-        private set
+internal class Uplink(private val now: () -> Long = System::nanoTime) {
+    /** a part in flight, from [enter] to [leave] */
+    inner class Part(val bytes: Int, val sentAt: Long, val deliveredBefore: Long) {
+        /** the part was answered: a pace sample of the bytes answered while it was in flight */
+        fun answered() = answered(this)
 
-    private val flying = AtomicInteger()
-    private val changes = MutableStateFlow(0)
+        /** the part left the flight, answered or not */
+        fun leave() = leave(this)
+    }
 
-    // answers since the window was last halved
-    private var sinceCut = 0
+    private var flyingBytes = 0L
+    private var flyingParts = 0
 
-    /** waits until one more part fits the window, then counts it in flight until [leave] */
-    suspend fun enter(struggling: suspend () -> Boolean) {
+    // the bytes of every part answered so far
+    private var delivered = 0L
+
+    // pace samples, oldest first: when, bytes per second
+    private val samples = ArrayDeque<LongArray>()
+
+    // the calls of the main session waiting for their answer: when each started
+    private val mainCalls = ConcurrentHashMap<Long, Long>()
+    private val callIds = AtomicLong()
+    private val changes = MutableStateFlow(0L)
+
+    /** the bytes per second the uplink carries, null while not known */
+    @Synchronized fun rate(): Long? {
+        val t = now()
+        while (samples.size > 1 && t - samples.first()[0] > RATE_WINDOW_NANOS) samples.removeFirst()
+        val last = samples.lastOrNull() ?: return null
+        if (t - last[0] > RATE_WINDOW_NANOS) return last[1].takeIf { t - last[0] <= RATE_MEMORY_NANOS }
+        return samples.maxOf { it[1] }
+    }
+
+    /** whether the uplink is known to carry less than [SLOW_UPLINK_BYTES_PER_SECOND] */
+    fun slow(): Boolean = rate()?.let { it < SLOW_UPLINK_BYTES_PER_SECOND } ?: false
+
+    /** the part size of a new upload of [size] bytes; while the pace is not known small parts cost a small file nothing */
+    fun partSize(size: Long): Int {
+        val rate = rate()
+        return uploadPartSize(size, slow = if (rate == null) size <= SMALL_UPLOAD_SIZE else rate < SLOW_UPLINK_BYTES_PER_SECOND)
+    }
+
+    /** the bytes the uploads may have in flight together, at least a part of [bytes] */
+    private fun budget(bytes: Int): Long {
+        val rate = rate() ?: return bytes.toLong()
+        return maxOf(bytes.toLong(), rate * PACE_NANOS / 1_000_000_000)
+    }
+
+    /** waits until a part of [bytes] may go, then counts it in flight until [leave] */
+    suspend fun enter(bytes: Int, struggling: suspend () -> Boolean): Part {
         while (true) {
             val seen = changes.value
-            val limit = if (adaptive && struggling()) 1 else size
-            val now = flying.get()
-            if (now < limit) {
-                if (flying.compareAndSet(now, now + 1)) return
-                continue
+            val alone = struggling()
+            val wait = synchronized(this) {
+                val t = now()
+                val held = heldFor(t)
+                if (held == 0L && (flyingParts == 0 || !alone && flyingBytes + bytes <= budget(bytes))) {
+                    flyingParts++
+                    flyingBytes += bytes
+                    return Part(bytes, t, delivered)
+                }
+                if (held > 0) minOf(held, RECHECK_NANOS) else RECHECK_NANOS
             }
-            // a part coming back, or a while later for sessions that get through again
-            withTimeoutOrNull(STRUGGLE_RECHECK_MILLIS) { changes.first { it != seen } }
+            // a part coming back, a main call answered, or a while later for sessions that get through again
+            withTimeoutOrNull((wait + 999_999) / 1_000_000) { changes.first { it != seen } }
         }
     }
 
-    /** a part left the flight, answered or not */
-    fun leave() {
-        flying.decrementAndGet()
+    @Synchronized private fun answered(part: Part) {
+        val t = now()
+        delivered += part.bytes
+        val took = maxOf(t - part.sentAt, MIN_SAMPLE_NANOS)
+        samples.addLast(longArrayOf(t, (delivered - part.deliveredBefore) * 1_000_000_000 / took))
+        rate()
+    }
+
+    private fun leave(part: Part) {
+        synchronized(this) {
+            flyingParts--
+            flyingBytes -= part.bytes
+        }
         changes.update { it + 1 }
     }
 
-    /** a part was answered [latencyNanos] after it went out; the other parts in flight */
-    @Synchronized fun answered(latencyNanos: Long): Int {
-        if (adaptive) {
-            sinceCut++
-            if (latencyNanos <= targetNanos) {
-                size = minOf(size + 2, most)
-            } else if (sinceCut >= size) {
-                // the parts that went out with the larger window come back slow as well: one cut for all of them
-                size = maxOf(size / 2, 1)
-                sinceCut = 0
-            }
+    /** a call of the main session went out; [mainCallEnded] with what this returns once it ended */
+    fun mainCallStarted(): Long = callIds.incrementAndGet().also { mainCalls[it] = now() }
+
+    fun mainCallEnded(call: Long) {
+        if (mainCalls.remove(call) != null) changes.update { it + 1 }
+    }
+
+    /** how much longer a main call waiting at [t] holds new parts; 0 if none does */
+    private fun heldFor(t: Long): Long {
+        val after = if (slow()) 0L else HOLD_AFTER_NANOS
+        var held = 0L
+        for (started in mainCalls.values) {
+            val waited = t - started
+            if (waited >= after && waited < HOLD_MOST_NANOS) held = maxOf(held, HOLD_MOST_NANOS - waited)
         }
-        return flying.get() - 1
+        return held
     }
 }
 
-/** how often a full [UploadWindow] looks again whether its sessions get through, when no part comes back meanwhile */
-private const val STRUGGLE_RECHECK_MILLIS = 1_000L
+/** the pace of an uplink is the most it carried over about this long, 10 s */
+private const val RATE_WINDOW_NANOS = 10_000_000_000L
+
+/** after this long without a sample, 5 min, the pace of an uplink is not known any more */
+private const val RATE_MEMORY_NANOS = 300_000_000_000L
+
+/** the uploads of a dc keep what their uplink carries in this long in flight, 2 s */
+private const val PACE_NANOS = 2_000_000_000L
+
+/** a call of the main session waiting this long, 1 s, holds new parts (from its start on a slow uplink) */
+private const val HOLD_AFTER_NANOS = 1_000_000_000L
+
+/** a call of the main session holds new parts until it has waited this long, 10 s */
+private const val HOLD_MOST_NANOS = 10_000_000_000L
+
+/** the shortest time a pace sample counts a part in flight */
+private const val MIN_SAMPLE_NANOS = 1_000_000L
+
+/** how often [Uplink.enter] looks again when nothing changed: sessions may get through again, a main call stop holding */
+private const val RECHECK_NANOS = 1_000_000_000L
 
 /** the upload sessions of a dc that the parts of a file take turns on, the first [FILE_SESSIONS] unless unthrottled */
 private val uploadSessions = TelegramClient.Kind.entries.filter { it.upload }

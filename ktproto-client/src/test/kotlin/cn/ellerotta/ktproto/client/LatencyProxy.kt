@@ -16,7 +16,8 @@ import kotlin.concurrent.thread
  * connections drop everything without closing, like a network that went away under them, [dropLinks] closes them, and
  * [refuse] closes new connections at once, like a vpn that accepts a connect and has no route behind it, [refuseNext] only
  * the next ones, and [blackholeNew] takes new ones and lets nothing through them, like a throttling network.
- * [upBytesPerSecond] caps what all its connections together deliver toward the server, like a slow mobile uplink
+ * [upBytesPerSecond] caps what all its connections together deliver toward the server, like a slow mobile uplink;
+ * with [oneUplink] that goes through one queue, first in first out, like a phone vpn's tunnel, and [upStalled] holds it
  */
 class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) : AutoCloseable {
     private val server = ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())
@@ -68,7 +69,62 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
         if (wait > 0) Thread.sleep(wait / 1_000_000, (wait % 1_000_000).toInt())
     }
 
+    /**
+     * while true when a connection opens, what it sends toward the server goes through one queue with what the other such
+     * connections send, first in first out at [upBytesPerSecond]: a phone vpn whose local stack takes every write at once
+     * and whose tunnel carries the bytes in the order they were written, so a small call waits behind every part before it
+     */
+    @Volatile var oneUplink: Boolean = false
+
+    /** while true, the one uplink ([oneUplink]) carries nothing and what is written waits, like a radio stall */
+    @Volatile var upStalled: Boolean = false
+
+    private class Chunk(val link: Link?, val at: Long, val bytes: ByteArray)
+
+    private val upQueue = LinkedBlockingQueue<Chunk>()
+
+    // bytes the one uplink may carry now, at most a slice, and when it last counted them
+    private var upCredit = 0.0
+    private var upCounted = 0L
+
+    /** waits until the one uplink has carried [count] more bytes, at the rate and stall of each moment */
+    private fun carry(count: Int) {
+        while (true) {
+            val now = System.nanoTime()
+            val rate = upBytesPerSecond
+            if (rate <= 0 && !upStalled) return
+            if (!upStalled) upCredit = minOf(upCredit + (now - upCounted) * rate / 1e9, UPLINK_SLICE.toDouble())
+            upCounted = now
+            if (upCredit >= count) {
+                upCredit -= count
+                return
+            }
+            Thread.sleep(2)
+        }
+    }
+
     init {
+        thread(isDaemon = true, name = "latency-proxy-uplink") {
+            while (true) {
+                val chunk = upQueue.take()
+                val link = chunk.link ?: break
+                if (chunk.bytes.isEmpty()) {
+                    if (!link.dead) link.close()
+                    continue
+                }
+                val wait = chunk.at - System.nanoTime() / 1_000_000
+                if (wait > 0) Thread.sleep(wait)
+                var sent = 0
+                while (sent < chunk.bytes.size) {
+                    val n = minOf(UPLINK_SLICE, chunk.bytes.size - sent)
+                    carry(n)
+                    // a closed connection's bytes went through the tunnel all the same
+                    if (!link.dead) runCatching { link.upstream.getOutputStream().write(chunk.bytes, sent, n) }
+                    upSent.addAndGet(n.toLong())
+                    sent += n
+                }
+            }
+        }
         thread(isDaemon = true, name = "latency-proxy") {
             while (true) {
                 val client = try {
@@ -109,11 +165,12 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
     }
 
     override fun close() {
+        upQueue.put(Chunk(null, 0, ByteArray(0)))
         server.close()
         links.forEach { it.close() }
     }
 
-    private inner class Link(private val client: Socket, private val upstream: Socket) {
+    private inner class Link(private val client: Socket, val upstream: Socket) {
         @Volatile var dead = false
         @Volatile var answered = false
         val open: Boolean get() = !client.isClosed && !upstream.isClosed
@@ -124,6 +181,7 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
         }
 
         private fun pipe(from: Socket, to: Socket) {
+            val shared = to === upstream && oneUplink
             val queue = LinkedBlockingQueue<Pair<Long, ByteArray>>()
             thread(isDaemon = true) {
                 val buffer = ByteArray(64 * 1024)
@@ -131,12 +189,15 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
                     while (true) {
                         val read = from.getInputStream().read(buffer)
                         if (read < 0) break
-                        if (!dead) queue.put(System.nanoTime() / 1_000_000 + oneWayMillis to buffer.copyOf(read))
+                        val at = System.nanoTime() / 1_000_000 + oneWayMillis
+                        if (dead) continue
+                        if (shared) upQueue.put(Chunk(this, at, buffer.copyOf(read))) else queue.put(at to buffer.copyOf(read))
                     }
                 } catch (_: IOException) {
                 }
-                queue.put(0L to ByteArray(0))
+                if (shared) upQueue.put(Chunk(this, 0, ByteArray(0))) else queue.put(0L to ByteArray(0))
             }
+            if (shared) return
             thread(isDaemon = true) {
                 try {
                     while (true) {

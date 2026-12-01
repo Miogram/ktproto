@@ -445,12 +445,17 @@ public class TelegramClient(public val config: ClientConfig) {
                         // the answer's updates go on as it is received, before a push that comes after it: the caller's
                         // dispatcher (an app's main thread) may resume it only later (journal 0219)
                         val home = kind == Kind.Main && (target == homeDcId || target == newHome)
+                        // uploads of the dc hold new parts while a call of its main session waits (Uplink)
+                        val uplink = if (kind == Kind.Main) uplink(target) else null
+                        val mainCall = uplink?.mainCallStarted() ?: 0L
                         val result = try {
                             session.call(function, if (home) { value -> resultListeners.forEach { it(function, value) } } else null)
                         } catch (e: RpcException) {
                             // an error of the dc itself, e.g. SESSION_PASSWORD_NEEDED after USER_MIGRATE, proves it as well
                             if (target == newHome && e !is MigrateException) setHomeDc(target)
                             throw e
+                        } finally {
+                            uplink?.mainCallEnded(mainCall)
                         }
                         if (target == newHome) setHomeDc(target)
                         afterCall(target, function, result)
@@ -797,6 +802,12 @@ public class TelegramClient(public val config: ClientConfig) {
 
     /** the ip version the file sessions of [dcId] take: its main session's, else the home dc's; null before either connected */
     private fun ipVersion(dcId: Int): Boolean? = mainIpVersions[dcId] ?: mainIpVersions[homeDcId]
+
+    // the uplink of each dc as its uploads find it, and the calls of its main session waiting for an answer
+    private val uplinks = ConcurrentHashMap<Int, Uplink>()
+
+    /** the [Uplink] of [dcId], which its uploads pace their parts by */
+    internal fun uplink(dcId: Int): Uplink = uplinks.getOrPut(dcId) { Uplink() }
 
     // the answer time of each dc, shared by its sessions
     private val answerTimes = ConcurrentHashMap<Int, AnswerTimes>()

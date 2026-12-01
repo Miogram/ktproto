@@ -25,9 +25,10 @@ for android (minSdk 31), built to be tree-shakeable
 - qr code login (`qrLogin`): renewed tokens, dc migration, 2fa after the scan
 - push notifications (`registerPushDevice`, `decryptPush`): fcm registration with a secret kept
   in the session, optionally without the silent pushes of muted chats (`noMuted`), and decryption of encrypted pushes into a typed `PushNotification`
-- file uploads (`uploadFile`): 128 kb parts, up to 64 in flight over four upload sessions on the media
-  address of the dc, fewer while they come back slowly, md5 for small files, `saveBigFilePart` for big ones, retries per
-  part, and an `UploadResume` to go on with the parts an earlier upload saved
+- file uploads (`uploadFile`): 128 kb parts (32 kb on a slow uplink), up to 64 in flight over four upload sessions on the
+  media address of the dc, as many as the dc's uplink carries in two seconds and none while a call of the main session
+  waits, md5 for small files, `saveBigFilePart` for big ones, retries per part, and an `UploadResume` to go on with the
+  parts an earlier upload saved
 - unthrottled transfers (`setTransferOptions(TransferOptions(unthrottled = true))`): 1 mb download parts from the first,
   16 parts in flight, eight download and eight upload sessions per dc (telegram's own limit of accounts without premium stays)
 - voice message waveforms (`encodeWaveform`, `decodeWaveform`) and stripped photo thumbnails
