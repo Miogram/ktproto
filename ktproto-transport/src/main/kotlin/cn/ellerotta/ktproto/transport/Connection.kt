@@ -140,6 +140,10 @@ public class TcpConnection private constructor(private val socket: Socket, priva
                         throw e
                     }
                 }
+            } catch (e: CancellationException) {
+                // also one given up as its connect returned: the scope ends in the cancellation, the socket is nobody's
+                socket.close()
+                throw e
             } catch (e: IOException) {
                 socket.close()
                 throw TransportClosedException("cannot connect to $host:$port: ${e.message}", e)

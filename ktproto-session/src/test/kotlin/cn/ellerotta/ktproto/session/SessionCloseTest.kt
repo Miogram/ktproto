@@ -3,14 +3,18 @@ package cn.ellerotta.ktproto.session
 import cn.ellerotta.ktproto.api.functions.help.GetNearestDc
 import cn.ellerotta.ktproto.crypto.AuthKey
 import cn.ellerotta.ktproto.crypto.SecureRandomSource
+import cn.ellerotta.ktproto.testing.FakeTelegramServer
 import cn.ellerotta.ktproto.transport.Connection
 import cn.ellerotta.ktproto.transport.MtProtoTransport
+import cn.ellerotta.ktproto.transport.TcpConnection
 import cn.ellerotta.ktproto.transport.TransportClosedException
 import cn.ellerotta.ktproto.transport.TransportCodec
+import cn.ellerotta.ktproto.transport.TransportOptions
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -19,6 +23,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -148,5 +153,35 @@ class SessionCloseTest {
         // the loop gives up the failed exchange; the session stays closed
         delay(200)
         assertEquals(SessionState.Closed, session.state.value)
+    }
+
+    @Test
+    fun aConnectionThatOpensAsTheSessionClosesIsClosed() = test {
+        // the session's coroutines on one thread: the shutdown runs after the connect returned and before the loop goes on
+        val thread = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            FakeTelegramServer().use { server ->
+                lateinit var session: MtProtoSession
+                val connect = suspend {
+                    MtProtoTransport.connect("127.0.0.1", server.port, TransportOptions(), TcpConnection.factory(), random)
+                        .also { session.close() }
+                }
+                session = MtProtoSession(
+                    AuthKey(random.bytes(256)), 0L, MessageIdGenerator(), random, connect,
+                    SessionConfig(fetchFutureSalts = false), dispatcher = thread,
+                )
+                val call = async(start = CoroutineStart.UNDISPATCHED) { runCatching { session.invoke(GetNearestDc) } }
+                session.start()
+                withTimeout(5_000) { session.state.first { it == SessionState.Closed } }
+                val ended = withTimeoutOrNull(5_000) {
+                    while (server.connectionsAccepted() == 0 || server.openConnections() > 0) delay(10)
+                }
+                assertNotNull(ended, "the connection that opened as the session closed stays open (${server.openConnections()} open)")
+                assertTrue(call.await().exceptionOrNull() is SessionClosedException)
+                assertEquals(1, server.connectionsAccepted())
+            }
+        } finally {
+            thread.close()
+        }
     }
 }

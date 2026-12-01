@@ -108,9 +108,10 @@ internal class MediaRoute(private val dcId: Int, private val log: (String) -> Un
  * reaches open sessions, starting with the one that worked last. the attempts overlap like happy
  * eyeballs (https://www.rfc-editor.org/rfc/rfc8305#section-5): the next address starts when the
  * one before failed or did not connect within [attemptDelayMillis], the first connection wins and
- * the others are closed. an address whose last connection never received a byte (a vpn or proxy
- * that accepts any tcp connect and then resets it, a black hole behind it) is tried after the
- * others, as telegram android moves on to the next address of a dc after a connection that failed
+ * the others are closed, as is every connection of a dial given up. an address whose last
+ * connection never received a byte (a vpn or proxy that accepts any tcp connect and then resets
+ * it, a black hole behind it) is tried after the others, as telegram android moves on to the next
+ * address of a dc after a connection that failed
  */
 internal class Dialer(
     private val addresses: () -> List<DcAddress>,
@@ -135,11 +136,20 @@ internal class Dialer(
         val silent = previous >= 0 && lastTransport?.bytesRead == 0L
         if (silent) log("dc ${known[previous].id} ${known[previous].host}:${known[previous].port} sent nothing on the last connection, trying the next address first")
         val start = if (previous < 0) 0 else if (silent) (previous + 1) % known.size else previous
-        return coroutineScope { race(List(known.size) { known[(start + it) % known.size] }) }
+        var won: MtProtoTransport? = null
+        try {
+            return coroutineScope { race(List(known.size) { known[(start + it) % known.size] }).also { won = it } }
+        } catch (e: Throwable) {
+            // given up as the scope waited for the other attempts to end: nobody takes the connection that won
+            won?.close()
+            throw e
+        }
     }
 
     private suspend fun CoroutineScope.race(order: List<DcAddress>): MtProtoTransport {
-        val results = Channel<Attempt>(Channel.UNLIMITED)
+        // a connection nobody takes is closed: one that lost the race, or one that opened as the dial was given up, left in
+        // the channel or handed to a receive cancelled before it resumed
+        val results = Channel<Attempt>(Channel.UNLIMITED) { it.transport?.close() }
         var started = 0
         var running = 0
         fun next() {
@@ -153,32 +163,31 @@ internal class Dialer(
                 } catch (e: Exception) {
                     Attempt(address, null, e)
                 }
-                // a connection that lost the race
+                // a connection that lost the race or came after the dial ended
                 if (!results.trySend(attempt).isSuccess) attempt.transport?.close()
             }
         }
-        next()
-        while (true) {
-            val attempt = if (started < order.size) withTimeoutOrNull(attemptDelayMillis) { results.receive() } else results.receive()
-            if (attempt == null) {
-                next()
-                continue
-            }
-            running--
-            val transport = attempt.transport
-            if (transport != null) {
-                last = attempt.address
-                lastTransport = transport
-                results.close()
-                while (true) {
-                    val late = results.tryReceive().getOrNull() ?: break
-                    late.transport?.close()
+        try {
+            next()
+            while (true) {
+                val attempt = if (started < order.size) withTimeoutOrNull(attemptDelayMillis) { results.receive() } else results.receive()
+                if (attempt == null) {
+                    next()
+                    continue
                 }
-                coroutineContext.cancelChildren()
-                return transport
+                running--
+                val transport = attempt.transport
+                if (transport != null) {
+                    last = attempt.address
+                    lastTransport = transport
+                    return transport
+                }
+                log("dc ${attempt.address.id} ${attempt.address.host}:${attempt.address.port} unreachable: ${attempt.failure?.message}")
+                if (started < order.size) next() else if (running == 0) throw attempt.failure ?: MtProtoException("no address")
             }
-            log("dc ${attempt.address.id} ${attempt.address.host}:${attempt.address.port} unreachable: ${attempt.failure?.message}")
-            if (started < order.size) next() else if (running == 0) throw attempt.failure ?: MtProtoException("no address")
+        } finally {
+            results.cancel()
+            coroutineContext.cancelChildren()
         }
     }
 

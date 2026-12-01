@@ -291,7 +291,10 @@ exits with status 1 if anything failed
   scope, after both) let no exception reach the uncaught exception handler; with reads and a
   connect that cancellation does not end, like those of a socket, a connection whose connect
   ends after `close` is closed, and `close` during a temporary key exchange closes its
-  connection, fails the pending call with `SessionClosedException` and leaves the state `Closed`
+  connection, fails the pending call with `SessionClosedException` and leaves the state `Closed`;
+  against the fake server with the session's coroutines on one thread, a connection whose connect
+  returned just as the session closed (the shutdown runs before the loop takes it) is closed: the
+  fake has no connection open and the pending call fails with `SessionClosedException` (journal 0220)
 - `TemporaryKeysTest`: pfs against the fake server: calls run on a bound temporary key and
   count as the permanent key, the binding goes first and initConnection follows once; a
   temporary key the server forgot is replaced and initConnection sent again without touching the
@@ -358,7 +361,10 @@ simulated peer
 - `DialerTest` on the virtual clock (journal 0141): a black-holed ipv4 address (5 s connect
   timeout) does not hold up ipv6, which connects 250 + 50 ms after the start; a failed address
   starts the next at once and the one that worked goes first next time; of two connections the
-  slower is never used (closed); every address failing fails the dial
+  slower is never used (closed); every address failing fails the dial; a dial given up while the
+  connection that won waits for the other attempt to end closes it, and against the fake server a
+  connection that opens as its session closes, the dial given up before the race took it, is
+  closed (journal 0220)
 - `ParallelSessionsTest` (journals 0199, 0201, 0209): with `SessionBehaviour.rejectParallelMainSessions` (the fake ends a key's
   authorization with `406 AUTH_KEY_DUPLICATED` when its api calls come over a second non-media connection while the first
   is open), a second client on one storage is refused with `MainSessionTakenException` (dc 2) while the first keeps its

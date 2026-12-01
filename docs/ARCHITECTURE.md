@@ -96,7 +96,11 @@ something due looks again 250 ms later instead of in a busy loop
 making a temporary key on are closed, then the event channel closes and the scope is cancelled.
 the loop hands its events over with `trySend` and stops when that fails, so a report racing the
 shutdown neither throws out of the scope nor leaves a connection open, and its state changes
-no longer replace `Closed`
+no longer replace `Closed`. a connection is the loop's from the moment its connect returned
+(`adopt`), not only once it came back through the coroutines of the dial: a shutdown that
+cancels them on the way loses the value but closes the connection, and one that opens after
+the shutdown is closed at once. a dial the `Dialer` gives up closes the connections it opened
+meanwhile as well (journal 0220)
 
 with perfect forward secrecy ([ADR 0006](decisions/0006-perfect-forward-secrecy.md)) the
 connection loop runs a temporary key exchange on each new connection that needs a key and hands

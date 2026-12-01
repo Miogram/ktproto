@@ -1,23 +1,39 @@
 package cn.ellerotta.ktproto.client
 
+import cn.ellerotta.ktproto.crypto.AuthKey
+import cn.ellerotta.ktproto.crypto.SecureRandomSource
 import cn.ellerotta.ktproto.session.DcAddress
+import cn.ellerotta.ktproto.session.MessageIdGenerator
+import cn.ellerotta.ktproto.session.MtProtoSession
+import cn.ellerotta.ktproto.session.SessionConfig
+import cn.ellerotta.ktproto.testing.FakeTelegramServer
 import cn.ellerotta.ktproto.transport.Connection
 import cn.ellerotta.ktproto.transport.MtProtoTransport
+import cn.ellerotta.ktproto.transport.TcpConnection
 import cn.ellerotta.ktproto.transport.TransportClosedException
 import cn.ellerotta.ktproto.transport.TransportCodec
+import cn.ellerotta.ktproto.transport.TransportOptions
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
-/** the dialer races the addresses of a dc (happy eyeballs) on the virtual clock */
+/** the dialer races the addresses of a dc (happy eyeballs) on the virtual clock and leaves no connection of a dial given up open */
 @OptIn(ExperimentalCoroutinesApi::class)
 class DialerTest {
     private val ipv4 = DcAddress(2, "149.154.167.51", 443)
@@ -118,5 +134,47 @@ class DialerTest {
     fun everyAddressFailingFailsTheDial() = runTest {
         val dialer = Dialer({ listOf(ipv4, ipv6) }, { address -> throw TransportClosedException("no route to ${address.host}") }, {})
         assertFailsWith<TransportClosedException> { dialer.dial() }
+    }
+
+    @Test
+    fun theWinnerOfADialGivenUpWhileAnotherAttemptEndsIsClosed() = runTest {
+        val dialer = Dialer({ listOf(ipv4, ipv6) }, { address ->
+            if (address == ipv4) {
+                // a blocking connect takes a moment to end once it is given up
+                withContext(NonCancellable) { delay(1_000) }
+                throw TransportClosedException("connect timed out")
+            }
+            delay(50)
+            transport(address)
+        }, {})
+        val dialing = launch { dialer.dial() }
+        // ipv6 wins at 300 ms; the dial is given up while it waits for the ipv4 attempt to end
+        delay(400)
+        dialing.cancel()
+        dialing.join()
+        assertTrue(lines.single().closed, "the connection that won a dial given up stays open")
+    }
+
+    @Test
+    fun aConnectionThatOpensAsTheSessionClosesIsClosed() = runBlocking {
+        FakeTelegramServer().use { server ->
+            val random = SecureRandomSource()
+            lateinit var session: MtProtoSession
+            val dialer = Dialer({ listOf(server.address) }, { address ->
+                val transport = MtProtoTransport.connect(address.host, address.port, TransportOptions(), TcpConnection.factory(), random)
+                // the session closes as the connect returns: the dial is given up before the race takes the connection
+                session.close()
+                val attempt = currentCoroutineContext().job
+                while (attempt.isActive) Thread.sleep(1)
+                transport
+            }, {})
+            session = MtProtoSession(AuthKey(random.bytes(256)), 0L, MessageIdGenerator(), random, dialer::dial, SessionConfig(fetchFutureSalts = false))
+            session.start()
+            val ended = withTimeoutOrNull(5_000) {
+                while (server.connectionsAccepted() == 0 || server.openConnections() > 0) delay(10)
+            }
+            assertNotNull(ended, "the connection that opened as the session closed stays open (${server.openConnections()} open)")
+            assertEquals(1, server.connectionsAccepted())
+        }
     }
 }

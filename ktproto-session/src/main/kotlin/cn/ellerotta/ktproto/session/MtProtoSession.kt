@@ -36,6 +36,7 @@ import cn.ellerotta.ktproto.transport.TransportPacket
 import cn.ellerotta.ktproto.transport.TransportProtocol
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -170,7 +171,8 @@ public data class ServerSalts(val current: Long, val future: List<FutureSalt> = 
  * [authKey] is the permanent key. without [temporaryKeys] messages are encrypted with it; with
  * them every connection gets a temporary key bound to it (perfect forward secrecy).
  * [connectionInit] wraps the first api call after each new or newly bound key. [resumeKey], a
- * bound temporary key of an earlier session of [authKey] ([boundKey]), saves the key exchange
+ * bound temporary key of an earlier session of [authKey] ([boundKey]), saves the key exchange.
+ * [dispatcher] runs the session's coroutines; a test pins them to one thread to order them
  */
 @InternalKtprotoApi
 public class MtProtoSession(
@@ -187,8 +189,9 @@ public class MtProtoSession(
     private val connectionInit: ConnectionInit? = null,
     resumeKey: BoundTemporaryKey? = null,
     private val answerTimes: AnswerTimes = AnswerTimes(),
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val events = Channel<Event>(Channel.UNLIMITED)
 
     private val stateFlow = MutableStateFlow(SessionState.Connecting)
@@ -477,7 +480,7 @@ public class MtProtoSession(
                 // the actor moved to the connection of the next temporary key: receive on it
                 id = next.connection
                 t = next.transport
-                loopTransport = t
+                if (!adopt(t)) return
             } else {
                 loopState(SessionState.Connecting)
                 id = connectionIds.incrementAndGet()
@@ -498,11 +501,10 @@ public class MtProtoSession(
                 }
                 if (wake.tryReceive().isSuccess) {
                     // reconnectNow during connect: this connection may use the network that went away
-                    t.close()
+                    drop(t)
                     backoff = config.reconnectDelayMillis
                     continue
                 }
-                loopTransport = t
                 val temporary = if (temporaryKeys != null && (temporaryKeyNeeded || clock.nowMillis() >= temporaryExpiresAtMillis - forceRenewMillis || madeForOtherAddress(temporaryKeys))) {
                     try {
                         createTemporaryKey(t, temporaryKeys).also { temporaryKeyNeeded = false }
@@ -511,7 +513,7 @@ public class MtProtoSession(
                         throw e
                     } catch (e: Exception) {
                         log("temporary key exchange failed: ${e.message}")
-                        t.close()
+                        drop(t)
                         loopState(SessionState.Disconnected)
                         retryIfSwitched(e)
                         failures++
@@ -558,7 +560,7 @@ public class MtProtoSession(
                 lost = e
                 if (!report(Event.Disconnected(id, e))) return
             }
-            loopTransport = null
+            release(t)
             // a frame alone proves nothing, anyone on the path can send one: the connection worked once a
             // message of it decrypted, which the actor knows after it took every frame read
             awaitDrained()
@@ -617,10 +619,13 @@ public class MtProtoSession(
         drained.trySend(Unit)
     }
 
-    /** [connect], given up when [reconnectNow] wakes the loop meanwhile (null): the dial may use the network that went away */
+    /**
+     * [connect], given up when [reconnectNow] wakes the loop meanwhile (null): the dial may use the network that went away.
+     * the connection is the loop's ([adopt]) once it opened, before the coroutines hand it on: a shutdown that cancels them
+     * meanwhile loses it on the way and still closes it, and one that opens after the shutdown is closed at once
+     */
     private suspend fun dial(): MtProtoTransport? = supervisorScope {
-        // a connect that ignored the cancellation (a closed session, a wake) comes back unused
-        val dialing = async { connect().also { if (!isActive) it.close() } }
+        val dialing = async { connect().also { if (!adopt(it)) throw CancellationException("the session is closed") } }
         val woken = select {
             dialing.onJoin { false }
             wake.onReceive { true }
@@ -629,9 +634,32 @@ public class MtProtoSession(
         log("reconnecting now, giving up the connect under way")
         dialing.cancel()
         dialing.join()
-        // one that finished just before is not used either
-        if (!dialing.isCancelled) dialing.await().close()
+        // one that opened anyway, also just before, is not used either
+        synchronized(loopLock) { loopTransport.also { loopTransport = null } }?.close()
         null
+    }
+
+    /** the loop takes [t] as its connection; false, with [t] closed, once the session shut down: nobody would close it */
+    private fun adopt(t: MtProtoTransport): Boolean {
+        synchronized(loopLock) {
+            if (!loopClosed) {
+                loopTransport = t
+                return true
+            }
+        }
+        t.close()
+        return false
+    }
+
+    /** the loop is done with [t], which it closed */
+    private fun release(t: MtProtoTransport) {
+        synchronized(loopLock) { if (loopTransport === t) loopTransport = null }
+    }
+
+    /** closes [t], a connection of the loop it does not go on with */
+    private fun drop(t: MtProtoTransport) {
+        t.close()
+        release(t)
     }
 
     /**
@@ -759,8 +787,12 @@ public class MtProtoSession(
     @Volatile
     private var unansweredConnection = 0
 
+    // the connection of the loop from the moment its connect returned ([adopt]) until the loop closed it, written under
+    // loopLock and read without it by reconnectNow; loopClosed: the session shut down, a connection dialed now is closed
     @Volatile
     private var loopTransport: MtProtoTransport? = null
+    private var loopClosed = false
+    private val loopLock = Any()
 
 
     private suspend fun runActor() {
@@ -1161,8 +1193,12 @@ public class MtProtoSession(
         resent.clear()
         transport?.close()
         transport = null
-        // the actor may not know it yet: a connection just opened or making a temporary key
-        loopTransport?.close()
+        // the actor may not know it yet: a connection just opened, making a temporary key or left by a cancelled dial;
+        // one the loop dials from now on is closed as it opens
+        synchronized(loopLock) {
+            loopClosed = true
+            loopTransport
+        }?.close()
         events.close()
         scope.cancel()
     }
