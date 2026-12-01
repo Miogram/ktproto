@@ -224,6 +224,19 @@ public class FakeTelegramServer(
 
     internal fun sessionState(sessionId: Long): FakeSessionState = sessions.getOrPut(sessionId) { FakeSessionState() }
 
+    private var lastMessageId = 0L
+
+    /** a server msg_id from the clock, above every one given out before on any connection: unique within each session */
+    @Synchronized
+    internal fun nextMessageId(response: Boolean): Long {
+        val now = System.currentTimeMillis()
+        var id = ((now / 1000) shl 32) or (((now % 1000) shl 32) / 1000 and 0xFFFFFFFCL)
+        if (id <= (lastMessageId and 3L.inv())) id = (lastMessageId and 3L.inv()) + 4
+        id = id or if (response) 1L else 3L
+        lastMessageId = id
+        return id
+    }
+
     /** the current salt of the auth key [authKeyId], starting with the one of the key exchange */
     internal fun saltOf(authKeyId: Long): Long = salts.getOrPut(authKeyId) { random.nextLong() }
 

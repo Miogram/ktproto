@@ -115,21 +115,14 @@ internal class ServerConnection(
     /** the salts belong to the auth key, as on telegram, so they survive new sessions */
     private val serverSalt: Long get() = authKey?.let { server.saltOf(it.id) } ?: 0L
 
-    private var lastMessageId = 0L
     private var authKey: AuthKey? = null
     private var sessionId: Long? = null
     private var seq = 0
     private val sendLock = Mutex()
 
-    @Synchronized
-    fun nextMessageId(response: Boolean): Long {
-        val now = System.currentTimeMillis()
-        var id = ((now / 1000) shl 32) or (((now % 1000) shl 32) / 1000 and 0xFFFFFFFCL)
-        if (id <= (lastMessageId and 3L.inv())) id = (lastMessageId and 3L.inv()) + 4
-        id = id or if (response) 1L else 3L
-        lastMessageId = id
-        return id
-    }
+    // telegram's msg_ids are unique within a session, whose connections it numbers together: an answer on one connection
+    // and a pong on another took the same msg_id in the same millisecond, and the client dropped the answer as a repeat
+    fun nextMessageId(response: Boolean): Long = server.nextMessageId(response)
 
     suspend fun sendPlain(body: TlObject) {
         transport.send(PlainMessage(nextMessageId(response = true), body.toByteArray()).encode())

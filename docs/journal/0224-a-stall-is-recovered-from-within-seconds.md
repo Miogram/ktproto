@@ -59,7 +59,8 @@
 - testing: the fake server sends quick acks (`SessionBehaviour.quickAcks`, on by default; `FakeTelegramServer.quickAcksSent`)
   and keeps an answer whose connection ended before it went out for the session's next message on any connection, as
   telegram does (`answer delivered on a later connection`); it answers `msgs_state_req` (4, +32 +64 once answered, 2 for
-  an rpc it never got; `msgs_state_req` event), and `SessionBehaviour.forgetNextRpc` quick-acks an rpc and drops it;
+  an rpc it never got; `msgs_state_req` event), `SessionBehaviour.forgetNextRpc` quick-acks an rpc and drops it,
+  `loseNextAnswer` runs one and loses its answer; its msg_ids are unique across connections (`nextMessageId`);
   `LatencyProxy.stall`, `uplinkStall`, `downBytesPerSecond`, `dropAfterUpBytes`
 
 ## why
@@ -108,15 +109,19 @@ replaced the re-send of confirmed calls after 20 s, which had not been the cause
 
 ```
 ./gradlew :ktproto:ktproto-session:test :ktproto:ktproto-transport:test :ktproto:ktproto-client:test (from the app)
-ktproto-transport: 33 tests, 0 failed; ktproto-client: 324, 0 failed; ktproto-session: 111, 2 failed (below)
-upload pace: 234 kb at 12 kb/s with a 36 s stall in 59301 ms, 273 kb up, the read answered 495 ms after the stall
+ktproto-session: 111 tests, 0 failed; ktproto-transport: 33, 0 failed; ktproto-client: 324, 0 failed
+upload pace: 234 kb at 12 kb/s with a 36 s stall in 59304 ms, 273 kb up, the read answered 495 ms after the stall
 ```
 
-`TemporaryKeysTest.aSessionThatMovesToTheOtherKindOfAddressGoesOnWithTheKeyBoundThere` failed with a
-`ConcurrentModificationException`: its assertion message iterated the synchronized log while the session wrote to it; it
-(and `callsRunOnABoundTemporaryKey`) now copies the log under its lock (not run since).
-`FakeServerSessionTest.aConnectionThatStillReceivesIsKeptWhileNoUplinkWorks` failed in 2 of 4 full runs and in 1 of 3
-runs alone: once the uplink is back the first connection's quick ack and pong come, but not the call's result within 5 s
+before that, `FakeServerSessionTest.aConnectionThatStillReceivesIsKeptWhileNoUplinkWorks` failed in 2 of 4 full runs and
+often alone: once the uplink was back the first connection's quick ack and pong came, but not the call's result. with
+the server's events and the client's repeats logged, the answer on the first connection had msg_id 6b0f52d24b851eb9, the
+same as the pong the server sent on the new connection in the same millisecond, and the session dropped it as a repeat:
+each `ServerConnection` numbered its messages on its own. the fake server now gives out msg_ids server-wide
+(`FakeTelegramServer.nextMessageId`), as telegram numbers a session's messages together; 10 of 10 runs alone passed, then
+the full run above. `TemporaryKeysTest.aSessionThatMovesToTheOtherKindOfAddressGoesOnWithTheKeyBoundThere` had failed
+with a `ConcurrentModificationException` (its assertion message iterated the synchronized log while the session wrote to
+it); it and `callsRunOnABoundTemporaryKey` copy the log under its lock, green in that run
 
 `DownloadTest.aMediaAddressThatWorksBetweenSilentConnectionsKeepsTheFileSessions` failed once in a full run (10 file
 connections, 8 of them to the media address) and passed in two other full runs and 3 of 3 alone; it passed 3 of 3
@@ -176,8 +181,6 @@ real test dc 2 (`AuthKeyExchangeIT.temporaryKeyIsBound`, obfuscated intermediate
 
 ## left
 
-- `aConnectionThatStillReceivesIsKeptWhileNoUplinkWorks` is not always green (see verification): why the result does
-  not follow the pong on the first connection is not found yet
 - a 128 kb part the server never confirmed is still sent again from its first byte when its connection ends; smaller
   parts (journal 0227) make that cheaper
 - quick acks were checked against the fake server only; telegram android uses them on every transport, the padded
