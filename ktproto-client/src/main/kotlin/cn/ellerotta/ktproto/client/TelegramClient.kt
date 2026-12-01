@@ -420,7 +420,7 @@ public class TelegramClient(public val config: ClientConfig) {
                 if (offline.value) {
                     if (!waitWhileOffline) throw SessionClosedException("disconnected")
                     offline.first { !it }
-                    if (stateFlow.value == ClientState.Closed) throw SessionClosedException("the client was closed")
+                    if (stateFlow.value == ClientState.Closed) throw SessionClosedException(CLIENT_CLOSED)
                 }
                 val closed = floodGate.closed(function.constructorId)
                 if (closed != null) {
@@ -865,6 +865,8 @@ public class TelegramClient(public val config: ClientConfig) {
 
     private suspend fun sessionFor(dcId: Int, kind: Kind): DcSession {
         lock.withLock { sessions[dcId to kind]?.let { it.calls.incrementAndGet(); return it } }
+        // close() sets offline back to false, so a call after it would open a session, a main one claimed for good (journal 0228)
+        if (stateFlow.value == ClientState.Closed) throw SessionClosedException(CLIENT_CLOSED)
         // the main session of the home dc fetches the config, so it never waits for one
         if (dcId != homeDcId || kind != Kind.Main) refreshConfigIfExpired()
         val dcLock = lock.withLock { dcLocks.getOrPut(dcId) { Mutex() } }
@@ -945,8 +947,9 @@ public class TelegramClient(public val config: ClientConfig) {
             if (kind == Kind.Main) MainSessions.claim(key.id, dcId, dcSession.claim)
             if (dcId == homeDcId && kind == Kind.Main && homeGapCovered.getAndSet(false)) dcSession.gapCovered.set(true)
             val current = lock.withLock {
-                // a logout or a key reset may have dropped the key meanwhile; a session on it could act for the old login
-                (!offline.value && stored.authKeys[dcId]?.let { AuthKey(it).id } == key.id).also {
+                // a logout or a key reset may have dropped the key meanwhile; a session on it could act for the old login. a close
+                // meanwhile took the open sessions under this lock, so one opened after it would stay open
+                (!offline.value && stateFlow.value != ClientState.Closed && stored.authKeys[dcId]?.let { AuthKey(it).id } == key.id).also {
                     if (!it) return@also
                     sessions[dcId to kind] = dcSession
                     dcSession.calls.incrementAndGet()
@@ -960,7 +963,13 @@ public class TelegramClient(public val config: ClientConfig) {
             if (!current) {
                 // the session never starts
                 if (kind == Kind.Main) MainSessions.release(key.id, dcId, dcSession.claim)
-                throw SessionClosedException(if (offline.value) "disconnected" else "the auth key of dc $dcId was dropped")
+                throw SessionClosedException(
+                    when {
+                        stateFlow.value == ClientState.Closed -> CLIENT_CLOSED
+                        offline.value -> "disconnected"
+                        else -> "the auth key of dc $dcId was dropped"
+                    },
+                )
             }
             sessionOpened?.invoke(session)
             dcSession
@@ -1237,6 +1246,7 @@ public class TelegramClient(public val config: ClientConfig) {
 
     private companion object {
         const val MAX_MIGRATIONS = 5
+        const val CLIENT_CLOSED = "the client was closed"
         const val KEY_EXCHANGE_ATTEMPTS = 4
         const val CONFIG_RETRY_SECONDS = 60L
         const val MIN_CONFIG_WAIT_MILLIS = 1_000L

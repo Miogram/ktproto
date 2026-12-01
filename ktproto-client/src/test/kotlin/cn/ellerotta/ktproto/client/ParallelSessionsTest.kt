@@ -10,6 +10,7 @@ import cn.ellerotta.ktproto.api.types.InputUserSelf
 import cn.ellerotta.ktproto.api.types.auth.SentCode
 import cn.ellerotta.ktproto.session.DcAddress
 import cn.ellerotta.ktproto.session.ProtocolLogger
+import cn.ellerotta.ktproto.session.SessionClosedException
 import cn.ellerotta.ktproto.session.SessionConfig
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
@@ -86,6 +87,29 @@ class ParallelSessionsTest {
                 assertTrue(dc.events.none { it.startsWith("parallel main sessions") }, "${dc.events.filter { it.startsWith("parallel") }}")
                 // once the first is closed the second goes on
                 first.close()
+                second.invoke(self)
+                second.close()
+            }
+        }
+    }
+
+    @Test
+    fun aCallOnAClosedClientOpensNoSessionAndLeavesTheLoginToTheNextClient() = runBlocking {
+        // journal 0228: an app's read that outlived its screen called the client its account switch had closed; the call opened a
+        // new main session on it, nobody closed that, and the account's next client was refused for good
+        FakeCluster().use { cluster ->
+            withTimeout(90_000) {
+                val storage = InMemorySessionStorage()
+                val first = TelegramClient(config(cluster, storage))
+                first.connect()
+                first.login()
+                first.close()
+                val self = GetUsers(listOf(InputUserSelf))
+                val accepted = cluster.connectionsAccepted()
+                val closed = assertFailsWith<SessionClosedException> { first.invoke(self) }
+                assertEquals("the client was closed", closed.message)
+                assertEquals(accepted, cluster.connectionsAccepted(), "the closed client connected again")
+                val second = TelegramClient(config(cluster, storage))
                 second.invoke(self)
                 second.close()
             }
