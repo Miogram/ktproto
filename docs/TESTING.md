@@ -364,7 +364,9 @@ simulated peer
   slower is never used (closed); every address failing fails the dial; a dial given up while the
   connection that won waits for the other attempt to end closes it, and against the fake server a
   connection that opens as its session closes, the dial given up before the race took it, is
-  closed (journal 0220)
+  closed (journal 0220); of three addresses, the first connecting at 500 ms, just as the wait after
+  the second (started at 250 ms) ends, wins at 500 ms, where the dial hung for good once the other
+  two had failed (journal 0221)
 - `ParallelSessionsTest` (journals 0199, 0201, 0209): with `SessionBehaviour.rejectParallelMainSessions` (the fake ends a key's
   authorization with `406 AUTH_KEY_DUPLICATED` when its api calls come over a second non-media connection while the first
   is open), a second client on one storage is refused with `MainSessionTakenException` (dc 2) while the first keeps its
@@ -402,7 +404,9 @@ simulated peer
   disconnected, again after the next `connect`, a lifetime of a second to a day whatever `expires`
   says (journal 0191), one
   initConnection per session, a `disconnect` during `connect` failing it with `SessionClosedException`
-  while a call made offline waits for the next `connect`, phone migration and login, cross-dc file download with exported
+  while a call made offline waits for the next `connect`, a `disconnect` just after the home session joined the open
+  sessions (`sessionOpened`) leaving the closed session neither watched nor followed (journal 0221), phone migration and
+  login, cross-dc file download with exported
   authorization, flood waits (a `FLOOD_WAIT_2` holding back three more calls of the method, sent
   only after it while another method goes on; a 600 s wait failing the next call without sending
   it; waits over the threshold in total; `SLOWMODE_WAIT_X` to the caller at once, nothing held

@@ -18,8 +18,10 @@ import cn.ellerotta.ktproto.api.types.auth.SentCode
 import cn.ellerotta.ktproto.session.AuthKeyExchangeException
 import cn.ellerotta.ktproto.session.FloodWaitException
 import cn.ellerotta.ktproto.session.MtProtoException
+import cn.ellerotta.ktproto.session.MtProtoSession
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.SessionClosedException
+import cn.ellerotta.ktproto.session.SessionState
 import cn.ellerotta.ktproto.testing.FakeAnswer
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeRpcHandler
@@ -153,6 +155,20 @@ class TelegramClientTest {
         gate.complete(Unit)
         assertEquals("LATE", assertFailsWith<RpcException> { client.connect() }.errorMessage)
         assertEquals(2, withTimeout(10_000) { waiting.await() }.thisDc)
+        client.close()
+    }
+
+    @Test
+    fun aSessionOpenedAsTheClientDisconnectsIsNotWatchedAfterwards() = test { cluster ->
+        val client = TelegramClient(config(cluster))
+        val opened = CompletableDeferred<MtProtoSession>()
+        // the disconnect comes once the home session joined the open sessions, before connect gets it
+        client.sessionOpened = { session -> if (opened.complete(session)) client.disconnect() }
+        assertIs<SessionClosedException>(runCatching { client.connect() }.exceptionOrNull())
+        val session = opened.await()
+        withTimeout(10_000) { session.state.first { it == SessionState.Closed } }
+        // its watcher and the following of its pushes start together: a follow after the disconnect is a watcher it left
+        assertNull(session.onUnhandled, "the disconnect left the closed session watched")
         client.close()
     }
 

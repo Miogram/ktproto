@@ -137,6 +137,36 @@ class DialerTest {
     }
 
     @Test
+    fun aConnectionThatOpensAsTheNextAddressIsDueWins() = runTest {
+        val first = DcAddress(2, "149.154.167.51", 443)
+        val second = DcAddress(2, "149.154.167.50", 443)
+        val third = DcAddress(2, "149.154.167.49", 443)
+        val dialer = Dialer({ listOf(first, second, third) }, { address ->
+            when (address) {
+                // connects at 500 ms, the moment the wait after the second address (started at 250 ms) runs out
+                first -> {
+                    delay(500)
+                    transport(address)
+                }
+                second -> {
+                    delay(1_000)
+                    throw TransportClosedException("connect timed out")
+                }
+                else -> {
+                    delay(10)
+                    throw TransportClosedException("network unreachable")
+                }
+            }
+        }, {})
+        val winner = withTimeoutOrNull(10_000) { dialer.dial() }
+        assertNotNull(winner, "the dial waits for an attempt it lost")
+        assertEquals(500, currentTime)
+        assertSame(first, dialer.address)
+        assertTrue(lines.single().closed.not())
+        winner.close()
+    }
+
+    @Test
     fun theWinnerOfADialGivenUpWhileAnotherAttemptEndsIsClosed() = runTest {
         val dialer = Dialer({ listOf(ipv4, ipv6) }, { address ->
             if (address == ipv4) {

@@ -240,6 +240,9 @@ public class TelegramClient(public val config: ClientConfig) {
     /** the client-side limits of file transfers, see [setTransferOptions] */
     @Volatile internal var transferOptions: TransferOptions = TransferOptions()
 
+    // for tests: runs once a new session joined the open sessions, before the caller gets it (a disconnect right then)
+    @Volatile internal var sessionOpened: (suspend (MtProtoSession) -> Unit)? = null
+
     /**
      * the sessions of a dc: the main one, eight the parts of downloads take turns on and eight for the parts of uploads; a
      * transfer uses the first four of them, an unthrottled one all eight ([TransferOptions.unthrottled])
@@ -934,6 +937,10 @@ public class TelegramClient(public val config: ClientConfig) {
                     sessions[dcId to kind] = dcSession
                     dcSession.calls.incrementAndGet()
                     if (kind != Kind.Main && reaper == null && config.fileSessionIdleMillis > 0) reaper = scope.launch { closeIdleFileSessions() }
+                    // started and watched before whatever takes it out of the open sessions (a disconnect, a reset) can close it:
+                    // a watcher started after its close would never be cancelled
+                    session.start()
+                    watch(dcSession)
                 }
             }
             if (!current) {
@@ -941,8 +948,7 @@ public class TelegramClient(public val config: ClientConfig) {
                 if (kind == Kind.Main) MainSessions.release(key.id, dcId, dcSession.claim)
                 throw SessionClosedException(if (offline.value) "disconnected" else "the auth key of dc $dcId was dropped")
             }
-            session.start()
-            watch(dcSession)
+            sessionOpened?.invoke(session)
             dcSession
         }
     }

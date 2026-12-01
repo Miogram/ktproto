@@ -7,11 +7,13 @@ import cn.ellerotta.ktproto.transport.MtProtoTransport
 import cn.ellerotta.ktproto.transport.ipLiteral
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 
 /**
  * the usable addresses of [options]: [cdn] ones or the others, every address once. `tcpo_only`
@@ -146,9 +148,10 @@ internal class Dialer(
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun CoroutineScope.race(order: List<DcAddress>): MtProtoTransport {
         // a connection nobody takes is closed: one that lost the race, or one that opened as the dial was given up, left in
-        // the channel or handed to a receive cancelled before it resumed
+        // the channel or handed to a wait cancelled before it resumed
         val results = Channel<Attempt>(Channel.UNLIMITED) { it.transport?.close() }
         var started = 0
         var running = 0
@@ -170,7 +173,13 @@ internal class Dialer(
         try {
             next()
             while (true) {
-                val attempt = if (started < order.size) withTimeoutOrNull(attemptDelayMillis) { results.receive() } else results.receive()
+                // the next address starts when no attempt came within the delay; an attempt that comes as it ends is taken.
+                // a timeout around a receive could cancel the receive after the channel had handed it the attempt: the race
+                // lost the attempt and, once every other address had failed, waited for it for good
+                val attempt = select<Attempt?> {
+                    results.onReceive { it }
+                    if (started < order.size) onTimeout(attemptDelayMillis) { null }
+                }
                 if (attempt == null) {
                     next()
                     continue
