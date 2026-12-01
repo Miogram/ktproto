@@ -90,9 +90,11 @@ see [decisions/](decisions/) for ADRs
 - download and upload sessions are separate sessions that connect to the dc's `media_only` addresses when
   `help.getConfig` announces some, and to the regular address when it does not. a file session whose dials onto the
   media address failed or gave a connection that read nothing twice in a row goes over the regular address for the
-  rest of its life, with a temporary key of its own; the next session starts on the media address again (journal 0214,
-  telegram desktop's media cluster fall back). the permanent key is still created over a regular address with the
-  positive dc id, like the main connection; the media address uses the same key
+  rest of its life, on the dc's bound regular temporary key (the main session's; one of its own only without it, journal
+  0226); the next session starts on the media address again (journal 0214, telegram desktop's media cluster fall back).
+  a connection that read nothing after a write of more than 16 kb (an upload part in a phone vpn whose uplink stopped)
+  counts half there, and does not send the dialer to the next address. the permanent key is still created over a
+  regular address with the positive dc id, like the main connection; the media address uses the same key
 - the config is fetched by `connect()`, and again whenever its `expires` passes while the client
   is connected: a timer started by `connect()` and stopped by `disconnect()` (journal 0102; at
   most once a second, a failure tried again a minute later), and before a new session when the

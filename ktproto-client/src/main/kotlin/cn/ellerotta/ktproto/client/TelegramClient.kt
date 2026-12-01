@@ -636,6 +636,12 @@ public class TelegramClient(public val config: ClientConfig) {
     private fun usable(key: StoredTemporaryKey, now: Long): Boolean =
         key.expiresAtMillis > now && key.expiresAtMillis - now <= config.session.temporaryKeySeconds * 1000L + KEY_CLOCK_MARGIN_MILLIS
 
+    /** the stored bound temporary key of [permanent] for [handshakeDcId], kept by the last session that used it, if usable */
+    private suspend fun boundTemporaryKey(permanent: AuthKey, handshakeDcId: Int): BoundTemporaryKey? =
+        lock.withLock { stored.temporaryKeys[handshakeDcId] }
+            ?.takeIf { it.permanentKeyId == permanent.id && usable(it, System.currentTimeMillis()) }
+            ?.let { BoundTemporaryKey(AuthKey(it.key), handshakeDcId, it.expiresAtMillis, it.renewAtMillis, it.bindExpiresAt, it.salts.current, it.salts.future) }
+
     /** [session] as the storage gets it: usable temporary keys only, none without pfs or for a storage that does not keep them */
     private fun forStorage(session: StoredSession): StoredSession {
         if (session.temporaryKeys.isEmpty()) return session
@@ -925,16 +931,15 @@ public class TelegramClient(public val config: ClientConfig) {
                     handshakeDcId = { dialer.address.handshakeDcId },
                     bind = { permAuthKeyId, nonce, expiresAt, encryptedMessage -> BindTempAuthKey(permAuthKeyId, nonce, expiresAt, encryptedMessage) },
                     permanentKeyCreatedAtMillis = lock.withLock { stored.authKeyCreatedAt[dcId] } ?: 0L,
+                    boundKey = { handshakeDcId -> boundTemporaryKey(key, handshakeDcId) },
                 )
             } else {
                 null
             }
             // a bound temporary key of this permanent key for the address dialed first goes on, also one in use by another session
-            // of the dc (telegram android's connections of a dc share its `authKeyTemp`, the media ones `authKeyMediaTemp`)
-            val handshakeDcId = dialer.address.handshakeDcId
-            val resumeKey = if (temporaryKeys == null) null else lock.withLock { stored.temporaryKeys[handshakeDcId] }
-                ?.takeIf { it.permanentKeyId == key.id && usable(it, System.currentTimeMillis()) }
-                ?.let { BoundTemporaryKey(AuthKey(it.key), handshakeDcId, it.expiresAtMillis, it.renewAtMillis, it.bindExpiresAt, it.salts.current, it.salts.future) }
+            // of the dc (telegram android's connections of a dc share its `authKeyTemp`, the media ones `authKeyMediaTemp`); so does
+            // one for an address the session moves to later ([TemporaryKeys.boundKey]), a file session leaving the media address
+            val resumeKey = if (temporaryKeys == null) null else boundTemporaryKey(key, dialer.address.handshakeDcId)
             val session = MtProtoSession(
                 key, salts.current, messageIds, random, connect, sessionConfig(kind), config.logger,
                 initialFutureSalts = salts.future, temporaryKeys = temporaryKeys, connectionInit = connectionInit,

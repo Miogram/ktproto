@@ -93,9 +93,10 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
             val now = System.nanoTime()
             val rate = upBytesPerSecond
             if (rate <= 0 && !upStalled) return
-            if (!upStalled) upCredit = minOf(upCredit + (now - upCounted) * rate / 1e9, UPLINK_SLICE.toDouble())
+            // a stall carries nothing, not even the credit left from before it
+            upCredit = if (upStalled) 0.0 else minOf(upCredit + (now - upCounted) * rate / 1e9, UPLINK_SLICE.toDouble())
             upCounted = now
-            if (upCredit >= count) {
+            if (!upStalled && upCredit >= count) {
                 upCredit -= count
                 return
             }

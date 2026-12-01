@@ -32,13 +32,19 @@ public class MtProtoTransport private constructor(
 ) {
     private val writeLock = Mutex()
 
+    @Volatile
+    private var written = 0L
+
     /** the framing protocol in use */
     public val protocol: TransportProtocol get() = codec.protocol
 
     /** sends one MTProto payload; safe to call from several coroutines */
     public suspend fun send(payload: ByteArray, quickAck: Boolean = false) {
         val frame = codec.encode(payload, quickAck)
-        writeLock.withLock { connection.write(frame) }
+        writeLock.withLock {
+            connection.write(frame)
+            written += frame.size
+        }
     }
 
     /** receives the next frame */
@@ -46,6 +52,9 @@ public class MtProtoTransport private constructor(
 
     /** bytes read from the network so far, also those of a frame still arriving; 0 when not known */
     public val bytesRead: Long get() = connection.bytesRead
+
+    /** bytes of the frames whose write returned: the kernel or a vpn on the phone took them, which says nothing of their arrival */
+    public val bytesWritten: Long get() = written
 
     /** closes the underlying connection */
     public fun close() {

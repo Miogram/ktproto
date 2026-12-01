@@ -48,19 +48,31 @@ internal fun fileAddresses(all: List<DcAddress>, ipv6: Boolean?, regular: Boolea
 }
 
 /**
+ * more than this written on a connection that read nothing: the write may still be on its way, in a vpn on the phone that took
+ * a whole upload part at once and an uplink that does not move, so the connection says nothing about its address. pings, key
+ * exchanges and download calls stay under it; one upload part of 128 kb does not
+ */
+internal const val QUEUED_WRITE_BYTES = 16 * 1024
+
+/** [transport] ended with nothing read and no large write still on its way: its address answered nothing it got */
+internal fun silent(transport: MtProtoTransport): Boolean = transport.bytesRead == 0L && transport.bytesWritten <= QUEUED_WRITE_BYTES
+
+/**
  * the addresses one file session of [dcId] takes: the dc's media ones, or its regular ones ([regular]) after
  * [FALLBACK_AFTER] dials in a row onto a media address failed or gave a connection that ended before a byte came back (a
  * network or vpn that breaks the media ips leaves every download stalled while the main session works; telegram desktop
- * falls back from the media cluster the same way). a media connection that read a byte starts the count over. the switch
- * holds for the session: the next one, after the idle file sessions closed, starts on the media addresses again. the
- * regular address gets a temporary key of its own (`MtProtoSession` makes one for an address of the other kind), the media
- * one stays stored for the next session
+ * falls back from the media cluster the same way). a connection that read nothing after a large write ([QUEUED_WRITE_BYTES])
+ * counts half: an uplink that stalls under an upload part ends such connections on every address alike, a black hole behind
+ * the media address too. a media connection that read a byte starts the count over. the switch holds for the session: the
+ * next one, after the idle file sessions closed, starts on the media addresses again. on the regular address the session
+ * goes on with the dc's bound regular key, the main session's (`TemporaryKeys.boundKey`), and makes one only without it
  */
 internal class MediaRoute(private val dcId: Int, private val log: (String) -> Unit) {
     /** the session dials the regular addresses of its dc */
     @Volatile var regular: Boolean = false
         private set
 
+    // in halves: a failure counts 2, a connection that read nothing after a large write 1
     private var failures = 0
 
     // the last connection onto a media address, judged by the dial after it
@@ -74,7 +86,7 @@ internal class MediaRoute(private val dcId: Int, private val log: (String) -> Un
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (dialer.address.media) failed("no connect")
+            if (dialer.address.media) failed("no connect", 2)
             throw e
         }
     }
@@ -89,14 +101,20 @@ internal class MediaRoute(private val dcId: Int, private val log: (String) -> Un
     private fun judgeLast() {
         val last = lastMedia ?: return
         lastMedia = null
-        if (last.bytesRead > 0) failures = 0 else failed("nothing read")
+        when {
+            last.bytesRead > 0 -> failures = 0
+            silent(last) -> failed("nothing read", 2)
+            else -> failed("nothing read after a write of ${last.bytesWritten / 1024} kb", 1)
+        }
     }
 
     @Synchronized
-    private fun failed(how: String) {
-        if (regular || ++failures < FALLBACK_AFTER) return
+    private fun failed(how: String, halves: Int) {
+        if (regular) return
+        failures += halves
+        if (failures < 2 * FALLBACK_AFTER) return
         regular = true
-        log("the media address of dc $dcId failed $FALLBACK_AFTER times in a row ($how): this file session goes over the regular address, with a temporary key of its own")
+        log("the media address of dc $dcId failed in a row, last $how: this file session goes over the regular address")
     }
 
     private companion object {
@@ -111,7 +129,7 @@ internal class MediaRoute(private val dcId: Int, private val log: (String) -> Un
  * eyeballs (https://www.rfc-editor.org/rfc/rfc8305#section-5): the next address starts when the
  * one before failed or did not connect within [attemptDelayMillis], the first connection wins and
  * the others are closed, as is every connection of a dial given up. an address whose last
- * connection never received a byte (a vpn or proxy that accepts any tcp connect and then resets
+ * connection never received a byte ([silent]: a vpn or proxy that accepts any tcp connect and then resets
  * it, a black hole behind it) is tried after the others, as telegram android moves on to the next
  * address of a dc after a connection that failed
  */
@@ -135,9 +153,9 @@ internal class Dialer(
         val known = addresses()
         if (known.isEmpty()) throw MtProtoException("no address")
         val previous = known.indexOf(last)
-        val silent = previous >= 0 && lastTransport?.bytesRead == 0L
-        if (silent) log("dc ${known[previous].id} ${known[previous].host}:${known[previous].port} sent nothing on the last connection, trying the next address first")
-        val start = if (previous < 0) 0 else if (silent) (previous + 1) % known.size else previous
+        val passOver = previous >= 0 && lastTransport?.let { silent(it) } == true
+        if (passOver) log("dc ${known[previous].id} ${known[previous].host}:${known[previous].port} sent nothing on the last connection, trying the next address first")
+        val start = if (previous < 0) 0 else if (passOver) (previous + 1) % known.size else previous
         var won: MtProtoTransport? = null
         try {
             return coroutineScope { race(List(known.size) { known[(start + it) % known.size] }).also { won = it } }

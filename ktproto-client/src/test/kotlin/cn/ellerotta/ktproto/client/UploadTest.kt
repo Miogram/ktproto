@@ -15,6 +15,7 @@ import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -90,6 +91,40 @@ class UploadTest {
             val calls = cluster.uploadPartCalls.filterKeys { it.first == file.id }
             assertTrue(calls.values.all { it <= 2 }, calls.toString())
             assertTrue(media.upBytes <= 2L * bytes.size + 64 * 1024, "${media.upBytes} bytes went up for ${bytes.size}")
+        }
+    }
+
+    @Test
+    fun anUplinkStallUnderAnUploadKeepsTheFileSessionsOnTheMediaAddress() = test(
+        session = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100, answerTimeoutMillis = 1_000),
+    ) { cluster, client ->
+        // a tester's phone vpn: 4 mbit/s down and an upload that stopped for half a minute. each upload connection wrote its
+        // 128 kb part into the vpn at once, read nothing and was ended for want of an answer; two such in a row took the
+        // media address for dead and moved the session onto a key exchange over the same stalled uplink. a connection
+        // with a large write still out says nothing about its address
+        val dc = cluster.dc(2)
+        LatencyProxy(dc.mediaPort, 20).use { media ->
+            // everything toward the server through one queue, like the vpn's tunnel, held while stalled
+            media.oneUplink = true
+            dc.dcOptions = listOf(dc.option, DcOption(mediaOnly = true, id = 2, ipAddress = "127.0.0.1", port = media.port))
+            client.connect()
+            // the upload sessions are open and have their keys
+            assertIs<Upload.Done>(client.uploadFile("small.jpg", UploadSource.of(Random(10).nextBytes(1000))).last())
+            val accepted = dc.connectionsAccepted()
+            val mediaBefore = dc.events.count { it == "media connection" }
+            val bytes = Random(11).nextBytes(234 * 1024)
+            media.upStalled = true
+            launch {
+                delay(9_000)
+                media.upStalled = false
+            }
+            val events = withTimeoutOrNull(40_000) { client.uploadFile("photo.jpg", UploadSource.of(bytes)).toList() }
+            assertNotNull(events, "the upload did not end within 40 s: ${cluster.uploadPartCalls}")
+            val file = assertIs<InputFile>(assertIs<Upload.Done>(events.last()).file)
+            assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
+            val mediaConnections = dc.events.count { it == "media connection" } - mediaBefore
+            assertTrue(mediaConnections >= 2, "the stall ended $mediaConnections connection(s)")
+            assertEquals(mediaConnections, dc.connectionsAccepted() - accepted, "a file session left the media address")
         }
     }
 

@@ -303,7 +303,9 @@ exits with status 1 if anything failed
   session never leaves `Connected`), and forced at expiry with a call in flight; `ENCRYPTED_MESSAGE_INVALID` for a new permanent key bound again, for an old one
   fatal (`AuthKeyUnknownException`); no `SaltsChanged` for temporary keys; the move to a key made
   ahead reported once with `Connected` after its binding, its new session not reported again,
-  and neither the key exchange nor the binding on the new connection moving the updates
+  and neither the key exchange nor the binding on the new connection moving the updates; a session that moves from
+  the media address (a key of its own) to the regular one goes on with the key the main session bound there
+  (`TemporaryKeys.boundKey`): no third key exchange, initConnection again on it, both sessions' calls answered (journal 0226)
 
 ### ktproto-testing (fake server)
 
@@ -366,7 +368,9 @@ simulated peer
   connection that opens as its session closes, the dial given up before the race took it, is
   closed (journal 0220); of three addresses, the first connecting at 500 ms, just as the wait after
   the second (started at 250 ms) ends, wins at 500 ms, where the dial hung for good once the other
-  two had failed (journal 0221)
+  two had failed (journal 0221); a connection that read nothing after a 128 kb write keeps its address first, and a media
+  route ends three such connections in a row without falling back, then a fourth that read nothing after a small write
+  moves it (journal 0226)
 - `ParallelSessionsTest` (journals 0199, 0201, 0209): with `SessionBehaviour.rejectParallelMainSessions` (the fake ends a key's
   authorization with `406 AUTH_KEY_DUPLICATED` when its api calls come over a second non-media connection while the first
   is open), a second client on one storage is refused with `MainSessionTakenException` (dc 2) while the first keeps its
@@ -490,7 +494,10 @@ simulated peer
   `aSlowUplinkGetsEveryPartThroughWithoutSendingItOverAndOver`: 768 kb through a `LatencyProxy` whose
   uplink carries 88 kb/s (`upBytesPerSecond`) with a 4 s answer timeout: done within a minute,
   progress at most 128 kb a step, no part stored more than twice and at most twice the file's bytes
-  up (`upBytes`) (journal 0218)
+  up (`upBytes`) (journal 0218); `anUplinkStallUnderAnUploadKeepsTheFileSessionsOnTheMediaAddress`: a 234 kb photo
+  while the media proxy's one uplink stalls 9 s (`oneUplink`, `upStalled`; 1 s answer timeout, the upload sessions keyed
+  by a first upload) ends connections that read nothing after their part, and every file connection stays on the media
+  address (journal 0226)
 - `UploadPaceTest` (journal 0227): every session of dc 2, the main one too, through a `LatencyProxy` whose uplink is one
   queue, first in first out, like a phone vpn's tunnel (`oneUplink`; `upStalled` holds it): a 234 kb photo at 12 kb/s in
   32 kb parts, each stored once, within 1.3 times the time of its bytes, while a `help.getConfig` every 2 s is answered
@@ -516,9 +523,10 @@ simulated peer
   ipv4 address falling back to the second one, `tcpo_only` options dropped and duplicates
   removed, the address order; a media address that refuses every connect, or behind a `LatencyProxy` closes every
   connection before a byte comes back (`refuse`), downloads within 20 s over the regular address, and one that goes dead
-  after the first part of a download (200 ms per part) finishes it there with a new temporary key for the regular
-  address and the media one kept
-  (journal 0214); a media address whose connections end twice during a download, the next one of each session closed at
+  after the first part of a download (200 ms per part) finishes it there on the regular key the main session bound, the
+  stored regular and media keys unchanged, and a fall back from a media address behind `refuse` makes no `req_pq_multi`
+  and binds no key beside the main session's (journal 0226); a media address whose connections end twice during a
+  download, the next one of each session closed at
   once (`refuseNext`) and the one after it answering (`quietLinks`), keeps every file connection (journal 0214),
   an expired file reference refreshed once for all parts, `FILE_REFERENCE_*` errors without a
   working refresh; against the fake cdn dc of `FakeCluster.enableCdn()` (its own rsa key,

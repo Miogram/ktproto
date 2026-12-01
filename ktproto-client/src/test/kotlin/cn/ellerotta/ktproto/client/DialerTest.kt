@@ -29,6 +29,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -111,6 +112,45 @@ class DialerTest {
         tried.clear()
         dialer.dial()
         assertEquals(ipv6, tried.first(), "an address that answered stays first")
+    }
+
+    @Test
+    fun anAddressThatTookALargeWriteAndSentNothingBackStaysFirst() = runTest {
+        // a phone vpn takes a 128 kb upload part at once and its uplink stops: the connection read nothing because nothing
+        // of the part got through yet, which says nothing about the address
+        val tried = CopyOnWriteArrayList<DcAddress>()
+        val dialer = Dialer({ listOf(ipv4, ipv6) }, { address ->
+            tried += address
+            transport(address, answered = false)
+        }, {})
+        val first = dialer.dial()
+        first.send(ByteArray(128 * 1024))
+        first.close()
+        tried.clear()
+        dialer.dial()
+        assertEquals(ipv4, tried.first(), "the address was passed over for a write still on its way")
+    }
+
+    @Test
+    fun aMediaConnectionThatReadNothingAfterALargeWriteCountsHalfTowardTheFallback() = runTest {
+        // the session ended each connection for want of an answer while its part was still in the vpn: such connections move
+        // a file session off its media address only after twice as many in a row as connections that read nothing otherwise
+        val media = DcAddress(2, "149.154.167.151", media = true)
+        val route = MediaRoute(2) {}
+        val dialer = Dialer({ listOf(media) }, { address -> transport(address, answered = false) }, {})
+        suspend fun connection(written: Int) {
+            val t = route.dial(dialer)
+            route.opened(t, media)
+            t.send(ByteArray(written))
+            t.close()
+        }
+        repeat(3) { connection(128 * 1024) }
+        // its dial judges the third
+        connection(100)
+        assertFalse(route.regular, "three connections that ended with a part on its way moved the session")
+        // its dial judges a small write that got no answer: the fallback
+        connection(100)
+        assertTrue(route.regular, "the media address was never given up")
     }
 
     @Test

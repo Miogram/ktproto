@@ -426,19 +426,38 @@ class DownloadTest {
                 assertContentEquals(cluster.fileBytes, bytes)
                 val mediaConnections = dc.events.count { it == "media connection" } - mediaBefore
                 assertTrue(dc.connectionsAccepted() - accepted > mediaConnections, "the rest of the download did not go over the regular address")
-                // the temporary keys of the test dc 2: 10002 for its regular addresses, -10002 for its media ones; a new one is
-                // stored once its session reported it
+                // the temporary keys of the test dc 2: 10002 for its regular addresses, -10002 for its media ones. the file
+                // sessions went on with the regular key the main session had bound, so no new one replaced it (a store of a
+                // new one comes once its session reported it)
                 val before = assertNotNull(keys)
-                val after = withTimeoutOrNull(5_000) {
-                    var now = assertNotNull(storage.load()).temporaryKeys
-                    while (before.getValue(10002).key.contentEquals(now[10002]?.key)) {
-                        delay(10)
-                        now = assertNotNull(storage.load()).temporaryKeys
-                    }
-                    now
-                }
-                assertNotNull(after, "the regular address got no temporary key of its own")
+                delay(300)
+                val after = assertNotNull(storage.load()).temporaryKeys
+                assertContentEquals(before.getValue(10002).key, after[10002]?.key, "the regular address got a temporary key of its own")
                 assertContentEquals(before.getValue(-10002).key, after.getValue(-10002).key, "the media key stays for the next session")
+            }
+        }
+    }
+
+    @Test
+    fun aMediaFallbackGoesOnWithTheRegularKeyTheMainSessionBound() {
+        // telegram android's generic, download and upload connections of a dc share its `authKeyTemp`: a file session that
+        // leaves a dead media address takes the dc's bound regular key instead of a key exchange over a failing path, which
+        // took a tester 84 to 91 s (four round trips with a 15 s timeout each and the backoff after it)
+        val storage = InMemorySessionStorage(keepsTemporaryKeys = true)
+        test(storage = storage) { cluster, client ->
+            val dc = cluster.dc(2)
+            LatencyProxy(dc.mediaPort, 0).use { media ->
+                media.refuse = true
+                dc.dcOptions = listOf(dc.option, DcOption(mediaOnly = true, id = 2, ipAddress = "127.0.0.1", port = media.port))
+                client.connect()
+                assertNotNull(withTimeoutOrNull(5_000) { while (storage.load()?.temporaryKeys?.get(10002) == null) delay(10) }, "the main session's key was not stored")
+                val exchanges = dc.events.count { it == "req_pq_multi" }
+                val bytes = withTimeoutOrNull(20_000) { client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).toList().joined() }
+                assertNotNull(bytes, "no download in 20 s")
+                assertContentEquals(cluster.fileBytes, bytes)
+                assertTrue(media.accepted >= 2, "the media address was not tried first")
+                assertEquals(exchanges, dc.events.count { it == "req_pq_multi" }, "a file session made a temporary key for the regular address")
+                assertEquals(1, dc.boundKeys().size, "every session runs on the main session's key")
             }
         }
     }

@@ -19,6 +19,9 @@ import cn.ellerotta.ktproto.tl.toByteArray
  * @property handshakeDcId dc id for `p_q_inner_data_temp_dc` of the address being dialed
  * @property bind builds `auth.bindTempAuthKey` (in `ktproto-api`) from its four fields
  * @property permanentKeyCreatedAtMillis when the permanent key was created, 0 if unknown (a restored key)
+ * @property boundKey a bound temporary key of the same permanent key for a handshake dc id, as another session of the dc
+ * uses it: the session goes on with it where it would make a key (telegram android's connections of a dc share its
+ * `authKeyTemp`), null for none
  */
 @InternalKtprotoApi
 public class TemporaryKeys(
@@ -26,6 +29,7 @@ public class TemporaryKeys(
     public val handshakeDcId: () -> Int,
     public val bind: (permAuthKeyId: Long, nonce: Long, expiresAt: Int, encryptedMessage: ByteArray) -> TlFunction<Boolean>,
     public val permanentKeyCreatedAtMillis: Long = 0L,
+    public val boundKey: suspend (handshakeDcId: Int) -> BoundTemporaryKey? = { null },
 )
 
 /**

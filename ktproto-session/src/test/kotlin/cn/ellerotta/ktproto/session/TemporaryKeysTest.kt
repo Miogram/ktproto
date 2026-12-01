@@ -28,6 +28,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /** perfect forward secrecy: temporary keys bound to the permanent key, against the fake server */
@@ -126,6 +127,46 @@ class TemporaryKeysTest {
         assertEquals(2, server.count("initConnection"), "initConnection again after the new binding")
         assertEquals(setOf(setup.permanent.id), setup.callers.toSet())
         session.close()
+    }
+
+    @Test
+    fun aSessionThatMovesToTheOtherKindOfAddressGoesOnWithTheKeyBoundThere() = test { setup ->
+        val server = setup.server
+        // the main session binds a key on the regular address
+        val main = setup.open()
+        main.self()
+        withTimeout(5_000) { while (main.boundKey() == null) delay(10) }
+        val shared = assertNotNull(main.boundKey())
+        // a file session starts on the media address with a key of its own, then has to dial the regular one (its media
+        // connections fail): it goes on with the main session's key, as telegram android's connections of a dc share it
+        var media = true
+        val regularDc = server.address.handshakeDcId
+        val keys = TemporaryKeys(
+            listOf(server.publicKey),
+            handshakeDcId = { if (media) -regularDc else regularDc },
+            bind = { permAuthKeyId, nonce, expiresAt, encryptedMessage -> BindTempAuthKey(permAuthKeyId, nonce, expiresAt, encryptedMessage) },
+            boundKey = { dc -> main.boundKey()?.takeIf { it.handshakeDcId == dc } },
+        )
+        val connect = suspend { MtProtoTransport.connect("127.0.0.1", if (media) server.mediaPort else server.port, TransportOptions(), TcpConnection.factory(), random) }
+        val log = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val file = MtProtoSession(
+            setup.permanent, 0L, MessageIdGenerator(), random, connect,
+            SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100), ProtocolLogger { log += it },
+            temporaryKeys = keys, connectionInit = init,
+        ).also { it.start() }
+        assertEquals(setup.permanent.id, file.self())
+        assertEquals(2, server.count("temporary key "))
+        media = false
+        server.dropConnections()
+        assertEquals(setup.permanent.id, file.self())
+        assertEquals(2, server.count("temporary key "), "a key exchange for the regular address: ${log.joinToString("\n")}")
+        withTimeout(5_000) { while (file.boundKey()?.key?.id != shared.key.id) delay(10) }
+        assertEquals(3, server.count("initConnection"), "initConnection again on the key the file session took up")
+        assertEquals(setup.permanent.id, main.self(), "the main session goes on with the key as well")
+        assertEquals(2, server.count("bound temporary key"))
+        assertEquals(setOf(setup.permanent.id), setup.callers.toSet())
+        file.close()
+        main.close()
     }
 
     @Test

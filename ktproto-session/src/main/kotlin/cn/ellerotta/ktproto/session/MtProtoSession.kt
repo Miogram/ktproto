@@ -377,7 +377,8 @@ public class MtProtoSession(
         class Send(val pending: Pending) : Event
         class Cancel(val pending: Pending) : Event
         class Incoming(val payload: ByteArray, val connection: Int, val paddedTransport: Boolean) : Event
-        class Connected(val transport: MtProtoTransport, val connection: Int, val temporaryKey: TemporaryKey?) : Event
+        // temporaryKey: made on this connection; sharedKey: another session's bound key for its address, taken up instead
+        class Connected(val transport: MtProtoTransport, val connection: Int, val temporaryKey: TemporaryKey?, val sharedKey: BoundTemporaryKey? = null) : Event
         class Disconnected(val connection: Int, val cause: Throwable) : Event
         class NotFound(val cause: TransportErrorException) : Event
         class NextKeyReady(val next: NextKey, val generation: Int) : Event
@@ -510,9 +511,11 @@ public class MtProtoSession(
                     backoff = config.reconnectDelayMillis
                     continue
                 }
+                var shared: BoundTemporaryKey? = null
                 val temporary = if (temporaryKeys != null && (temporaryKeyNeeded || clock.nowMillis() >= temporaryExpiresAtMillis - forceRenewMillis || madeForOtherAddress(temporaryKeys))) {
                     try {
-                        createTemporaryKey(t, temporaryKeys).also { temporaryKeyNeeded = false }
+                        shared = sharedKey(temporaryKeys)
+                        if (shared != null) null else createTemporaryKey(t, temporaryKeys)
                     } catch (e: CancellationException) {
                         t.close()
                         throw e
@@ -527,12 +530,12 @@ public class MtProtoSession(
                         if (timedOut) gettingThroughFlow.value = false
                         backoff = if (t.bytesRead == 0L && !timedOut) pauseAfterSilence() else pause(backoff)
                         continue
-                    }
+                    }.also { temporaryKeyNeeded = false }
                 } else {
                     null
                 }
                 // a connection that opened while the session closed: nobody is going to use it
-                if (!report(Event.Connected(t, id, temporary))) return t.close()
+                if (!report(Event.Connected(t, id, temporary, shared))) return t.close()
             }
             val openedAt = System.nanoTime()
             var lost: Throwable? = null
@@ -555,7 +558,7 @@ public class MtProtoSession(
                 if (e.code == 404 && temporaryKeys != null) {
                     // temporary keys live in the server's ram and may vanish at any time
                     log("temporary key unknown to the server, creating a new one")
-                    handedKey?.let { eventFlow.tryEmit(SessionEvent.TemporaryKeyLost(it.handshakeDcId, it.key.id)) }
+                    keyLost()
                     temporaryKeyNeeded = true
                 }
                 if (!report(Event.Disconnected(id, e))) return
@@ -756,15 +759,39 @@ public class MtProtoSession(
     }
 
     /**
+     * the bound key another session of the dc uses for the address just dialed ([TemporaryKeys.boundKey]), taken up instead of
+     * a key exchange there: a file session that leaves a dead media address for the regular one would otherwise run four round
+     * trips of a fresh exchange over a path that is failing. not the key this session lost, nor one about to expire
+     */
+    private suspend fun sharedKey(keys: TemporaryKeys): BoundTemporaryKey? {
+        val dialed = keys.handshakeDcId()
+        val shared = keys.boundKey(dialed) ?: return null
+        if (shared.handshakeDcId != dialed || shared.key.id == lostKeyId || clock.nowMillis() >= shared.expiresAtMillis - forceRenewMillis) return null
+        log("going on with the bound temporary key of dc $dialed another session uses")
+        return shared
+    }
+
+    // the bound key the server lost (-404, AUTH_KEY_PERM_EMPTY) under this session: another session may still hand it on
+    @Volatile
+    private var lostKeyId = 0L
+
+    /** the server lost the bound key in use: its stored copy goes ([SessionEvent.TemporaryKeyLost]), and this session takes it up no more */
+    private fun keyLost() {
+        val lost = handedKey ?: return
+        lostKeyId = lost.key.id
+        eventFlow.tryEmit(SessionEvent.TemporaryKeyLost(lost.handshakeDcId, lost.key.id))
+    }
+
+    /**
      * the key in use was made for the other kind of address (media or regular) than the one just
      * dialed: telegram keeps the temporary keys of media addresses apart (`authKeyMediaTemp` in
-     * telegram android's `Datacenter`), so the address gets a key of its own
+     * telegram android's `Datacenter`), so the address gets a key of its own or the one bound there already
      */
     private fun madeForOtherAddress(keys: TemporaryKeys): Boolean {
         val made = temporaryDcId
         val dialed = keys.handshakeDcId()
         if (made == 0 || made == dialed) return false
-        log("the temporary key is for dc $made, dialed dc $dialed: making one for it")
+        log("the temporary key is for dc $made, dialed dc $dialed: a key of that address is needed")
         return true
     }
 
@@ -939,10 +966,15 @@ public class MtProtoSession(
         if (temporary != null) {
             installTemporaryKey(temporary)
         } else {
-            // everything sent on the previous connection may be lost: send it again (pings excepted)
-            val unanswered = sent.values.sortedBy { it.messageId }
-            sent.clear()
-            unanswered.forEach { if (it.resend) requeue(it, sameId = isFresh(it.messageId)) }
+            val shared = event.sharedKey
+            if (shared != null) {
+                takeSharedKey(shared)
+            } else {
+                // everything sent on the previous connection may be lost: send it again (pings excepted)
+                val unanswered = sent.values.sortedBy { it.messageId }
+                sent.clear()
+                unanswered.forEach { if (it.resend) requeue(it, sameId = isFresh(it.messageId)) }
+            }
             // the answer proves the key and makes the connection ready without waiting for a call; it also tells the
             // file sessions waiting for a session that got no answer before ([gettingThrough])
             if (readyReportOwed || !gettingThroughFlow.value) {
@@ -1036,15 +1068,36 @@ public class MtProtoSession(
     /** a new temporary key starts a new server session whose first message is the binding */
     private fun installTemporaryKey(temporary: TemporaryKey) {
         key = temporary.result.authKey
-        expectReady()
         // a key made ahead was made a while ago
         temporaryExpiresAtMillis = temporary.createdAtMillis + config.temporaryKeySeconds * 1000L
         temporaryDcId = temporary.handshakeDcId
         // the next key is made well before the end, at a random point so sessions do not renew together
         renewAtMillis = temporaryExpiresAtMillis - renewAheadMillis - Math.floorMod(random.nextLong(), renewJitterMillis + 1)
         bindExpiresAt = temporary.expiresAt
-        serverSalt = temporary.result.serverSalt
-        futureSalts = emptyList()
+        startServerSession(temporary.result.serverSalt, emptyList())
+        bound = false
+        enqueueBind()
+        // key ids are derived from the keys and stay out of the log
+        log("temporary key made, expires at $bindExpiresAt")
+    }
+
+    /** goes on with [shared], the bound key of the dialed address another session uses: a new server session, nothing to bind */
+    private fun takeSharedKey(shared: BoundTemporaryKey) {
+        key = shared.key
+        temporaryExpiresAtMillis = shared.expiresAtMillis
+        temporaryDcId = shared.handshakeDcId
+        renewAtMillis = shared.renewAtMillis
+        bindExpiresAt = shared.bindExpiresAt
+        startServerSession(shared.salt, shared.futureSalts)
+        bound = true
+        log("temporary key of dc ${shared.handshakeDcId} taken up, expires at $bindExpiresAt")
+    }
+
+    /** a key the session moves to starts a new server session: ids, acks and salts start over, nothing unanswered reached it */
+    private fun startServerSession(salt: Long, salts: List<FutureSalt>) {
+        expectReady()
+        serverSalt = salt
+        futureSalts = salts
         saltsRequest = null
         sessionId = random.nextLong()
         seqNo.reset()
@@ -1052,21 +1105,17 @@ public class MtProtoSession(
         received.clear()
         containers.clear()
         pendingAcks.clear()
-        bound = false
         rebindAtMillis = 0L
         initNeeded = connectionInit != null
         initCarrier = null
         val oldBind = bindPending
         bindPending = null
         outbox.remove(oldBind)
-        // nothing unanswered reached the new session: send it again after the binding, with new ids
+        // sent again on the new key, after its binding if it has one to do, with new ids
         val unanswered = (sent.values + resendSameId).filter { it !== oldBind }.sortedBy { it.messageId }
         sent.clear()
         resendSameId.clear()
         unanswered.forEach { requeue(it, sameId = false) }
-        enqueueBind()
-        // key ids are derived from the keys and stay out of the log
-        log("temporary key made, expires at $bindExpiresAt")
     }
 
     /** queues `auth.bindTempAuthKey`, see https://core.telegram.org/method/auth.bindTempAuthKey */
@@ -1783,7 +1832,7 @@ public class MtProtoSession(
                 // the server no longer has the binding: bind a new temporary key and send again once
                 pending.retried = true
                 requeue(pending, sameId = false)
-                handedKey?.let { eventFlow.tryEmit(SessionEvent.TemporaryKeyLost(it.handshakeDcId, it.key.id)) }
+                keyLost()
                 renewTemporaryKey()
                 return
             }
