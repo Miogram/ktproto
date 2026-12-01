@@ -215,6 +215,9 @@ public class FakeTelegramServer(
     /** size in bytes of the largest decrypted client message body (a container counts whole) */
     public val largestMessageBytes: AtomicInteger = AtomicInteger()
 
+    /** quick acks sent back to clients ([SessionBehaviour.quickAcks]) */
+    public val quickAcksSent: AtomicInteger = AtomicInteger()
+
     internal val answerCache = ConcurrentHashMap<String, ByteArray>()
     internal val salts = ConcurrentHashMap<Long, Long>()
     private val sessions = ConcurrentHashMap<Long, FakeSessionState>()
@@ -358,7 +361,10 @@ public class FakeTelegramServer(
 
     /** closes every open client connection (the server keeps listening) */
     public fun dropConnections() {
-        connections.forEach { it.transport.close() }
+        connections.forEach {
+            it.closed = true
+            it.transport.close()
+        }
     }
 
     override fun close() {
@@ -388,12 +394,13 @@ public class FakeTelegramServer(
                 if (bytes.size >= 8 && TlReader(bytes).readLong() == 0L) {
                     handshake.handle(connection, PlainMessage.decode(bytes))
                 } else {
-                    connection.onEncrypted(bytes)
+                    connection.onEncrypted(bytes, packet.quickAck)
                 }
             }
         } catch (e: Exception) {
             events += "connection closed: ${e::class.simpleName}: ${e.message}"
         } finally {
+            connection.closed = true
             connections -= connection
             transport.close()
         }

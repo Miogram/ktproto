@@ -111,6 +111,41 @@ class AuthKeyExchangeIT {
         session.close()
     }
 
+    @Test
+    fun theServerQuickAcksOverEveryTransport() = runBlocking {
+        // the session asks for a quick ack on every payload with a content message (journal 0224); a server that framed the
+        // token otherwise than the codec reads it would end the connection
+        val dc = TelegramServers.testDcs().first { it.id == 2 }
+        for (protocol in TransportProtocol.entries) for (obfuscated in listOf(false, true)) {
+            val options = TransportOptions(protocol, obfuscated)
+            val ids = MessageIdGenerator()
+            val key = withTimeout(60_000) {
+                val transport = MtProtoTransport.connect(dc.host, dc.port, options, TcpConnection.factory(), random)
+                try {
+                    AuthKeyExchange(transport, TelegramServers.testKeys(), dc.handshakeDcId, random, ids).run()
+                } finally {
+                    transport.close()
+                }
+            }
+            val log = CopyOnWriteArrayList<String>()
+            val session = MtProtoSession(
+                key.authKey, key.serverSalt, ids, random,
+                connect = { MtProtoTransport.connect(dc.host, dc.port, options, TcpConnection.factory(), random) },
+                config = SessionConfig(fetchFutureSalts = false),
+                logger = ProtocolLogger { log += it },
+            )
+            session.start()
+            withTimeout(60_000) {
+                repeat(3) { assertEquals(it.toLong(), session.invoke(Ping(pingId = it.toLong())).pingId) }
+                while (log.none { it.startsWith("<- quick ack") }) delay(50)
+            }
+            println("$protocol obfuscated=$obfuscated: ${log.filter { it.startsWith("<- quick ack") || it.startsWith("connected") }}")
+            assertEquals(1, log.count { it.startsWith("connected (session") }, log.toString())
+            assertTrue(session.deliveredBytes > 0)
+            session.close()
+        }
+    }
+
     private fun pfsSession(
         dc: DcAddress,
         permanent: AuthKey,

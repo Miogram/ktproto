@@ -89,6 +89,9 @@ public class SessionBehaviour {
      * telegram does (https://core.telegram.org/api/errors#406-not-acceptable)
      */
     @Volatile public var rejectParallelMainSessions: Boolean = false
+
+    /** answer a client payload sent with the quick ack flag with its token once it decrypted, as telegram does */
+    @Volatile public var quickAcks: Boolean = true
 }
 
 /** one client connection of the [FakeTelegramServer] */
@@ -178,7 +181,10 @@ internal class ServerConnection(
         sendEncrypted(Outgoing(messageId ?: nextMessageId(response = false), seqNo, body))
     }
 
-    suspend fun onEncrypted(payload: ByteArray) {
+    // set once the connection ended: an answer computed after it waits for the session's next connection
+    @Volatile var closed = false
+
+    suspend fun onEncrypted(payload: ByteArray, quickAck: Boolean = false) {
         if (server.behaviour.notFoundOnce) {
             server.behaviour.notFoundOnce = false
             server.events += "transport error -404 once"
@@ -214,6 +220,12 @@ internal class ServerConnection(
                 val info = NewSessionCreated(firstMsgId = message.messageId, uniqueId = random.nextLong(), serverSalt = serverSalt)
                 sendEncrypted(outgoing(info.toByteArray(), contentRelated = true, response = false))
             }
+            // like telegram, the session's answers that found no connection go out on the next one
+            val waiting = synchronized(state) { state.undelivered.toList().also { state.undelivered.clear() } }
+            for (result in waiting) {
+                server.events += "answer delivered on a later connection"
+                sendEncrypted(outgoing(result, contentRelated = true, response = true))
+            }
         }
         if (message.salt != serverSalt) {
             server.events += "bad_server_salt"
@@ -225,6 +237,10 @@ internal class ServerConnection(
         val skew = (message.messageId ushr 32) - System.currentTimeMillis() / 1000
         if (skew > MAX_FUTURE_SECONDS) return badMessage(message.messageId, message.seqNo, 17)
         if (skew < -MAX_PAST_SECONDS) return badMessage(message.messageId, message.seqNo, 16)
+        if (quickAck && server.behaviour.quickAcks) {
+            server.quickAcksSent.incrementAndGet()
+            sendLock.withLock { transport.sendQuickAck(message.quickAckToken) }
+        }
         handleMessage(message.messageId, message.seqNo, message.body)
     }
 
@@ -316,26 +332,39 @@ internal class ServerConnection(
             server.answerCache["$sessionKey:$messageId"] = packed
             packed
         }
-        if (behaviour.dropFirstAnswer) {
-            behaviour.dropFirstAnswer = false
-            server.events += "dropped answer"
-            transport.close()
-            return
-        }
-        if (behaviour.answerDelayMillis > 0) delay(behaviour.answerDelayMillis)
         val w = TlWriter(result.size + 12)
         w.writeInt(RPC_RESULT)
         w.writeLong(messageId)
         w.writeRaw(result)
-        val answer = outgoing(w.toByteArray(), contentRelated = true, response = true)
-        if (behaviour.containerizeAnswers) {
-            sendEncrypted(outgoing(MsgsAck(listOf(messageId)).toByteArray(), contentRelated = false, response = true), answer)
-        } else {
-            if (behaviour.ackRequests && behaviour.answerDelayMillis > 0) {
-                sendEncrypted(outgoing(MsgsAck(listOf(messageId)).toByteArray(), contentRelated = false, response = true))
-            }
-            sendEncrypted(answer)
+        if (behaviour.dropFirstAnswer) {
+            behaviour.dropFirstAnswer = false
+            server.events += "dropped answer"
+            undelivered(sessionKey, w.toByteArray())
+            transport.close()
+            return
         }
+        if (behaviour.answerDelayMillis > 0) delay(behaviour.answerDelayMillis)
+        if (closed) return undelivered(sessionKey, w.toByteArray())
+        val answer = outgoing(w.toByteArray(), contentRelated = true, response = true)
+        try {
+            if (behaviour.containerizeAnswers) {
+                sendEncrypted(outgoing(MsgsAck(listOf(messageId)).toByteArray(), contentRelated = false, response = true), answer)
+            } else {
+                if (behaviour.ackRequests && behaviour.answerDelayMillis > 0) {
+                    sendEncrypted(outgoing(MsgsAck(listOf(messageId)).toByteArray(), contentRelated = false, response = true))
+                }
+                sendEncrypted(answer)
+            }
+        } catch (e: java.io.IOException) {
+            undelivered(sessionKey, w.toByteArray())
+            throw e
+        }
+    }
+
+    /** the answer [result] of a call in [session] found its connection gone: it goes out on the session's next one */
+    private fun undelivered(session: Long, result: ByteArray) {
+        val state = server.sessionState(session)
+        synchronized(state) { state.undelivered += result }
     }
 
     private suspend fun execute(reader: TlReader, messageId: Long, layer: Int? = null, apiId: Int? = null, withoutUpdates: Boolean = false): FakeAnswer {
@@ -442,4 +471,7 @@ internal class ServerConnection(
 /** per-session state that survives reconnects */
 internal class FakeSessionState {
     var announced = false
+
+    // rpc_result bodies whose connection ended before they went out
+    val undelivered = ArrayList<ByteArray>()
 }

@@ -203,29 +203,49 @@ source: https://core.telegram.org/mtproto/service_messages#deferred-connection-c
 - a connection on which a new message decrypted and that lasted at least a second is opened again
   at once when it drops; a connection that connected and ended before a single byte came back (a
   vpn that takes every connect on the phone) waits 1 s and starts the backoff over, like telegram
-  android's 1 s reconnect timer (journal 0210); a failed connect, a connection that dropped
-  sooner after bytes came, and one the session ended because a call got no answer (below) wait
-  1 s, doubling up to 30 s until a message decrypts again, past the first step up to a quarter
-  longer at random so the sessions of a dc do not dial together (a frame that does not decrypt or
-  a replayed one does not count, journal 0149; journal 0216). requests without an
-  answer are sent again on the new connection
-  (same msg_id while it is younger than 250 s, so the server answers from its cache instead of
-  running them twice)
+  android's 1 s reconnect timer (journal 0210). a connection the main session ended because a
+  call's ping got no pong (below), and a temporary key exchange of the main session that timed out,
+  also wait the fixed 1 s, like telegram android's generic connection (journal 0224); in a file
+  session they, a failed connect and a connection that dropped sooner after bytes came wait 1 s,
+  doubling up to 30 s until a message decrypts again, past the first step up to a quarter longer at
+  random so the sessions of a dc do not dial together (a frame that does not decrypt or a replayed
+  one does not count, journal 0149; journal 0216)
+- every payload that carries a content message asks for a quick ack
+  (https://core.telegram.org/mtproto/mtproto-transports#quick-ack; the token is the first 32 bits of
+  the sha-256 `msg_key` is taken from, little-endian, top bit set). what the server confirmed with a
+  quick ack or `msgs_ack` is not sent again when its connection ends: telegram sends its answer on
+  the session's next connection, and only when that does not come within `resendAfterMillis` (20 s)
+  does it go again on the other connection. what it did not confirm is sent again on the new
+  connection (same msg_id while it is younger than 250 s, so the server answers from its cache
+  instead of running it twice). nothing is ever sent twice on one connection (journal 0224)
 - no new message for the ping interval plus 10 s (30 s by default, under the 35 s disconnect
   delay) closes the connection and opens a new one, unless bytes of a frame arrived meanwhile
 - a call takes a `ping_delay_disconnect` along (first in its container) unless one is out
-  already; when nothing at all arrives within the answer timeout after the write that took it out
-  ended, and no byte of a longer frame either, the connection is taken for dead and replaced, so a
-  call on a connection that died without a reset waits 15 s, not 30
-  (https://core.telegram.org/mtproto/service_messages#deferred-connection-closure--ping). the time
-  a write takes (it waits while the socket's buffer is full, the network taking its bytes) counts
-  against neither this wait, nor the 30 s without data, nor the resend interval of the messages
-  out, so a part going out over a slow uplink is not taken for a dead connection (journal 0218). the
-  answer timeout is `answerTimeoutMillis` (15 s) or four times the dc's recent answer time
-  (`AnswerTimes`, shared by the sessions of a dc) when longer, doubled after each connection in a
-  row that got no answer, up to 60 s (journal 0216). while the main session of a dc (else of the
-  home dc) gets no answer (`MtProtoSession.gettingThrough`), its file sessions do not dial.
-  `checkConnection` sends such a ping without a call, e.g. when an app comes back to the foreground
+  already, and only its pong answers it: a push says the downlink works, nothing about the uplink
+  (https://core.telegram.org/mtproto/service_messages#deferred-connection-closure--ping). the wait
+  for the pong is the session's own smoothed round trip time, `srtt + 4 rttvar` of its pongs, small
+  quick acks and key exchange steps (https://www.rfc-editor.org/rfc/rfc6298), at least
+  `answerTimeoutMillis` (4 s) and at most `maxAnswerTimeoutMillis` (16 s), 2 s more after each
+  stall in a row, like telegram android's 4 to 16 s (journal 0224). it counts from the end of the
+  write that took the ping out (the time a write takes, the network taking its bytes, counts
+  against none of the waits, journal 0218), or from the quick ack of its payload; payloads ahead of
+  it the server did not confirm add the time they take at 4 kb/s. bytes of a longer frame still
+  arriving extend it. past it:
+  - a connection that worked before or still receives stays open and is read on, and a second
+    connection is dialed beside it; once something comes back on it, the calls of at most 16 kb
+    the server did not confirm move to it under their msg_ids, bigger ones (upload parts) stay. the first one is closed once nothing
+    came on it for an answer timeout, or 60 s while calls of its own are out; while it still
+    receives and the second did not open, another one is tried after the next timeout
+  - a connection that never answered, or got nothing since the second one was asked for, is closed. a file session
+    does not dial beside a connection that gets nothing at all (the second one would get nothing either through the same
+    stalled path and count as a failed media address): a connection that worked waits up to 60 s, then is closed
+  `MtProtoSession.gettingThrough` is false from such a stall (or a timed out key exchange of the
+  main session) until something the session sent is answered again; while the main session of a
+  dc (else of the home dc) is not getting through, its file sessions do not dial. `checkConnection`
+  sends such a ping without a call, e.g. when an app comes back to the foreground
+- a step of a temporary key exchange waits four round trips of the session, between
+  `answerTimeoutMillis` and three quarters of `maxAnswerTimeoutMillis` (4 to 12 s), not a fixed 15 s
+  (journal 0224)
 - `MtProtoSession.reconnectNow` (`TelegramClient.reconnectNow`) ends a reconnect wait at once and
   resets the backoff, or drops the current connection, or gives up a connect under way (its
   socket is closed); a connection opened while it was called is dropped as well, it may run over

@@ -63,6 +63,11 @@ class OnPathAttacksTest {
                 try {
                     while (true) {
                         val head = connection.readExactly(4)
+                        // a quick ack token: four bytes with the top bit set and nothing behind them
+                        if (intLe(head) < 0) {
+                            if (!silent.get()) frames.send(head)
+                            continue
+                        }
                         val body = connection.readExactly(intLe(head))
                         received += body
                         if (!silent.get()) frames.send(head + body)
@@ -214,18 +219,18 @@ class OnPathAttacksTest {
         delay(300)
         val captured = capture(server, path, pushes)
         path.silent.set(true)
-        // the call takes a ping along; the path answers with the replay every 3 s
+        // the call takes a ping along; the path answers with the replay every second
         val pings = server.events.count { it == "ping_delay_disconnect" }
         val call = async { session.invoke(GetNearestDc) }
         withTimeout(5_000) { while (server.events.count { it == "ping_delay_disconnect" } == pings) delay(20) }
-        repeat(4) {
-            clock.advance(3_000)
+        repeat(3) {
+            clock.advance(1_000)
             captured.forEach { path.inject(it) }
             delay(300)
         }
         assertEquals(1, connections.size, "still within the answer timeout")
-        // 15 s after the call: its bytes were no answer arriving either, the connection is replaced
-        clock.advance(3_000)
+        // 4 s after the call: its bytes were no answer arriving either, a second connection takes the call
+        clock.advance(1_000)
         assertEquals(server.dcId, withTimeout(5_000) { call.await() }.thisDc)
         assertEquals(2, connections.size)
         receiver.cancel()

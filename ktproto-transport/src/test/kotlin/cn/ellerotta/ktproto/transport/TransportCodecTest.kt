@@ -102,6 +102,30 @@ class TransportCodecTest {
     }
 
     @Test
+    fun aClientsQuickAckRequestAndTheServersTokenRoundTrip() = runTest {
+        val token = 0x8123_4567.toInt()
+        for (protocol in TransportProtocol.entries) {
+            val codec = TransportCodec.of(protocol, random)
+            for (size in listOf(24, 600)) {
+                val payload = Random(size).nextBytes(size)
+                val (a, b) = PipeConnection.pair()
+                a.write(codec.encode(payload, quickAck = true) + codec.encode(payload))
+                val asked = codec.readFromClient(b)
+                assertTrue(asked.quickAck, protocol.name)
+                assertContentEquals(payload, asked.bytes.copyOf(size), protocol.name)
+                assertTrue(!codec.readFromClient(b).quickAck, protocol.name)
+            }
+            val (a, b) = PipeConnection.pair()
+            a.write(codec.encodeQuickAck(token))
+            assertEquals(TransportPacket.QuickAck(token), codec.read(b), protocol.name)
+        }
+        // padded intermediate also takes the bare token of intermediate, as tdlib reads both alike
+        val (a, b) = PipeConnection.pair()
+        a.write(intLe(token))
+        assertEquals(TransportPacket.QuickAck(token), TransportCodec.PaddedIntermediate(random).read(b))
+    }
+
+    @Test
     fun oversizedFramesAreRejected() = runTest {
         val (a, b) = PipeConnection.pair()
         a.write(intLe(MAX_PACKET_SIZE + 4))

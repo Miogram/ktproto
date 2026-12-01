@@ -39,10 +39,11 @@ class UploadTest {
         login: Boolean = true,
         floodWaitThresholdSeconds: Int = 10,
         session: SessionConfig = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100),
+        timeoutMillis: Long = 120_000,
         block: suspend CoroutineScope.(FakeCluster, TelegramClient) -> Unit,
     ) = runBlocking {
         FakeCluster().use { cluster ->
-            withTimeout(120_000) {
+            withTimeout(timeoutMillis) {
                 val client = TelegramClient(
                     ClientConfig(
                         apiId = 12345,
@@ -125,6 +126,33 @@ class UploadTest {
             val mediaConnections = dc.events.count { it == "media connection" } - mediaBefore
             assertTrue(mediaConnections >= 2, "the stall ended $mediaConnections connection(s)")
             assertEquals(mediaConnections, dc.connectionsAccepted() - accepted, "a file session left the media address")
+        }
+    }
+
+    @Test
+    fun aPhotoOverATwelveKilobyteUplinkGetsUpSoonAfterA36SecondStall() = test(session = SessionConfig(fetchFutureSalts = false), timeoutMillis = 240_000) { cluster, client ->
+        // a tester's link (journal 0224): a 12 kb/s uplink with a 150 ms one-way delay, and 6 s into a 234 kb photo nothing
+        // at all goes through for 36 s, then the held bytes come out in a burst. his photo took 164.6 s
+        val dc = cluster.dc(2)
+        LatencyProxy(dc.mediaPort, 150).use { media ->
+            media.upBytesPerSecond = 12_000
+            dc.dcOptions = listOf(dc.option, DcOption(mediaOnly = true, id = 2, ipAddress = "127.0.0.1", port = media.port))
+            client.connect()
+            val bytes = Random(36).nextBytes(234 * 1024)
+            val started = System.nanoTime()
+            val stall = launch {
+                delay(6_000)
+                media.stall(36_000)
+            }
+            val events = withTimeoutOrNull(220_000) { client.uploadFile("photo.jpg", UploadSource.of(bytes)).toList() }
+            val millis = (System.nanoTime() - started) / 1_000_000
+            stall.cancel()
+            println("stall recovery: a 234 kb photo over a 12 kb/s uplink with a 36 s stall took $millis ms, ${media.upBytes} bytes went up, ${media.accepted} connections, part calls ${cluster.uploadPartCalls.values}")
+            assertNotNull(events, "the photo was not up after $millis ms, ${media.upBytes} bytes went up: ${cluster.uploadPartCalls}")
+            val file = assertIs<InputFile>(assertIs<Upload.Done>(events.last()).file)
+            assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
+            // the stall and the bytes at 12 kb/s take 56 s; the rest is the way back after it
+            assertTrue(millis < 80_000, "took $millis ms")
         }
     }
 

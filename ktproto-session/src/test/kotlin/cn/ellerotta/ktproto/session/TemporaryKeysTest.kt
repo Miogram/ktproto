@@ -13,6 +13,8 @@ import cn.ellerotta.ktproto.testing.FakeAnswer
 import cn.ellerotta.ktproto.testing.FakeTelegramServer
 import cn.ellerotta.ktproto.tl.TlFunction
 import cn.ellerotta.ktproto.tl.TlWriter
+import cn.ellerotta.ktproto.transport.Connection
+import cn.ellerotta.ktproto.transport.ConnectionFactory
 import cn.ellerotta.ktproto.transport.MtProtoTransport
 import cn.ellerotta.ktproto.transport.TcpConnection
 import cn.ellerotta.ktproto.transport.TransportOptions
@@ -56,6 +58,7 @@ class TemporaryKeysTest {
         createdAt: Long = 0L,
         log: MutableList<String>? = null,
         config: SessionConfig = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100),
+        connect: suspend () -> MtProtoTransport = { MtProtoTransport.connect("127.0.0.1", server.port, TransportOptions(), TcpConnection.factory(), random) },
     ): MtProtoSession {
         val keys = TemporaryKeys(
             listOf(server.publicKey),
@@ -63,7 +66,6 @@ class TemporaryKeysTest {
             bind = { permAuthKeyId, nonce, expiresAt, encryptedMessage -> BindTempAuthKey(permAuthKeyId, nonce, expiresAt, encryptedMessage) },
             permanentKeyCreatedAtMillis = createdAt,
         )
-        val connect = suspend { MtProtoTransport.connect("127.0.0.1", server.port, TransportOptions(), TcpConnection.factory(), random) }
         val logger = log?.let { list -> ProtocolLogger { list += it } }
         return MtProtoSession(
             permanent, 0L, MessageIdGenerator(), random, connect,
@@ -89,6 +91,39 @@ class TemporaryKeysTest {
     private suspend fun MtProtoSession.self(): Long = (invoke(GetUsers(listOf(InputUserSelf))).single() as User).id
 
     private fun FakeTelegramServer.count(event: String) = events.count { it.startsWith(event) }
+
+    @Test
+    fun aKeyExchangeDuringAStallFinishesSoonAfterIt() = test { setup ->
+        // connections opened during a stall never get an answer (the vpn lost them): each exchange step waited 15 s and the
+        // waits after it grew to 17 s, the key came 40 s after the link was back in a tester's log. the steps wait as long as
+        // the session's round trips allow (here at most 1.5 s) and the main session tries again after the fixed first step
+        val stallEnds = System.currentTimeMillis() + 5_000
+        val factory = ConnectionFactory { host, port ->
+            val inner = TcpConnection.factory().connect(host, port)
+            if (System.currentTimeMillis() >= stallEnds) inner else DeafConnection(inner)
+        }
+        val connect = suspend { MtProtoTransport.connect("127.0.0.1", setup.server.port, TransportOptions(), factory, random) }
+        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100, answerTimeoutMillis = 1_000, maxAnswerTimeoutMillis = 2_000)
+        val log = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val session = setup.open(config = config, log = log, connect = connect)
+        assertEquals(setup.permanent.id, session.self())
+        val late = System.currentTimeMillis() - stallEnds
+        assertTrue(late < 3_500, "the key came $late ms after the stall: ${log.filter { "temporary key" in it || "next connect" in it }}")
+        session.close()
+    }
+
+    /** a connection whose answers never arrive */
+    private class DeafConnection(private val inner: Connection) : Connection {
+        override suspend fun write(bytes: ByteArray) = inner.write(bytes)
+
+        override suspend fun readExactly(count: Int): ByteArray {
+            while (true) inner.readExactly(count)
+        }
+
+        override val bytesRead: Long get() = 0L
+
+        override fun close() = inner.close()
+    }
 
     @Test
     fun callsRunOnABoundTemporaryKey() = test { setup ->

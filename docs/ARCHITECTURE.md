@@ -80,10 +80,20 @@ them, and that answer completes the request (journal 0144). a request its caller
 went out keeps its ids with its name in the log's memory (the newest 256), so its late answer logs
 as `<- rpc_result for cancelled <name>`, not as an unknown request (journal 0223)
 
-an unacknowledged message is sent again on a new connection; the resend timer
-(`resendAfterMillis`) sends it again only when its connection read nothing since it went out, so a
-slow answer streaming in (a file part on a slow link) is not asked for twice, as telegram android's
-tgnet never resends on a connection that works. pings are never sent again (journal 0145)
+nothing is sent twice on one connection, as telegram android's tgnet never resends on the
+connection a request went out on. every payload with a content message asks for a quick ack
+(https://core.telegram.org/mtproto/mtproto-transports#quick-ack): a message the server confirmed
+(quick ack or `msgs_ack`) is not sent again when its connection ends, its answer comes on the next
+one; only when that answer does not follow within `resendAfterMillis` does it go again, on the
+other connection. what the server did not confirm goes again at once on the new connection. pings
+are never sent again (journals 0145, 0224)
+
+the connection loop reads each connection in a coroutine of its own. when a call's ping gets no
+pong within the session's answer timeout (its smoothed round trip time, 4 to 16 s), a connection
+that worked before or still receives keeps being read and the loop dials a second one beside it;
+once that one answers, the small calls the server did not confirm move to it under their msg_ids. the first one is closed
+once it has been quiet for an answer timeout (60 s while calls of its own are out on it); one that
+never answered is closed at once (journal 0224)
 
 there is no periodic tick: after every batch of events the actor works out the earliest moment
 its timers need it (the ack delay, the resend of an unanswered message, the next ping, the dead

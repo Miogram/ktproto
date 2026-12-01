@@ -16,7 +16,6 @@ import cn.ellerotta.ktproto.api.types.User
 import cn.ellerotta.ktproto.api.types.auth.Authorization
 import cn.ellerotta.ktproto.crypto.AuthKey
 import cn.ellerotta.ktproto.crypto.SecureRandomSource
-import cn.ellerotta.ktproto.session.AnswerTimes
 import cn.ellerotta.ktproto.session.AuthKeyExchange
 import cn.ellerotta.ktproto.session.AuthKeyExchangeException
 import cn.ellerotta.ktproto.session.AuthKeyResult
@@ -815,9 +814,6 @@ public class TelegramClient(public val config: ClientConfig) {
     /** the [Uplink] of [dcId], which its uploads pace their parts by */
     internal fun uplink(dcId: Int): Uplink = uplinks.getOrPut(dcId) { Uplink() }
 
-    // the answer time of each dc, shared by its sessions
-    private val answerTimes = ConcurrentHashMap<Int, AnswerTimes>()
-
     /**
      * a file session of [dcId] about to dial waits while the main session of the dc, else of the home dc, gets no answer
      * ([MtProtoSession.gettingThrough]): on a throttled path its connections go unanswered as well, and four to eight
@@ -839,9 +835,12 @@ public class TelegramClient(public val config: ClientConfig) {
         return open.any { !it.session.gettingThrough.value }
     }
 
-    /** the settings of a [kind] session: the containers of a file session take one upload part each ([FILE_CONTAINER_CALL_BYTES]) */
+    /**
+     * the settings of a [kind] session: the containers of a file session take one upload part each ([FILE_CONTAINER_CALL_BYTES]),
+     * and it backs off after connections without an answer ([SessionConfig.fileSession])
+     */
     private fun sessionConfig(kind: Kind): SessionConfig = if (kind == Kind.Main) config.session else
-        config.session.copy(maxContainerCallBytes = minOf(config.session.maxContainerCallBytes, FILE_CONTAINER_CALL_BYTES))
+        config.session.copy(maxContainerCallBytes = minOf(config.session.maxContainerCallBytes, FILE_CONTAINER_CALL_BYTES), fileSession = true)
 
     /**
      * the main session of [dcId] connected over an address of [ipv6]: file sessions whose connection is of an ip version they
@@ -943,7 +942,7 @@ public class TelegramClient(public val config: ClientConfig) {
             val session = MtProtoSession(
                 key, salts.current, messageIds, random, connect, sessionConfig(kind), config.logger,
                 initialFutureSalts = salts.future, temporaryKeys = temporaryKeys, connectionInit = connectionInit,
-                resumeKey = resumeKey, answerTimes = answerTimes.getOrPut(dcId) { AnswerTimes() },
+                resumeKey = resumeKey,
             )
             val dcSession = DcSession(dcId, kind, session, key.id)
             opened = dcSession

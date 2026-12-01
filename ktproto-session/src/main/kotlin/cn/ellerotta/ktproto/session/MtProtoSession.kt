@@ -38,6 +38,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -71,6 +72,10 @@ public data class SessionConfig(
     val pingIntervalMillis: Long = 20_000,
     /** `disconnect_delay` of the pings: the server closes the connection when no ping follows within it */
     val pingDisconnectDelaySeconds: Int = 35,
+    /**
+     * a call the server took (quick ack or `msgs_ack`) on a connection that ended since goes again on another one when its
+     * answer did not follow within this; nothing is ever sent twice on one connection
+     */
     val resendAfterMillis: Long = 20_000,
     val ackDelayMillis: Long = 1_000,
     val reconnectDelayMillis: Long = 1_000,
@@ -82,13 +87,21 @@ public data class SessionConfig(
     /** `expires_in` of temporary keys with perfect forward secrecy, see https://core.telegram.org/api/pfs */
     val temporaryKeySeconds: Int = 86_400,
     /**
-     * a call takes a ping along unless one is out already; when nothing at all arrives for this
-     * long after the write that took them out ended, the connection is taken for dead and replaced.
-     * the least wait: four times the dc's answer time ([AnswerTimes]) when that is longer, doubled
-     * after each connection in a row that got no answer, up to 60 s; bytes still arriving extend
-     * it, and so does the time a later write takes
+     * a call takes a ping along unless one is out already; the least wait for its pong, counted from the end of the write
+     * that took them out, or from the server's quick ack of it. the wait follows the session's own round trip time
+     * (`srtt + 4 rttvar`, [RoundTripTimes]), 2 s more after each stall in a row, at most [maxAnswerTimeoutMillis]. past it
+     * a second connection is dialed beside a connection that still receives or worked before and the small calls move to it
+     * under their msg_ids; a connection that never answered is closed
      */
-    val answerTimeoutMillis: Long = 15_000,
+    val answerTimeoutMillis: Long = 4_000,
+    /** the most a call's ping waits for its pong, see [answerTimeoutMillis]; three quarters of it bound a key exchange step */
+    val maxAnswerTimeoutMillis: Long = 16_000,
+    /**
+     * a session for file transfers: a connection that got no answer and a key exchange that timed out are followed by a
+     * growing wait (1 s doubling to [maxReconnectDelayMillis]) instead of the fixed [reconnectDelayMillis] of the main
+     * session, so the file sessions of a throttled dc do not all dial every second
+     */
+    val fileSession: Boolean = false,
     /**
      * the calls in one container come to at most this many bytes past the first call, which always goes (behind the acks and
      * the ping in front of it). file sessions keep it under one upload part, so no part's answer waits behind another part's
@@ -188,7 +201,6 @@ public class MtProtoSession(
     private val temporaryKeys: TemporaryKeys? = null,
     private val connectionInit: ConnectionInit? = null,
     resumeKey: BoundTemporaryKey? = null,
-    private val answerTimes: AnswerTimes = AnswerTimes(),
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -219,8 +231,10 @@ public class MtProtoSession(
     private val gettingThroughFlow = MutableStateFlow(true)
 
     /**
-     * false from a connection that got no answer to a call (or a temporary key exchange that timed out) until a
-     * message decrypts again: the path to the dc is throttled or a black hole. true again once the session closes
+     * false from a call's ping that got no pong in time (or a temporary key exchange of the main session that timed out)
+     * until something the session sent is answered again (a pong, a result, an ack, a quick ack): the path to the dc is
+     * throttled, a black hole or its uplink stalls. pushes do not count, a downlink that works says nothing of the uplink.
+     * true again once the session closes
      */
     public val gettingThrough: StateFlow<Boolean> = gettingThroughFlow.asStateFlow()
 
@@ -250,6 +264,8 @@ public class MtProtoSession(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, String>): Boolean = size > MAX_CANCELLED
     }
     private val containers = LinkedHashMap<Long, List<Long>>()
+    // the payloads sent with the quick ack flag on the current connection by their token, oldest first
+    private val quickAcks = LinkedHashMap<Int, QuickAckWait>()
     private val pendingAcks = ArrayList<Long>()
     private var firstAckPendingAt = 0L
     private val received = RecentIds(capacity = 1000)
@@ -259,18 +275,38 @@ public class MtProtoSession(
     private var lastReceivedAt = 0L
     private var closed = false
 
-    // a call went out with a ping beside it at probeSentAt (0: none) on a connection that had read probeBytes then;
-    // probeSentAt moves on while bytes arrive, probeStartedAt stays for the answer time, probeTimeout is its wait
+    // a call went out with the ping probePing beside it at probeSentAt (0: none) on a connection that had read probeBytes
+    // then; probeSentAt moves on while a frame arrives and when the server quick-acks the payloads, probeStartedAt stays for
+    // the log, probeTimeout is its wait. probeFresh: a new message came on the connection since (its downlink works);
+    // probeHedged: a second connection was asked for beside it
     private var probeSentAt = 0L
     private var probeStartedAt = 0L
     private var probeBytes = 0L
     private var probeTimeout = 0L
+    private var probePing: Pending? = null
+    private var probeFresh = false
+    private var probeHedged = false
 
     // the bytes the connection had read at lastReceivedAt: more since then are a frame still arriving
     private var receivedBytes = 0L
 
-    // connections in a row on which a call's ping got no answer, each doubling the next answer timeout
-    private var unansweredInARow = 0
+    // the session's round trip time and the waits taken from it
+    private val roundTrips = RoundTripTimes(config.answerTimeoutMillis, config.maxAnswerTimeoutMillis)
+
+    // the server answered a quick ack in this session: payloads it did not confirm are still on their way up
+    private var quickAcksSeen = false
+
+    // the connection a second one was dialed beside: read on until it is quiet, its own calls answered or moved
+    private var draining: Draining? = null
+
+    // the connection whose small calls move to the current one once a message comes on it ([moveCalls]); 0 for none
+    private var moveFrom = 0
+
+    // the payload that carried probePing, whose quick ack shows the server has it
+    private var probeWait: QuickAckWait? = null
+
+    // a message being processed answered something the session sent (a result, a pong, an ack, a notice about it)
+    private var answeredSomething = false
 
     private var saltsRequest: Pending? = null
     private var saltsRequestedAt = 0L
@@ -359,8 +395,8 @@ public class MtProtoSession(
         var messageId = 0L
         var seqNo = 0
         var sentAt = 0L
-        // the bytes its connection had read when it went out: more since then mean the connection is alive
-        var readAtSend = 0L
+        // the connection it last went out on; 0 once that connection ended while the server had it already ([acked])
+        var connection = 0
         var acked = false
         var wrapped = false
         var retried = false
@@ -373,16 +409,25 @@ public class MtProtoSession(
 
     private class NextKey(val transport: MtProtoTransport, val connection: Int, val key: TemporaryKey)
 
+    // a payload sent as [messageId] with the quick ack flag, carrying the content messages [messageIds]
+    // sentAt: when its write ended
+    private class QuickAckWait(val token: Int, val messageId: Long, val messageIds: List<Long>, val bytes: Int, var sentAt: Long, val connection: Int)
+
+    // a connection a second one was dialed beside, read until it is done; lastActivity: when its bytes last moved
+    private class Draining(val transport: MtProtoTransport, val connection: Int, var lastActivity: Long, var bytes: Long)
+
     private sealed interface Event {
         class Send(val pending: Pending) : Event
         class Cancel(val pending: Pending) : Event
         class Incoming(val payload: ByteArray, val connection: Int, val paddedTransport: Boolean) : Event
-        // temporaryKey: made on this connection; sharedKey: another session's bound key for its address, taken up instead
-        class Connected(val transport: MtProtoTransport, val connection: Int, val temporaryKey: TemporaryKey?, val sharedKey: BoundTemporaryKey? = null) : Event
+        // temporaryKey: made on this connection; sharedKey: another session's bound key for its address, taken up instead;
+        // beside: dialed while the current connection stays open ([hedges])
+        class Connected(val transport: MtProtoTransport, val connection: Int, val temporaryKey: TemporaryKey?, val sharedKey: BoundTemporaryKey? = null, val beside: Boolean = false) : Event
         class Disconnected(val connection: Int, val cause: Throwable) : Event
         class NotFound(val cause: TransportErrorException) : Event
         class NextKeyReady(val next: NextKey, val generation: Int) : Event
         class NextKeyFailed(val generation: Int) : Event
+        class QuickAck(val token: Int, val connection: Int) : Event
         data object Tick : Event
         data object Check : Event
         data object Close : Event
@@ -446,15 +491,14 @@ public class MtProtoSession(
      */
     public fun reconnectNow() {
         wake.trySend(Unit)
-        loopTransport?.let {
-            log("reconnecting now")
-            it.close()
-        }
+        val open = synchronized(loopLock) { loopTransports.toList() }
+        if (open.isNotEmpty()) log("reconnecting now")
+        open.forEach { it.close() }
     }
 
     /**
-     * checks the connection now, e.g. when the app comes back to the foreground: a ping goes out,
-     * and when nothing arrives within the answer timeout (at least [SessionConfig.answerTimeoutMillis]) the connection is replaced
+     * checks the connection now, e.g. when the app comes back to the foreground: a ping goes out, and when its pong does not
+     * come within the answer timeout (at least [SessionConfig.answerTimeoutMillis]) a second connection replaces it
      */
     public fun checkConnection() {
         events.trySend(Event.Check)
@@ -474,10 +518,71 @@ public class MtProtoSession(
     /** the bound temporary key in use with its salts, for the next session of the same permanent key; null without one */
     public fun boundKey(): BoundTemporaryKey? = handedKey
 
+    private val delivered = AtomicLong()
+
+    /** bytes of the payloads the server confirmed with a quick ack so far: what the uplink delivered */
+    public val deliveredBytes: Long get() = delivered.get()
+
+    // a connection the loop reads, by its own coroutine, so a second one can be dialed while it is read on
+    private class Reading(val transport: MtProtoTransport, val connection: Int, val openedAt: Long, val end: Deferred<ReadEnd>)
+
+    // how reading a connection ended: [lost] is its failure, null after a transport error; [closed]: the session closed
+    private class ReadEnd(val closed: Boolean, val lost: Throwable?)
+
     private suspend fun runConnectionLoop() {
         var backoff = config.reconnectDelayMillis
         var handed: NextKey? = null
+        var reading: Reading? = null
         while (scope.isActive) {
+            val current = reading
+            if (current != null) {
+                // the actor may ask for a second connection beside this one ([stall]); this one is read on meanwhile, and
+                // after the second opened it is read on its own until it ends or the actor closes it
+                val beside = select<Int?> {
+                    current.end.onJoin { null }
+                    hedges.onReceive { it }
+                }
+                if (beside != null) {
+                    if (beside == current.connection && !current.end.isCompleted) dialBeside()?.let { reading = it }
+                    continue
+                }
+                reading = null
+                val end = current.end.await()
+                if (end.closed) return
+                // a frame alone proves nothing, anyone on the path can send one: the connection worked once a
+                // message of it decrypted, which the actor knows after it took every frame read
+                awaitDrained()
+                // callbacks while the connection was up say nothing about the network after it went down
+                retry.tryReceive()
+                end.lost?.let { retryIfSwitched(it) }
+                val id = current.connection
+                val worked = authenticatedConnection == id
+                if (worked) {
+                    backoff = config.reconnectDelayMillis
+                    switchedBefore = false
+                    failures = 0
+                } else {
+                    failures++
+                }
+                // the actor closes the old connection only after handing over the next one
+                handed = handoff.tryReceive().getOrNull()
+                if (handed == null) {
+                    if (worked && (System.nanoTime() - current.openedAt) / 1_000_000 >= STABLE_CONNECTION_MILLIS) {
+                        // a connection that worked for a while went down: the first try is at once, the backoff is for the ones after it
+                        wake.tryReceive()
+                    } else if (!worked && unansweredConnection == id) {
+                        // the session ended it after a call's ping got no answer. the main session dials again after a fixed
+                        // second like telegram android's generic connection (a growing wait left it waiting 16 to 36 s after
+                        // the radio came back); file sessions back off, so the many of a throttled dc do not all dial
+                        backoff = if (config.fileSession) pause(backoff) else pauseAfterSilence()
+                    } else if (!worked && current.transport.bytesRead == 0L) {
+                        backoff = pauseAfterSilence()
+                    } else {
+                        backoff = pause(backoff)
+                    }
+                }
+                continue
+            }
             val id: Int
             val t: MtProtoTransport
             val next = handed
@@ -512,7 +617,7 @@ public class MtProtoSession(
                     continue
                 }
                 var shared: BoundTemporaryKey? = null
-                val temporary = if (temporaryKeys != null && (temporaryKeyNeeded || clock.nowMillis() >= temporaryExpiresAtMillis - forceRenewMillis || madeForOtherAddress(temporaryKeys))) {
+                val temporary = if (temporaryKeys != null && needsNewKey(temporaryKeys)) {
                     try {
                         shared = sharedKey(temporaryKeys)
                         if (shared != null) null else createTemporaryKey(t, temporaryKeys)
@@ -525,10 +630,19 @@ public class MtProtoSession(
                         loopState(SessionState.Disconnected)
                         retryIfSwitched(e)
                         failures++
-                        // no answer within the exchange's step timeout: a throttled path, the waits grow as after a failed connect
+                        // no answer within a step: the exchange starts over on a new connection, after the fixed second of
+                        // the main session (its steps already waited as long as its round trips allow) or a growing wait of
+                        // a file session, which tells nobody that the path is throttled
                         val timedOut = e is AuthKeyExchangeException && e.cause is TimeoutCancellationException
-                        if (timedOut) gettingThroughFlow.value = false
-                        backoff = if (t.bytesRead == 0L && !timedOut) pauseAfterSilence() else pause(backoff)
+                        if (timedOut) {
+                            roundTrips.stalled()
+                            if (!config.fileSession) gettingThroughFlow.value = false
+                        }
+                        backoff = when {
+                            t.bytesRead == 0L && !timedOut -> pauseAfterSilence()
+                            timedOut && !config.fileSession -> pauseAfterSilence()
+                            else -> pause(backoff)
+                        }
                         continue
                     }.also { temporaryKeyNeeded = false }
                 } else {
@@ -537,70 +651,81 @@ public class MtProtoSession(
                 // a connection that opened while the session closed: nobody is going to use it
                 if (!report(Event.Connected(t, id, temporary, shared))) return t.close()
             }
-            val openedAt = System.nanoTime()
-            var lost: Throwable? = null
-            try {
-                while (true) {
-                    when (val packet = t.receive()) {
-                        is TransportPacket.Payload -> {
-                            admit(packet.bytes.size)
-                            if (!report(Event.Incoming(packet.bytes, id, t.protocol == TransportProtocol.PaddedIntermediate))) return t.close()
-                        }
-                        is TransportPacket.QuickAck -> Unit
-                        is TransportPacket.Error -> throw TransportErrorException(-packet.code)
-                    }
-                }
-            } catch (e: CancellationException) {
-                t.close()
-                throw e
-            } catch (e: TransportErrorException) {
-                t.close()
-                if (e.code == 404 && temporaryKeys != null) {
-                    // temporary keys live in the server's ram and may vanish at any time
-                    log("temporary key unknown to the server, creating a new one")
-                    keyLost()
-                    temporaryKeyNeeded = true
-                }
-                if (!report(Event.Disconnected(id, e))) return
-                if (e.code == 404 && temporaryKeys == null) report(Event.NotFound(e))
-            } catch (e: Exception) {
-                t.close()
-                lost = e
-                if (!report(Event.Disconnected(id, e))) return
-            }
-            release(t)
-            // a frame alone proves nothing, anyone on the path can send one: the connection worked once a
-            // message of it decrypted, which the actor knows after it took every frame read
-            awaitDrained()
-            // callbacks while the connection was up say nothing about the network after it went down
-            retry.tryReceive()
-            lost?.let { retryIfSwitched(it) }
-            val worked = authenticatedConnection == id
-            if (worked) {
-                backoff = config.reconnectDelayMillis
-                switchedBefore = false
-                failures = 0
-            } else {
-                failures++
-            }
-            // the actor closes the old connection only after handing over the next one
-            handed = handoff.tryReceive().getOrNull()
-            if (handed == null) {
-                if (worked && (System.nanoTime() - openedAt) / 1_000_000 >= STABLE_CONNECTION_MILLIS) {
-                    // a connection that worked for a while went down: the first try is at once, the backoff is for the ones after it
-                    wake.tryReceive()
-                } else if (!worked && unansweredConnection == id) {
-                    // the session ended it after a call's ping got no answer: a throttled path (russian mobile networks) answers
-                    // late or never, and a dial a second after each such connection kept every session of the dc dialing
-                    backoff = pause(backoff)
-                } else if (!worked && t.bytesRead == 0L) {
-                    backoff = pauseAfterSilence()
-                } else {
-                    backoff = pause(backoff)
-                }
-            }
+            reading = startReading(t, id)
         }
     }
+
+    /** reads [t] in a coroutine of its own until it ends */
+    private fun startReading(t: MtProtoTransport, id: Int): Reading =
+        Reading(t, id, System.nanoTime(), scope.async { read(t, id) })
+
+    /** hands every frame of [t] to the actor; the end, with a failure, goes to the actor too */
+    private suspend fun read(t: MtProtoTransport, id: Int): ReadEnd {
+        try {
+            while (true) {
+                when (val packet = t.receive()) {
+                    is TransportPacket.Payload -> {
+                        admit(packet.bytes.size)
+                        if (!report(Event.Incoming(packet.bytes, id, t.protocol == TransportProtocol.PaddedIntermediate))) {
+                            t.close()
+                            return ReadEnd(closed = true, lost = null)
+                        }
+                    }
+                    is TransportPacket.QuickAck -> if (!report(Event.QuickAck(packet.token, id))) {
+                        t.close()
+                        return ReadEnd(closed = true, lost = null)
+                    }
+                    is TransportPacket.Error -> throw TransportErrorException(-packet.code)
+                }
+            }
+        } catch (e: CancellationException) {
+            t.close()
+            throw e
+        } catch (e: TransportErrorException) {
+            t.close()
+            if (e.code == 404 && temporaryKeys != null) {
+                // temporary keys live in the server's ram and may vanish at any time
+                log("temporary key unknown to the server, creating a new one")
+                keyLost()
+                temporaryKeyNeeded = true
+            }
+            if (!report(Event.Disconnected(id, e))) return ReadEnd(closed = true, lost = null)
+            if (e.code == 404 && temporaryKeys == null) report(Event.NotFound(e))
+            return ReadEnd(closed = false, lost = null)
+        } catch (e: Exception) {
+            t.close()
+            return ReadEnd(closed = !report(Event.Disconnected(id, e)), lost = e)
+        } finally {
+            release(t)
+        }
+    }
+
+    /**
+     * a second connection beside the one read now, which the actor found stalled ([stall]): the actor moves the small calls
+     * to it and reads the first one on. null when it did not open; the first one goes on alone then
+     */
+    private suspend fun dialBeside(): Reading? {
+        // a new or another key starts a new server session anyway: the loop dials as after a lost connection
+        if (temporaryKeys != null && needsNewKey(temporaryKeys)) return null
+        val id = connectionIds.incrementAndGet()
+        val t = try {
+            dial() ?: return null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("the second connection failed: ${e.message}")
+            return null
+        }
+        if (!report(Event.Connected(t, id, null, beside = true))) {
+            drop(t)
+            return null
+        }
+        return startReading(t, id)
+    }
+
+    /** the connection just dialed needs a temporary key of its own: none yet, one about to expire or one for the other kind of address */
+    private fun needsNewKey(keys: TemporaryKeys): Boolean =
+        temporaryKeyNeeded || clock.nowMillis() >= temporaryExpiresAtMillis - forceRenewMillis || madeForOtherAddress(keys)
 
     /**
      * waits until the frames read but not taken by the actor leave room for [size] more bytes, then
@@ -633,7 +758,8 @@ public class MtProtoSession(
      * meanwhile loses it on the way and still closes it, and one that opens after the shutdown is closed at once
      */
     private suspend fun dial(): MtProtoTransport? = supervisorScope {
-        val dialing = async { connect().also { if (!adopt(it)) throw CancellationException("the session is closed") } }
+        var opened: MtProtoTransport? = null
+        val dialing = async { connect().also { if (!adopt(it)) throw CancellationException("the session is closed") else opened = it } }
         val woken = select {
             dialing.onJoin { false }
             wake.onReceive { true }
@@ -643,15 +769,15 @@ public class MtProtoSession(
         dialing.cancel()
         dialing.join()
         // one that opened anyway, also just before, is not used either
-        synchronized(loopLock) { loopTransport.also { loopTransport = null } }?.close()
+        opened?.let { drop(it) }
         null
     }
 
-    /** the loop takes [t] as its connection; false, with [t] closed, once the session shut down: nobody would close it */
+    /** the loop takes [t] as one of its connections; false, with [t] closed, once the session shut down: nobody would close it */
     private fun adopt(t: MtProtoTransport): Boolean {
         synchronized(loopLock) {
             if (!loopClosed) {
-                loopTransport = t
+                loopTransports += t
                 return true
             }
         }
@@ -661,7 +787,7 @@ public class MtProtoSession(
 
     /** the loop is done with [t], which it closed */
     private fun release(t: MtProtoTransport) {
-        synchronized(loopLock) { if (loopTransport === t) loopTransport = null }
+        synchronized(loopLock) { loopTransports -= t }
     }
 
     /** closes [t], a connection of the loop it does not go on with */
@@ -743,15 +869,20 @@ public class MtProtoSession(
         switchedBefore = switched
     }
 
-    /** runs the key exchange with `p_q_inner_data_temp_dc` on [t], see https://core.telegram.org/mtproto/auth_key */
+    /**
+     * runs the key exchange with `p_q_inner_data_temp_dc` on [t], see https://core.telegram.org/mtproto/auth_key. a step
+     * waits four round trips of the session (4 to 12 s by default, [RoundTripTimes.exchangeStepTimeout]), not a fixed 15 s,
+     * and its answer is a round trip sample
+     */
     private suspend fun createTemporaryKey(t: MtProtoTransport, keys: TemporaryKeys): TemporaryKey {
         val expiresIn = config.temporaryKeySeconds
         val startedAt = messageIds.localMillis()
         val createdAt = clock.nowMillis()
         val dcId = keys.handshakeDcId()
         val result = AuthKeyExchange(
-            t, keys.serverKeys, dcId, random, messageIds, expiresIn = expiresIn,
+            t, keys.serverKeys, dcId, random, messageIds, stepTimeoutMillis = roundTrips.exchangeStepTimeout(), expiresIn = expiresIn,
             listener = { log("temporary key: $it") },
+            onRoundTrip = { roundTrips.record(it) },
         ).run()
         // expires_at counts from the request, in server time
         val expiresAt = (startedAt + messageIds.timeOffsetMillis) / 1000 + expiresIn
@@ -800,6 +931,9 @@ public class MtProtoSession(
     // the connection of the next temporary key, from the actor to the connection loop
     private val handoff = Channel<NextKey>(Channel.CONFLATED)
 
+    // the connection the actor wants a second one dialed beside ([stall]), from the actor to the connection loop
+    private val hedges = Channel<Int>(Channel.CONFLATED)
+
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val retry = Channel<Unit>(Channel.CONFLATED)
 
@@ -819,10 +953,9 @@ public class MtProtoSession(
     @Volatile
     private var unansweredConnection = 0
 
-    // the connection of the loop from the moment its connect returned ([adopt]) until the loop closed it, written under
-    // loopLock and read without it by reconnectNow; loopClosed: the session shut down, a connection dialed now is closed
-    @Volatile
-    private var loopTransport: MtProtoTransport? = null
+    // the connections of the loop from the moment their connect returned ([adopt]) until the loop closed them, written
+    // under loopLock; loopClosed: the session shut down, a connection dialed now is closed
+    private val loopTransports = HashSet<MtProtoTransport>()
     private var loopClosed = false
     private val loopLock = Any()
 
@@ -860,12 +993,13 @@ public class MtProtoSession(
     private fun nextDeadline(): Long {
         if (transport == null) return Long.MAX_VALUE
         var at = minOf(lastPingAt + config.pingIntervalMillis, saltsDueAt())
-        // while a call's ping waits for its answer, its own timeout judges the connection, which may be longer than the grace
+        // while a call's ping waits for its pong, its own timeout judges the connection, which may be longer than the grace
         at = if (probeSentAt != 0L) {
-            minOf(at, probeSentAt + probeTimeout)
+            minOf(at, probeDeadline())
         } else {
             minOf(at, lastReceivedAt + config.pingIntervalMillis + DEAD_CONNECTION_GRACE_MILLIS + 1)
         }
+        draining?.let { at = minOf(at, it.lastActivity + drainingQuietMillis(it) + 1) }
         if (rebindAtMillis != 0L) at = minOf(at, rebindAtMillis)
         if (temporaryKeys != null && bound && !temporaryKeyNeeded) {
             at = minOf(at, temporaryExpiresAtMillis - forceRenewMillis)
@@ -876,7 +1010,8 @@ public class MtProtoSession(
             }
         }
         for (pending in sent.values) {
-            if (!pending.acked) at = minOf(at, pending.sentAt + config.resendAfterMillis + 1)
+            // a ping is forgotten, a call the server took on a connection that ended goes again ([onTick])
+            if (!pending.resend || pending.connection == 0) at = minOf(at, pending.sentAt + config.resendAfterMillis + 1)
         }
         // with pfs nothing but the binding goes out before it is bound, acks neither
         if (bound && pendingAcks.isNotEmpty()) at = minOf(at, firstAckPendingAt + config.ackDelayMillis)
@@ -923,16 +1058,28 @@ public class MtProtoSession(
                 if (event.pending === initCarrier) initLost()
             }
             is Event.Connected -> onConnected(event)
-            is Event.Disconnected -> if (event.connection == connectionId) {
-                log("disconnected: ${event.cause.message}")
-                transport = null
-                probeSentAt = 0L
-                stateFlow.value = SessionState.Disconnected
-                // unanswered calls go again on the old key over a new connection, with their ids
-                dropNextKey()
+            is Event.Disconnected -> when (event.connection) {
+                connectionId -> {
+                    log("disconnected: ${event.cause.message}")
+                    transport = null
+                    probeSentAt = 0L
+                    probePing = null
+                    stateFlow.value = SessionState.Disconnected
+                    // unanswered calls go again on the old key over a new connection, with their ids
+                    dropNextKey()
+                }
+                draining?.connection -> {
+                    log("the connection beside the current one ended: ${event.cause.message}")
+                    draining = null
+                    orphan(event.connection)
+                }
             }
             is Event.Incoming -> try {
-                if (event.connection == connectionId) onPayload(event.payload, event.paddedTransport)
+                if (event.connection == connectionId) {
+                    transport?.let { onPayload(event.payload, event.paddedTransport, event.connection, it) }
+                } else {
+                    draining?.takeIf { it.connection == event.connection }?.let { onPayload(event.payload, event.paddedTransport, event.connection, it.transport) }
+                }
             } finally {
                 taken(event.payload.size)
             }
@@ -942,6 +1089,7 @@ public class MtProtoSession(
                 nextKeyJob = null
                 renewAtMillis = clock.nowMillis() + renewRetryMillis
             }
+            is Event.QuickAck -> onQuickAck(event)
             Event.Tick -> onTick()
             Event.Check -> transport?.let { if (bound && probeSentAt == 0L) probe(it, clock.nowMillis()) }
             Event.Close -> shutdown(SessionClosedException())
@@ -949,41 +1097,120 @@ public class MtProtoSession(
     }
 
     private fun onConnected(event: Event.Connected) {
+        val old = transport
+        // dialed beside a stalled connection, which stays open and is read on; a new key makes it useless
+        val beside = event.beside && old != null && event.temporaryKey == null && event.sharedKey == null && bound && !temporaryKeyNeeded
         dropNextKey()
         // a handed over connection that the loop no longer needs
         handoff.tryReceive()
-        transport?.close()
+        val now = clock.nowMillis()
+        val oldId = connectionId
+        if (beside) {
+            closeDraining()
+            draining = Draining(old, oldId, now, old.bytesRead)
+        } else {
+            old?.close()
+        }
         transport = event.transport
         connectionId = event.connection
-        lastReceivedAt = clock.nowMillis()
+        lastReceivedAt = now
         receivedBytes = event.transport.bytesRead
-        lastPingAt = clock.nowMillis()
+        lastPingAt = now
         probeSentAt = 0L
+        probePing = null
         repeats = 0
         stateFlow.value = SessionState.Connected
         expectReady()
         val temporary = event.temporaryKey
         if (temporary != null) {
             installTemporaryKey(temporary)
+        } else if (beside) {
+            // its ping goes first; the small calls follow once something comes back on it ([moveCalls]), so a stall of every
+            // connection does not queue a copy of them behind each new one
+            moveFrom = oldId
+            log("connection ${event.connection} opened beside connection $oldId")
+            probe(event.transport, now)
         } else {
+            var kept = false
             val shared = event.sharedKey
             if (shared != null) {
                 takeSharedKey(shared)
             } else {
-                // everything sent on the previous connection may be lost: send it again (pings excepted)
-                val unanswered = sent.values.sortedBy { it.messageId }
-                sent.clear()
-                unanswered.forEach { if (it.resend) requeue(it, sameId = isFresh(it.messageId)) }
+                moveFrom = draining?.connection ?: 0
+                // what the server did not take may be lost with the previous connection: it goes again (pings excepted).
+                // what it took is not sent again, its answer comes on this connection once the server sees the session on it
+                kept = orphan(keep = draining?.connection ?: -1)
             }
             // the answer proves the key and makes the connection ready without waiting for a call; it also tells the
-            // file sessions waiting for a session that got no answer before ([gettingThrough])
-            if (readyReportOwed || !gettingThroughFlow.value) {
-                if (bound) probe(event.transport, clock.nowMillis()) else enqueuePing()
+            // file sessions waiting for a session that got no answer before ([gettingThrough]) and has the server send
+            // the answers it holds for the session here
+            if (readyReportOwed || !gettingThroughFlow.value || kept) {
+                if (bound) probe(event.transport, now) else enqueuePing()
             }
         }
         log("connected (session ${sessionId.toULong().toString(16)})")
         fetchSaltsIfLow(force = false)
     }
+
+    /**
+     * the calls out on connections that ended, all but those on the connection [keep] (or only those on [connection]):
+     * what the server did not take goes again, what it took waits for its answer ([onTick] sends it again after
+     * resendAfterMillis); true when one waits
+     */
+    private fun orphan(connection: Int = 0, keep: Int = -1): Boolean {
+        val now = clock.nowMillis()
+        var waiting = false
+        val affected = sent.values.filter { if (connection != 0) it.connection == connection else it.connection != keep }.sortedBy { it.messageId }
+        for (pending in affected) {
+            sent.remove(pending.messageId)
+            if (!pending.resend) continue
+            if (pending.acked && pending !== bindPending) {
+                pending.connection = 0
+                pending.sentAt = now
+                sent[pending.messageId] = pending
+                waiting = true
+            } else {
+                requeue(pending, sameId = isFresh(pending.messageId))
+            }
+        }
+        val stale = quickAcks.entries.filter { if (connection != 0) it.value.connection == connection else it.value.connection != keep }
+        stale.forEach { quickAcks.remove(it.key) }
+        return waiting
+    }
+
+    /**
+     * the current connection, dialed beside [moveFrom], answered: the small calls the server did not confirm on the old one go
+     * on it under their msg_ids, which telegram answers once. parts stay with the old one, whose uplink may still deliver
+     * them, and what the server took is answered on either
+     */
+    private fun moveCalls() {
+        val from = moveFrom
+        moveFrom = 0
+        if (draining?.connection != from) return
+        val moving = sent.values.filter {
+            it.connection == from && it.resend && !it.acked && it !== bindPending && it.body.size <= SMALL_CALL_BYTES
+        }.sortedBy { it.messageId }
+        for (pending in moving) {
+            sent.remove(pending.messageId)
+            requeue(pending, sameId = isFresh(pending.messageId))
+        }
+        if (moving.isNotEmpty()) log("${moving.size} calls moved from connection $from to connection $connectionId")
+    }
+
+    /** closes the connection kept beside the current one; its calls go on like those of any ended connection */
+    private fun closeDraining() {
+        val d = draining ?: return
+        draining = null
+        d.transport.close()
+        orphan(d.connection)
+    }
+
+    /**
+     * how long the connection beside may stay quiet: an answer timeout, or twice the dead connection rule while calls are
+     * out on it (a part on it is sent again from its first byte once it closes, and a radio stall of 36 s held everything)
+     */
+    private fun drainingQuietMillis(d: Draining): Long =
+        if (sent.values.any { it.connection == d.connection && it.resend }) 2 * (config.pingIntervalMillis + DEAD_CONNECTION_GRACE_MILLIS) else roundTrips.answerTimeout()
 
     /** the current connection, or a new session on it, is reported once the server answers on it */
     private fun expectReady() {
@@ -1002,25 +1229,70 @@ public class MtProtoSession(
         eventFlow.tryEmit(SessionEvent.Connected(connectionId))
     }
 
-    /** a ping now, beside whatever goes out with it; nothing at all arriving within [answerTimeout] drops the connection ([onTick]) */
+    /** a ping now, beside whatever goes out with it; its pong must come within the answer timeout ([onTick], [stall]) */
     private fun probe(t: MtProtoTransport, now: Long) {
         // first in its container: a server that runs the messages in order answers it before a slow call
-        enqueuePing(first = true)
+        probePing = enqueuePing(first = true)
+        probeWait = null
         probeSentAt = now
         probeStartedAt = now
         probeBytes = t.bytesRead
-        probeTimeout = answerTimeout()
+        probeTimeout = roundTrips.answerTimeout()
+        probeFresh = false
+        probeHedged = false
     }
 
     /**
-     * how long a call's ping may go without anything back: [SessionConfig.answerTimeoutMillis], or four times the dc's
-     * answer time when that is longer, doubled after each connection in a row that got no answer, up to 60 s. a throttled
-     * path answers in 10 s or more, and a fixed 7 s ended every connection before its answer came
+     * when the probe's pong is overdue: its timeout after the write or the quick ack, plus the time the payloads ahead of it
+     * that the server did not confirm yet take up an uplink of [MIN_UPLINK_BYTES_PER_SECOND] (only once the server sends
+     * quick acks: a 128 kb part reaches it after 10 s on a 12 kb/s uplink, and its pong behind it)
      */
-    private fun answerTimeout(): Long {
-        val least = config.answerTimeoutMillis
-        val base = maxOf(least, ANSWER_TIME_FACTOR * answerTimes.millis)
-        return minOf(base shl minOf(unansweredInARow, MAX_ANSWER_DOUBLINGS), maxOf(least, MAX_ANSWER_TIMEOUT_MILLIS))
+    private fun probeDeadline(): Long {
+        val wait = probeWait
+        var ahead = 0L
+        if (quickAcksSeen && wait != null && quickAcks.containsKey(wait.token)) {
+            for (w in quickAcks.values) if (w.connection == connectionId && w.sentAt <= wait.sentAt) ahead += w.bytes
+        }
+        // a few kb go out within the round trip the timeout already allows for
+        return probeSentAt + probeTimeout + if (ahead > SMALL_CALL_BYTES) ahead * 1_000 / MIN_UPLINK_BYTES_PER_SECOND else 0L
+    }
+
+    /**
+     * the probe's pong did not come in time. a connection that worked or still receives gets a second connection beside it
+     * ([runConnectionLoop]) for the small calls and is read on: on a stalled uplink the downlink often works (pushes kept
+     * coming for a minute while calls waited 40 to 70 s in a tester's log), and closing it lost what was on its way. one that
+     * never answered, or got nothing since the second was asked for, is closed. true when the connection was closed
+     */
+    private fun stall(t: MtProtoTransport, now: Long): Boolean {
+        val waited = now - probeStartedAt
+        roundTrips.stalled()
+        gettingThroughFlow.value = false
+        val receiving = probeFresh
+        val worked = authenticatedConnection == connectionId
+        // a file session whose connection gets nothing at all waits on it instead: a second connection would only get
+        // nothing too through the same stalled path, count as a failed media address and cost its parts a key exchange
+        val canHedge = (receiving || (worked && !config.fileSession)) && bound && !temporaryKeyNeeded && nextKey == null
+        if (canHedge && (receiving || !probeHedged)) {
+            log("no pong $waited ms after a call ($roundTrips), ${if (receiving) "though messages arrive: the uplink stalls" else "nothing arrives"}: dialing a second connection beside connection $connectionId")
+            probeHedged = true
+            hedges.trySend(connectionId)
+        } else if (receiving) {
+            log("no pong $waited ms after a call, messages still arrive: keeping connection $connectionId")
+        } else if (config.fileSession && worked && waited < 2 * (config.pingIntervalMillis + DEAD_CONNECTION_GRACE_MILLIS)) {
+            log("no pong $waited ms after a call ($roundTrips), nothing arrives: the file session waits on connection $connectionId")
+        } else {
+            log("nothing received $waited ms after a call, reconnecting")
+            probeSentAt = 0L
+            probePing = null
+            unansweredConnection = connectionId
+            t.close()
+            return true
+        }
+        probeSentAt = now
+        probeBytes = t.bytesRead
+        probeTimeout = roundTrips.answerTimeout()
+        probeFresh = false
+        return false
     }
 
     /** keeps [handedKey] in step with the bound temporary key in use and its salts */
@@ -1036,11 +1308,12 @@ public class MtProtoSession(
             .also { eventFlow.tryEmit(SessionEvent.TemporaryKeyChanged(it)) }
     }
 
-    private fun enqueuePing(first: Boolean = false) {
+    private fun enqueuePing(first: Boolean = false): Pending {
         lastPingAt = clock.nowMillis()
         val ping = PingDelayDisconnect(pingId = random.nextLong(), disconnectDelay = config.pingDisconnectDelaySeconds)
         val pending = Pending(ping.toByteArray(), "ping_delay_disconnect", { Pong.decode(it) }, CompletableDeferred(), resend = false)
         if (first) outbox.addFirst(pending) else outbox += pending
+        return pending
     }
 
     /**
@@ -1095,6 +1368,8 @@ public class MtProtoSession(
 
     /** a key the session moves to starts a new server session: ids, acks and salts start over, nothing unanswered reached it */
     private fun startServerSession(salt: Long, salts: List<FutureSalt>) {
+        // messages on the old connection beside are of the old key
+        closeDraining()
         expectReady()
         serverSalt = salt
         futureSalts = salts
@@ -1104,6 +1379,7 @@ public class MtProtoSession(
         messageIds.newSession()
         received.clear()
         containers.clear()
+        quickAcks.clear()
         pendingAcks.clear()
         rebindAtMillis = 0L
         initNeeded = connectionInit != null
@@ -1214,6 +1490,7 @@ public class MtProtoSession(
         receivedBytes = next.transport.bytesRead
         lastPingAt = clock.nowMillis()
         probeSentAt = 0L
+        probePing = null
         repeats = 0
         temporaryKeyNeeded = false
         installTemporaryKey(next.key)
@@ -1249,12 +1526,14 @@ public class MtProtoSession(
         cancelled.clear()
         transport?.close()
         transport = null
+        draining?.transport?.close()
+        draining = null
         // the actor may not know it yet: a connection just opened, making a temporary key or left by a cancelled dial;
         // one the loop dials from now on is closed as it opens
         synchronized(loopLock) {
             loopClosed = true
-            loopTransport
-        }?.close()
+            loopTransports.toList()
+        }.forEach { it.close() }
         events.close()
         scope.cancel()
     }
@@ -1289,20 +1568,26 @@ public class MtProtoSession(
         }
         fetchSaltsIfLow(force = false)
         if (now - lastPingAt >= config.pingIntervalMillis) enqueuePing()
-        if (probeSentAt != 0L && now - probeSentAt >= probeTimeout) {
+        if (probeSentAt != 0L && now >= probeDeadline()) {
             val read = t.bytesRead
-            if (read != probeBytes) {
-                // a long frame is still arriving: the connection works, the answer comes behind it
+            if (!probeFresh && read != probeBytes) {
+                // a long frame is still arriving: the connection works, the pong comes behind it
                 probeSentAt = now
                 probeBytes = read
-            } else {
-                log("nothing received ${now - probeSentAt} ms after a call, reconnecting")
-                probeSentAt = 0L
-                unansweredInARow++
-                unansweredConnection = connectionId
-                gettingThroughFlow.value = false
-                t.close()
+            } else if (stall(t, now)) {
                 return
+            }
+        }
+        draining?.let { d ->
+            val read = d.transport.bytesRead
+            if (read != d.bytes) {
+                d.bytes = read
+                d.lastActivity = now
+            }
+            val quiet = now - d.lastActivity
+            if (quiet >= drainingQuietMillis(d)) {
+                log("closing connection ${d.connection} beside the current one, nothing came on it for $quiet ms")
+                closeDraining()
             }
         }
         if (probeSentAt == 0L && now - lastReceivedAt > config.pingIntervalMillis + DEAD_CONNECTION_GRACE_MILLIS) {
@@ -1318,24 +1603,18 @@ public class MtProtoSession(
                 return
             }
         }
-        // like telegram android's tgnet, nothing is sent again on a connection that works: a file part's
-        // answer streaming in at 50 kb/s takes longer than resendAfterMillis without any ack, and sending
-        // the part again only made the server send it twice. a connection that read nothing since a
-        // message went out may have lost it, so that message goes again (a dead one is replaced above)
-        val read = t.bytesRead
+        // like telegram android's tgnet, nothing is sent again on the connection it went out on: tcp loses no bytes on a
+        // connection that lives, and a copy of a part only waited behind the first on a choked uplink (four copies of each
+        // 128 kb part in a tester's log). what the server took ([Pending.acked]) on a connection that ended since goes again,
+        // on another connection, only when its answer did not follow it within resendAfterMillis
         for (pending in sent.values.toList()) {
-            if (pending.acked || now - pending.sentAt <= config.resendAfterMillis) continue
+            if (now - pending.sentAt <= config.resendAfterMillis) continue
             if (!pending.resend) {
                 sent.remove(pending.messageId)
                 continue
             }
-            if (read != pending.readAtSend) {
-                // looked at again a resend interval later
-                pending.sentAt = now
-                pending.readAtSend = read
-                continue
-            }
-            log("re-sending ${pending.description.ifEmpty { "message" }} ${pending.messageId}")
+            if (pending.connection != 0) continue
+            log("re-sending ${pending.description.ifEmpty { "message" }} ${pending.messageId}: the server took it on a connection that ended, no answer since")
             sent.remove(pending.messageId)
             requeue(pending, sameId = isFresh(pending.messageId))
         }
@@ -1418,14 +1697,17 @@ public class MtProtoSession(
                 size += ITEM_HEADER_BYTES + ack.size
                 logLazy { "-> msgs_ack ${ids.size}" }
             }
+            // the content messages of the payload, which the server's quick ack covers
+            val delivering = ArrayList<Long>()
             while (resendSameId.isNotEmpty() && fits(resendSameId.first())) {
                 val p = resendSameId.removeFirst()
                 batch += Outgoing(p.messageId, p.seqNo, p.body)
                 size += ITEM_HEADER_BYTES + p.body.size
                 if (p.function != null) callBytes += p.body.size
                 p.sentAt = at
-                p.readAtSend = t.bytesRead
+                p.connection = connectionId
                 sent[p.messageId] = p
+                delivering += p.messageId
             }
             while (!hold && outbox.isNotEmpty() && fits(outbox.first())) {
                 val p = outbox.removeFirst()
@@ -1433,9 +1715,12 @@ public class MtProtoSession(
                 p.seqNo = seqNo.next(p.contentRelated)
                 prepare(p)
                 p.sentAt = at
-                p.readAtSend = t.bytesRead
+                p.connection = connectionId
                 p.acked = false
-                if (p.contentRelated) sent[p.messageId] = p
+                if (p.contentRelated) {
+                    sent[p.messageId] = p
+                    delivering += p.messageId
+                }
                 batch += Outgoing(p.messageId, p.seqNo, p.body)
                 size += ITEM_HEADER_BYTES + p.body.size
                 if (p.function != null) callBytes += p.body.size
@@ -1462,7 +1747,7 @@ public class MtProtoSession(
             }
             if (firstPacketAfterReport == 0L) firstPacketAfterReport = messageId
             val writing = clock.nowMillis()
-            if (!send(t, messageId, seq, body)) return
+            if (!send(t, messageId, seq, body, delivering)) return
             wrote(clock.nowMillis() - writing)
         }
     }
@@ -1494,11 +1779,11 @@ public class MtProtoSession(
             prepare(p)
         }
         p.sentAt = now
-        p.readAtSend = t.bytesRead
+        p.connection = connectionId
         p.acked = false
         sent[p.messageId] = p
         logLazy { "-> auth.bindTempAuthKey (msg ${p.messageId.toULong().toString(16)})" }
-        send(t, p.messageId, p.seqNo, p.body)
+        send(t, p.messageId, p.seqNo, p.body, listOf(p.messageId))
     }
 
     /** sets the body for the msg_id just assigned: the binding message, or initConnection around the first api call */
@@ -1537,16 +1822,49 @@ public class MtProtoSession(
         initNeeded = true
     }
 
-    private suspend fun send(t: MtProtoTransport, messageId: Long, seq: Int, body: ByteArray): Boolean {
-        val payload = traced("ktproto:encrypt") { EncryptedMessages.encrypt(key, pickSalt(), sessionId, messageId, seq, body, random, fromServer = false) }
+    /**
+     * encrypts and writes one message; with content messages ([delivering]) it asks for a quick ack, which tells that the
+     * server has them: a reconnect does not send them again ([onConnected]), their answers come on the next connection
+     */
+    private suspend fun send(t: MtProtoTransport, messageId: Long, seq: Int, body: ByteArray, delivering: List<Long>): Boolean {
+        val payload = traced("ktproto:encrypt") { EncryptedMessages.encryptWithToken(key, pickSalt(), sessionId, messageId, seq, body, random, fromServer = false) }
+        val quickAck = delivering.isNotEmpty()
+        val wait = if (quickAck) {
+            QuickAckWait(payload.quickAckToken, messageId, delivering, payload.bytes.size, clock.nowMillis(), connectionId).also {
+                quickAcks[it.token] = it
+                while (quickAcks.size > MAX_TRACKED_CONTAINERS) quickAcks.remove(quickAcks.keys.first())
+                probePing?.let { ping -> if (ping.messageId in delivering) probeWait = it }
+            }
+        } else {
+            null
+        }
         try {
-            t.send(payload)
+            t.send(payload.bytes, quickAck)
         } catch (e: Exception) {
             log("send failed: ${e.message}")
-            t.close() // the connection loop reconnects and everything unanswered is re-sent
+            t.close() // the connection loop reconnects and everything the server did not take is sent again
             return false
         }
+        wait?.sentAt = clock.nowMillis()
         return true
+    }
+
+    /**
+     * the server took the payload of [event]'s token: what it carried is not sent again after a reconnect, the uplink works,
+     * the wait for the probe's pong counts from now, and a small payload's quick ack is a round trip sample
+     */
+    private fun onQuickAck(event: Event.QuickAck) {
+        val wait = quickAcks[event.token]?.takeIf { it.connection == event.connection } ?: return
+        quickAcks.remove(event.token)
+        val now = clock.nowMillis()
+        quickAcksSeen = true
+        for (id in wait.messageIds) sent[id]?.acked = true
+        delivered.addAndGet(wait.bytes.toLong())
+        gettingThroughFlow.value = true
+        if (wait.bytes <= SMALL_CALL_BYTES) roundTrips.record(now - wait.sentAt)
+        if (wait === probeWait && probeSentAt != 0L) probeSentAt = maxOf(probeSentAt, now)
+        draining?.takeIf { it.connection == event.connection }?.lastActivity = now
+        logLazy { "<- quick ack for msg ${wait.messageId.toULong().toString(16)} after ${now - wait.sentAt} ms" }
     }
 
     private fun pickSalt(): Long {
@@ -1569,15 +1887,18 @@ public class MtProtoSession(
     }
 
 
-    private fun onPayload(payload: ByteArray, paddedTransport: Boolean) {
+    /** a frame that arrived on [connection], the current one or the one beside it ([source]) */
+    private fun onPayload(payload: ByteArray, paddedTransport: Boolean, connection: Int, source: MtProtoTransport) {
         val message = try {
             traced("ktproto:decrypt") { EncryptedMessages.decrypt(key, payload, fromServer = true, paddedTransport) }
         } catch (e: InvalidMessageException) {
             // security guidelines: discard the message and reconnect
             log("discarding invalid message: ${e.message}")
-            transport?.close()
+            source.close()
             return
         }
+        val current = connection == connectionId
+        answeredSomething = false
         val fresh = when {
             message.sessionId != sessionId -> {
                 log("ignoring message for another session")
@@ -1593,7 +1914,7 @@ public class MtProtoSession(
                 // a captured packet sent again proves nothing about the connection or the key; a flood of them costs a decryption each
                 if (++repeats >= MAX_REPEATS) {
                     log("$repeats repeated messages on this connection, reconnecting")
-                    transport?.close()
+                    source.close()
                 }
                 false
             }
@@ -1601,23 +1922,27 @@ public class MtProtoSession(
         }
         if (!fresh) {
             // nor are its bytes a longer answer arriving behind the probe ([onTick])
-            transport?.let {
-                if (probeSentAt != 0L) probeBytes = it.bytesRead
-                receivedBytes = it.bytesRead
+            if (current) {
+                if (probeSentAt != 0L) probeBytes = source.bytesRead
+                receivedBytes = source.bytesRead
             }
             return
         }
         // only a new message within the window is a sign of life: the server has the key and the connection works
         notFoundAgainIsFatal = false
         val now = clock.nowMillis()
-        // the answer time of a ping that no slow frame held up
-        if (probeSentAt != 0L && probeSentAt == probeStartedAt) answerTimes.record(now - probeStartedAt)
-        probeSentAt = 0L
-        unansweredInARow = 0
-        gettingThroughFlow.value = true
+        // the session got an answer to something it sent; a push alone tells nothing of the uplink
+        if (answeredSomething) gettingThroughFlow.value = true
+        if (!current) {
+            draining?.lastActivity = now
+            return
+        }
+        authenticatedConnection = connection
+        if (moveFrom != 0) moveCalls()
+        // the downlink works; the probe waits for its pong all the same ([stall])
+        probeFresh = true
         lastReceivedAt = now
-        transport?.let { receivedBytes = it.bytesRead }
-        authenticatedConnection = connectionId
+        receivedBytes = source.bytesRead
         onReadyCandidate()
     }
 
@@ -1735,6 +2060,7 @@ public class MtProtoSession(
             RPC_RESULT -> {
                 reader.readInt()
                 val requestId = reader.readLong()
+                answeredSomething = true
                 onRpcResult(requestId, reader)
             }
             TlConstants.GZIP_PACKED -> {
@@ -1745,12 +2071,30 @@ public class MtProtoSession(
             Pong.CONSTRUCTOR_ID -> {
                 val pong = Pong.decode(reader)
                 logLazy { "<- pong ${pong.pingId}" }
-                if (answers(pong.msgId, "pong", Ping.CONSTRUCTOR_ID, PingDelayDisconnect.CONSTRUCTOR_ID)) complete(pong.msgId, pong)
+                if (pong.msgId == probePing?.messageId) {
+                    // the call's ping came back: the connection works both ways
+                    answeredSomething = true
+                    probeSentAt = 0L
+                    probePing = null
+                    roundTrips.answered()
+                }
+                if (answers(pong.msgId, "pong", Ping.CONSTRUCTOR_ID, PingDelayDisconnect.CONSTRUCTOR_ID)) {
+                    answeredSomething = true
+                    sent[pong.msgId]?.let { roundTrips.record(clock.nowMillis() - it.sentAt) }
+                    complete(pong.msgId, pong)
+                }
             }
-            BadServerSalt.CONSTRUCTOR_ID -> onBadServerSalt(BadServerSalt.decode(reader))
-            BadMsgNotification.CONSTRUCTOR_ID -> onBadMessage(messageId, BadMsgNotification.decode(reader))
+            BadServerSalt.CONSTRUCTOR_ID -> {
+                answeredSomething = true
+                onBadServerSalt(BadServerSalt.decode(reader))
+            }
+            BadMsgNotification.CONSTRUCTOR_ID -> {
+                answeredSomething = true
+                onBadMessage(messageId, BadMsgNotification.decode(reader))
+            }
             NewSessionCreated.CONSTRUCTOR_ID -> {
                 val info = NewSessionCreated.decode(reader)
+                answeredSomething = true
                 log("<- new_session_created (first msg ${info.firstMsgId.toULong().toString(16)})")
                 if (info.serverSalt != serverSalt) {
                     serverSalt = info.serverSalt
@@ -1773,13 +2117,17 @@ public class MtProtoSession(
             MsgsAck.CONSTRUCTOR_ID -> {
                 val ack = MsgsAck.decode(reader)
                 for (id in ack.msgIds) {
-                    sent[id]?.acked = true
+                    sent[id]?.let {
+                        it.acked = true
+                        answeredSomething = true
+                    }
                     containers[id]?.forEach { inner -> sent[inner]?.acked = true }
                 }
             }
             FutureSalts.CONSTRUCTOR_ID -> {
                 val salts = FutureSalts.decode(reader)
                 if (answers(salts.reqMsgId, "future_salts", GetFutureSalts.CONSTRUCTOR_ID)) {
+                    answeredSomething = true
                     storeSalts(salts)
                     complete(salts.reqMsgId, salts)
                 }
@@ -1943,6 +2291,7 @@ public class MtProtoSession(
         expectReady()
         received.clear()
         containers.clear()
+        quickAcks.clear()
         pendingAcks.clear()
         val all = (targets + sent.values + resendSameId).distinct().sortedBy { it.messageId }
         sent.clear()
@@ -1994,11 +2343,11 @@ public class MtProtoSession(
         const val DEAD_CONNECTION_GRACE_MILLIS = 10_000L
         // a connection that lasted this long and got answers is reconnected at once when it drops; one that drops sooner backs off
         const val STABLE_CONNECTION_MILLIS = 1_000L
-        // the answer timeout: this many times the dc's answer time, doubled up to twice after connections without an answer,
-        // never past a minute (the server closes a connection without a ping after 35 s, a ping goes out every 20 s)
-        const val ANSWER_TIME_FACTOR = 4L
-        const val MAX_ANSWER_DOUBLINGS = 2
-        const val MAX_ANSWER_TIMEOUT_MILLIS = 60_000L
+        // a call of at most this many bytes moves to a connection dialed beside a stalled one, a bigger one (an upload part)
+        // stays; a quick ack of a payload this small is a round trip sample
+        const val SMALL_CALL_BYTES = 16 * 1024
+        // the slowest uplink the wait for a pong behind payloads the server did not confirm allows for
+        const val MIN_UPLINK_BYTES_PER_SECOND = 4 * 1024L
         const val FRESH_SECONDS = 250L
         const val SALT_MARGIN_SECONDS = 60L
         // https://core.telegram.org/mtproto/description#message-identifier-msg-id

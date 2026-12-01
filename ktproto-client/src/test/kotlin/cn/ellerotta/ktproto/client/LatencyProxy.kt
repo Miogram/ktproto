@@ -17,7 +17,11 @@ import kotlin.concurrent.thread
  * [refuse] closes new connections at once, like a vpn that accepts a connect and has no route behind it, [refuseNext] only
  * the next ones, and [blackholeNew] takes new ones and lets nothing through them, like a throttling network.
  * [upBytesPerSecond] caps what all its connections together deliver toward the server, like a slow mobile uplink;
- * with [oneUplink] that goes through one queue, first in first out, like a phone vpn's tunnel, and [upStalled] holds it
+ * with [oneUplink] that goes through one queue, first in first out, like a phone vpn's tunnel, and [upStalled] holds it.
+ * [downBytesPerSecond] caps what they deliver toward the client. [stall] holds everything of every connection, new ones
+ * too, and then lets it through in order, like a radio or vpn buffer that releases a burst; [uplinkStall] holds only what
+ * goes toward the server while the downlink goes on, like a tester's link (download 4.45 mbit/s, upload 0).
+ * [dropAfterUpBytes] ends each connection with a fin once that many bytes went toward the server
  */
 class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) : AutoCloseable {
     private val server = ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())
@@ -48,6 +52,52 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
 
     /** bytes per second all connections together deliver toward the server; 0 for no cap */
     @Volatile var upBytesPerSecond: Long = 0
+
+    /** bytes per second all connections together deliver toward the client; 0 for no cap */
+    @Volatile var downBytesPerSecond: Long = 0
+
+    /** a connection is closed once it delivered this many bytes toward the server; 0 for never */
+    @Volatile var dropAfterUpBytes: Long = 0
+
+    // System.nanoTime() in ms until which nothing goes in either direction, and until which nothing goes toward the server
+    @Volatile private var stalledUntil = 0L
+    @Volatile private var uplinkStalledUntil = 0L
+
+    /** holds every byte of every connection, also of the ones opened meanwhile, for [millis], then delivers them in order */
+    fun stall(millis: Long) {
+        stalledUntil = System.nanoTime() / 1_000_000 + millis
+    }
+
+    /** holds every byte toward the server for [millis], then delivers them in order; the downlink goes on */
+    fun uplinkStall(millis: Long) {
+        uplinkStalledUntil = System.nanoTime() / 1_000_000 + millis
+    }
+
+    /** waits out a [stall], and an [uplinkStall] for bytes toward the server */
+    private fun awaitFlow(up: Boolean) {
+        while (true) {
+            val until = if (up) maxOf(stalledUntil, uplinkStalledUntil) else stalledUntil
+            val wait = until - System.nanoTime() / 1_000_000
+            if (wait <= 0) return
+            Thread.sleep(minOf(wait, 50))
+        }
+    }
+
+    // System.nanoTime() at which the capped downlink is free for the next bytes
+    private var downFreeAt = 0L
+    private val downLock = Any()
+
+    /** waits until the capped downlink has carried [count] more bytes */
+    private fun downlink(count: Int) {
+        val rate = downBytesPerSecond
+        if (rate <= 0) return
+        val done = synchronized(downLock) {
+            downFreeAt = maxOf(downFreeAt, System.nanoTime()) + count * 1_000_000_000L / rate
+            downFreeAt
+        }
+        val wait = done - System.nanoTime()
+        if (wait > 0) Thread.sleep(wait / 1_000_000, (wait % 1_000_000).toInt())
+    }
 
     private val upSent = AtomicLong()
 
@@ -118,11 +168,14 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
                 var sent = 0
                 while (sent < chunk.bytes.size) {
                     val n = minOf(UPLINK_SLICE, chunk.bytes.size - sent)
+                    awaitFlow(up = true)
                     carry(n)
                     // a closed connection's bytes went through the tunnel all the same
                     if (!link.dead) runCatching { link.upstream.getOutputStream().write(chunk.bytes, sent, n) }
                     upSent.addAndGet(n.toLong())
                     sent += n
+                    val limit = dropAfterUpBytes
+                    if (limit > 0 && link.upDelivered.addAndGet(n.toLong()) >= limit) link.close()
                 }
             }
         }
@@ -174,6 +227,7 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
     private inner class Link(private val client: Socket, val upstream: Socket) {
         @Volatile var dead = false
         @Volatile var answered = false
+        val upDelivered = AtomicLong()
         val open: Boolean get() = !client.isClosed && !upstream.isClosed
 
         fun start() {
@@ -211,13 +265,23 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
                                 var sent = 0
                                 while (sent < bytes.size) {
                                     val n = minOf(UPLINK_SLICE, bytes.size - sent)
+                                    awaitFlow(up = true)
                                     uplink(n)
                                     to.getOutputStream().write(bytes, sent, n)
                                     upSent.addAndGet(n.toLong())
                                     sent += n
+                                    val limit = dropAfterUpBytes
+                                    if (limit > 0 && upDelivered.addAndGet(n.toLong()) >= limit) throw IOException("dropped after $limit bytes")
                                 }
                             } else {
-                                to.getOutputStream().write(bytes)
+                                var sent = 0
+                                while (sent < bytes.size) {
+                                    val n = minOf(UPLINK_SLICE, bytes.size - sent)
+                                    awaitFlow(up = false)
+                                    downlink(n)
+                                    to.getOutputStream().write(bytes, sent, n)
+                                    sent += n
+                                }
                                 answered = true
                             }
                         }

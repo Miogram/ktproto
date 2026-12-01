@@ -32,6 +32,24 @@ class EncryptedMessagesTest {
     }
 
     @Test
+    fun theQuickAckTokenIsTheFirstFourBytesOfTheMsgKeyHashWithTheTopBitSet() {
+        val sent = EncryptedMessages.encryptWithToken(key, 11L, 22L, 0x1000L, 3, ByteArray(40), random, fromServer = false)
+        val received = EncryptedMessages.decrypt(key, sent.bytes, fromServer = false)
+        assertEquals(sent.quickAckToken, received.quickAckToken)
+        // https://core.telegram.org/mtproto/mtproto-transports#quick-ack: sha256(auth_key[88..120] + plaintext), the first
+        // 32 bits read as a little-endian int, plus 0x80000000; msg_key is bytes 8..24 of the same hash
+        val (aesKey, aesIv) = cn.ellerotta.ktproto.crypto.MtProtoKdf.aesKeyIv(key, sent.bytes.copyOfRange(8, 24), fromServer = false)
+        val plaintext = cn.ellerotta.ktproto.crypto.AesIge.decrypt(sent.bytes.copyOfRange(24, sent.bytes.size), aesKey, aesIv)
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        digest.update(key.rawBytes(), 88, 32)
+        val hash = digest.digest(plaintext)
+        assertContentEquals(hash.copyOfRange(8, 24), sent.bytes.copyOfRange(8, 24))
+        val expected = java.nio.ByteBuffer.wrap(hash, 0, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int or Int.MIN_VALUE
+        assertEquals(expected, sent.quickAckToken)
+        assertTrue(sent.quickAckToken < 0)
+    }
+
+    @Test
     fun paddingStaysWithinLimits() {
         for (extra in listOf(0, 1, 62)) {
             val payload = encrypt(ByteArray(4), fromServer = false, extra = extra)

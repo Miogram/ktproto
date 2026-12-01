@@ -29,6 +29,8 @@ public data class TransportOptions(
 public class MtProtoTransport private constructor(
     private val connection: Connection,
     private val codec: TransportCodec,
+    // the server's end of a connection ([accept]): it reads the frames of a client, quick ack flags included
+    private val server: Boolean = false,
 ) {
     private val writeLock = Mutex()
 
@@ -38,7 +40,10 @@ public class MtProtoTransport private constructor(
     /** the framing protocol in use */
     public val protocol: TransportProtocol get() = codec.protocol
 
-    /** sends one MTProto payload; safe to call from several coroutines */
+    /**
+     * sends one MTProto payload; safe to call from several coroutines. with [quickAck] the server answers with a quick ack
+     * token once it took the payload, see https://core.telegram.org/mtproto/mtproto-transports#quick-ack
+     */
     public suspend fun send(payload: ByteArray, quickAck: Boolean = false) {
         val frame = codec.encode(payload, quickAck)
         writeLock.withLock {
@@ -47,8 +52,14 @@ public class MtProtoTransport private constructor(
         }
     }
 
-    /** receives the next frame */
-    public suspend fun receive(): TransportPacket = codec.read(connection)
+    /** server side: sends the quick ack [token] of a payload the client asked one for */
+    public suspend fun sendQuickAck(token: Int) {
+        val frame = codec.encodeQuickAck(token)
+        writeLock.withLock { connection.write(frame) }
+    }
+
+    /** receives the next frame; on the server's end ([accept]) always a [TransportPacket.Payload] with its quick ack flag */
+    public suspend fun receive(): TransportPacket = if (server) codec.readFromClient(connection) else codec.read(connection)
 
     /** bytes read from the network so far, also those of a frame still arriving; 0 when not known */
     public val bytesRead: Long get() = connection.bytesRead
@@ -125,12 +136,12 @@ public class MtProtoTransport private constructor(
          */
         public suspend fun accept(raw: Connection, random: RandomSource): MtProtoTransport {
             val first = raw.readExactly(1)
-            if (first[0] == 0xef.toByte()) return MtProtoTransport(raw, TransportCodec.Abridged())
+            if (first[0] == 0xef.toByte()) return MtProtoTransport(raw, TransportCodec.Abridged(), server = true)
             val rest = raw.readExactly(3)
             val head = first + rest
             val tag = readIntLe(head)
-            if (tag == 0xeeeeeeee.toInt()) return MtProtoTransport(raw, TransportCodec.Intermediate())
-            if (tag == 0xdddddddd.toInt()) return MtProtoTransport(raw, TransportCodec.PaddedIntermediate(random))
+            if (tag == 0xeeeeeeee.toInt()) return MtProtoTransport(raw, TransportCodec.Intermediate(), server = true)
+            if (tag == 0xdddddddd.toInt()) return MtProtoTransport(raw, TransportCodec.PaddedIntermediate(random), server = true)
             // otherwise this is the start of an obfuscation init payload
             val replay = PrefixedConnection(head, raw)
             val (obfuscated, protocolTag) = ObfuscatedConnection.accept(replay)
@@ -140,7 +151,7 @@ public class MtProtoTransport private constructor(
                 0xdddddddd.toInt() -> TransportCodec.PaddedIntermediate(random)
                 else -> throw TransportClosedException("unknown protocol tag")
             }
-            return MtProtoTransport(obfuscated, codec)
+            return MtProtoTransport(obfuscated, codec, server = true)
         }
     }
 }

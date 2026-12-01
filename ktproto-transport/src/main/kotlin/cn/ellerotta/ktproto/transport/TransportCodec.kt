@@ -18,8 +18,8 @@ public enum class TransportProtocol {
 /** a frame received from the transport */
 @InternalKtprotoApi
 public sealed interface TransportPacket {
-    /** an MTProto payload */
-    public class Payload(public val bytes: ByteArray) : TransportPacket
+    /** an MTProto payload; [quickAck]: a client's frame that asks for a quick ack (only on the server side) */
+    public class Payload(public val bytes: ByteArray, public val quickAck: Boolean = false) : TransportPacket
 
     /** a quick ack token, see https://core.telegram.org/mtproto/mtproto-transports#quick-ack */
     public data class QuickAck(val token: Int) : TransportPacket
@@ -48,6 +48,12 @@ public sealed class TransportCodec {
 
     /** reads one frame from [connection] */
     public abstract suspend fun read(connection: Connection): TransportPacket
+
+    /** server side: reads one frame a client sent, with its quick ack flag */
+    public abstract suspend fun readFromClient(connection: Connection): TransportPacket.Payload
+
+    /** server side: the frame of a quick ack [token], see https://core.telegram.org/mtproto/mtproto-transports#quick-ack */
+    public abstract fun encodeQuickAck(token: Int): ByteArray
 
     protected fun checkLength(length: Int) {
         if (length < 0 || length > MAX_PACKET_SIZE) throw TransportClosedException("invalid packet length $length")
@@ -101,6 +107,22 @@ public sealed class TransportCodec {
             checkLength(words * 4)
             return classify(connection.readExactly(words * 4), maxErrorSize = 4)
         }
+
+        override suspend fun readFromClient(connection: Connection): TransportPacket.Payload {
+            val first = connection.readExactly(1)[0].toInt() and 0xFF
+            val short = first and 0x7f
+            val words = if (short < 0x7f) {
+                short
+            } else {
+                val b = connection.readExactly(3)
+                (b[0].toInt() and 0xFF) or ((b[1].toInt() and 0xFF) shl 8) or ((b[2].toInt() and 0xFF) shl 16)
+            }
+            checkLength(words * 4)
+            return TransportPacket.Payload(connection.readExactly(words * 4), quickAck = first and 0x80 != 0)
+        }
+
+        override fun encodeQuickAck(token: Int): ByteArray =
+            byteArrayOf((token ushr 24).toByte(), (token ushr 16).toByte(), (token ushr 8).toByte(), token.toByte())
     }
 
     /** intermediate transport */
@@ -117,6 +139,15 @@ public sealed class TransportCodec {
             checkLength(length)
             return classify(connection.readExactly(length), maxErrorSize = 4)
         }
+
+        override suspend fun readFromClient(connection: Connection): TransportPacket.Payload {
+            val raw = readIntLe(connection.readExactly(4))
+            val length = raw and Int.MAX_VALUE
+            checkLength(length)
+            return TransportPacket.Payload(connection.readExactly(length), quickAck = raw < 0)
+        }
+
+        override fun encodeQuickAck(token: Int): ByteArray = intLe(token)
     }
 
     /** padded intermediate transport, adds 0..15 random bytes after every payload */
@@ -132,6 +163,8 @@ public sealed class TransportCodec {
 
         override suspend fun read(connection: Connection): TransportPacket {
             val length = readIntLe(connection.readExactly(4))
+            // the token alone, as on intermediate (tdlib reads both transports alike)
+            if (length < 0) return TransportPacket.QuickAck(length)
             checkLength(length)
             val data = connection.readExactly(length)
             if (length in 8..16 && readIntLe(data) == -1) {
@@ -139,6 +172,18 @@ public sealed class TransportCodec {
             }
             // a transport error is 4 bytes followed by at most 15 bytes of padding
             return classify(data, maxErrorSize = 19)
+        }
+
+        override suspend fun readFromClient(connection: Connection): TransportPacket.Payload {
+            val raw = readIntLe(connection.readExactly(4))
+            val length = raw and Int.MAX_VALUE
+            checkLength(length)
+            return TransportPacket.Payload(connection.readExactly(length), quickAck = raw < 0)
+        }
+
+        override fun encodeQuickAck(token: Int): ByteArray {
+            val padding = random.bytes(1)[0].toInt() and 0x07
+            return intLe(8 + padding) + intLe(-1) + intLe(token) + random.bytes(padding)
         }
     }
 

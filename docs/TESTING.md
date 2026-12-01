@@ -183,7 +183,8 @@ exits with status 1 if anything failed
 
 `./gradlew :ktproto-transport:test`
 
-- `TransportCodecTest`: abridged length forms (126/127 words, 3-byte form), quick ack bits,
+- `TransportCodecTest`: abridged length forms (126/127 words, 3-byte form), quick ack bits, a client's quick ack request read
+  on the server's end and the server's token read back for every protocol (journal 0224),
   padded lengths, round trips for every protocol, transport error and quick ack recognition,
   oversized frame rejection, obfuscation init constraints and an obfuscated in-memory pipe in
   both directions with and without an MTProxy secret
@@ -242,22 +243,24 @@ exits with status 1 if anything failed
   ping interval (`TestClock`, which wakes the session's wait when moved), and a result logged
   as `<- result NearestDc` by default and with its fields only with `logRequestBodies`. the
   first call on a connection takes a ping along, so the idle test counts pings from there.
-  reconnects (journal 0141): a call on a connection that went silent takes a ping along and goes
-  out again on a new connection once the 15 s answer timeout of the test clock is over (not 1 ms
-  before), a frame still arriving (`SilenceableConnection.arriving`, `Connection.bytesRead`)
-  keeps the connection one more timeout, `checkConnection` replaces a connection that died while
-  idle after the answer timeout, a connection that worked for over a second is replaced without
-  a 60 s backoff, and `reconnectNow` gives up a connect that never returns. four failed dials log
-  their waits as `next connect in 500 ms, attempt 2` up to `next connect in 4 s, attempt 5`, each
-  step past the first up to a quarter longer
-  (journal 0195); five connections closed before a byte came back each wait the first step
-  (`next connect in 200 ms`, attempts 2 to 6) and the call is answered within 3 s (journal 0210).
-  a throttled path (journal 0216, `LateConnection`: bytes reach the reader a set time of the test
-  clock after the last write): a call answered 10 s late completes on its connection, and after
-  that one an answer 18 s late too (four times the dc's answer time), no "nothing received", one
-  connection; a path that never answers (`SilenceableConnection` silent from the start) keeps
-  each connection 15, 30, 60, 60, 60 and 60 s of the test clock (not 1 ms less) and waits
-  100 ms, then 200, 400, 800, 800 and 800 ms (up to a quarter longer) before the next dial
+  reconnects (journal 0141, 0224): a call on a connection that went silent takes a ping along and goes out on a second
+  connection under its msg_id once the 4 s answer timeout of the test clock is over (not 1 ms before; the copy gets the
+  cached answer), a frame still arriving (`SilenceableConnection.arriving`, `Connection.bytesRead`) keeps the connection one
+  more timeout, `checkConnection` replaces a connection that died while idle after the answer timeout, a connection that
+  worked for over a second is replaced without a 60 s backoff, and `reconnectNow` gives up a connect that never returns.
+  four failed dials log their waits as `next connect in 500 ms, attempt 2` up to `next connect in 4 s, attempt 5`, each
+  step past the first up to a quarter longer (journal 0195); five connections closed before a byte came back each wait the
+  first step (`next connect in 200 ms`, attempts 2 to 6) and the call is answered within 3 s (journal 0210). stalls
+  (journal 0224, `PathConnection`: writes return at once and wait while `uplinkHeld`, reads come `late` on the test clock
+  or never while `silent`): an uplink stall while pushes keep coming moves the call to a second connection at the 4 s
+  timeout and keeps the first open; with no uplink at all the connection that receives is never closed in 60 s of the
+  test clock (at most one beside it) and the call is answered once the uplink is back; a slow but live connection keeps
+  the answer of its 20 kb part (sent once) while the small call is answered on the second; after one answer of 10 s the
+  next silent connection is left within 16 s; a path that never answers keeps each connection 4, 6, 8 … 16 s and the main
+  session dials again after the fixed first step, a file session (`fileSession`) after 100, 200, 400, 800 ms; quick acks:
+  a part the server confirmed is not sent again after the connection drops (its answer comes on the next one, `answer
+  delivered on a later connection`), one it did not confirm (`quickAcks = false`) is, and a call answered 45 s late on a
+  live connection goes out once
 - `RequestNameTest`: request names without fields, wrappers unwrapped, a `query` field of a
   normal function not followed, only the wrapper classes followed (`InvokeWebViewCustomMethod`
   with a `query=` in its json named alone, journal 0149); results as their constructor, a
@@ -265,7 +268,7 @@ exits with status 1 if anything failed
 - `OnPathAttacksTest` (journal 0149): what someone on the network path does with captured,
   withheld or junk frames, through `PathConnection` (records the server's frames, drops them,
   injects its own): a replayed packet neither acknowledged again nor keeping a black-holed
-  connection past 30 s of the test clock, nor a call past its 15 s answer timeout; a junk frame and
+  connection past 30 s of the test clock, nor a call past its 4 s answer timeout (quick ack tokens pass through); a junk frame and
   -404 after every temporary key exchange backing off to the cap (gaps of at least 750 ms with an
   800 ms cap); 400 frames of 64 kib
   against an actor held at the first one read only as far as the 8 mib queue; a

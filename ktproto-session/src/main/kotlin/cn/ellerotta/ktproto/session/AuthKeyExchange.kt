@@ -52,7 +52,10 @@ public fun interface HandshakeListener {
     public fun onStep(step: String)
 }
 
-/** client side of the auth key exchange, see https://core.telegram.org/mtproto/auth_key */
+/**
+ * client side of the auth key exchange, see https://core.telegram.org/mtproto/auth_key. each step waits [stepTimeoutMillis]
+ * for its answer; [onRoundTrip] takes the milliseconds each answer took
+ */
 @InternalKtprotoApi
 public class AuthKeyExchange(
     private val transport: MtProtoTransport,
@@ -63,6 +66,7 @@ public class AuthKeyExchange(
     private val stepTimeoutMillis: Long = 15_000,
     private val expiresIn: Int? = null,
     private val listener: HandshakeListener = HandshakeListener { },
+    private val onRoundTrip: ((Long) -> Unit)? = null,
 ) {
     /** runs the exchange; a failed check or an answer that does not parse ends it with [AuthKeyExchangeException] */
     public suspend fun run(): AuthKeyResult {
@@ -208,7 +212,8 @@ public class AuthKeyExchange(
     private suspend fun <T> call(request: TlObject, decoder: TlDecoder<T>): T {
         val message = PlainMessage(messageIds.next(), request.toByteArray())
         transport.send(message.encode())
-        return withTimeout(stepTimeoutMillis) { receive(decoder) }
+        val sentAt = System.nanoTime()
+        return withTimeout(stepTimeoutMillis) { receive(decoder) }.also { onRoundTrip?.invoke((System.nanoTime() - sentAt) / 1_000_000) }
     }
 
     private suspend fun <T> receive(decoder: TlDecoder<T>): T {
