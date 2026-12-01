@@ -244,6 +244,11 @@ public class MtProtoSession(
     // the msg_ids api calls went out under before they were sent again with new ones: telegram may
     // still answer an earlier one, which then completes the call (until it is answered or dropped)
     private val resent = HashMap<Long, Pending>()
+    // with a logger: the msg_ids of the calls their callers gave up after they went out, with what they were, so a late
+    // answer reads as one to a cancelled call; the oldest go past MAX_CANCELLED
+    private val cancelled = object : LinkedHashMap<Long, String>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, String>): Boolean = size > MAX_CANCELLED
+    }
     private val containers = LinkedHashMap<Long, List<Long>>()
     private val pendingAcks = ArrayList<Long>()
     private var firstAckPendingAt = 0L
@@ -884,6 +889,7 @@ public class MtProtoSession(
             is Event.Send -> outbox += event.pending
             is Event.Cancel -> {
                 sent.remove(event.pending.messageId)
+                if (logger != null && !event.pending.deferred.isCompleted) remember(event.pending)
                 forgetEarlier(event.pending)
                 outbox.remove(event.pending)
                 resendSameId.remove(event.pending)
@@ -1191,6 +1197,7 @@ public class MtProtoSession(
         outbox.clear()
         resendSameId.clear()
         resent.clear()
+        cancelled.clear()
         transport?.close()
         transport = null
         // the actor may not know it yet: a connection just opened, making a temporary key or left by a cancelled dial;
@@ -1315,6 +1322,13 @@ public class MtProtoSession(
         val ids = pending.earlierIds ?: return
         ids.forEach { resent.remove(it) }
         pending.earlierIds = null
+    }
+
+    /** the ids cancelled [pending] went out under, for the log of an answer to one of them */
+    private fun remember(pending: Pending) {
+        val name = pending.description.ifEmpty { "call" }
+        if (pending.messageId != 0L) cancelled[pending.messageId] = name
+        pending.earlierIds?.forEach { cancelled[it] = name }
     }
 
 
@@ -1750,7 +1764,9 @@ public class MtProtoSession(
     private fun onRpcResult(requestId: Long, raw: TlReader) {
         val pending = sent.remove(requestId) ?: sentEarlier(requestId)
         if (pending == null) {
-            log("<- rpc_result for unknown request ${requestId.toULong().toString(16)}")
+            val name = cancelled.remove(requestId)
+            val hex = requestId.toULong().toString(16)
+            log(if (name != null) "<- rpc_result for cancelled $name $hex" else "<- rpc_result for unknown request $hex")
             return
         }
         forgetEarlier(pending)
@@ -1951,6 +1967,7 @@ public class MtProtoSession(
         // repeated outer messages on one connection before it is dropped: telegram sends a message again
         // when an ack got lost, a flood of them is a replay
         const val MAX_REPEATS = 16
+        const val MAX_CANCELLED = 256
     }
 }
 

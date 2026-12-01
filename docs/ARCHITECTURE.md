@@ -76,7 +76,9 @@ the actor is the only owner of msg_ids, seq_no, salts, pending requests and acks
 session needs no locks; callers suspend on a `CompletableDeferred` per request. a request sent
 again under a new msg_id (an old id after a reconnect, `bad_server_salt`, `bad_msg_notification`,
 a new session or key) keeps its earlier ids until it is answered: telegram may still answer one of
-them, and that answer completes the request (journal 0144)
+them, and that answer completes the request (journal 0144). a request its caller cancelled after it
+went out keeps its ids with its name in the log's memory (the newest 256), so its late answer logs
+as `<- rpc_result for cancelled <name>`, not as an unknown request (journal 0223)
 
 an unacknowledged message is sent again on a new connection; the resend timer
 (`resendAfterMillis`) sends it again only when its connection read nothing since it went out, so a

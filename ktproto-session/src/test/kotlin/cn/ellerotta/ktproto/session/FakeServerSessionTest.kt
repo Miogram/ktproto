@@ -314,6 +314,28 @@ class FakeServerSessionTest {
     }
 
     @Test
+    fun anAnswerToACallItsCallerGaveUpIsLoggedAsOneToACancelledCall() = test { server ->
+        // a tester's log on a bad link: 62 `rpc_result for unknown request`, each the answer to a call of a screen closed before
+        // it came, none to a call sent again
+        val asked = CompletableDeferred<Long>()
+        server.rpc.on(GetNearestDc.CONSTRUCTOR_ID) {
+            asked.complete(messageId)
+            FakeAnswer.Result(NearestDc(country = "NL", thisDc = server.dcId, nearestDc = server.dcId))
+        }
+        server.behaviour.answerDelayMillis = 1_000
+        val log = mutableListOf<String>()
+        val session = openSession(server, log = log)
+        val call = async { session.invoke(GetNearestDc) }
+        val hex = asked.await().toULong().toString(16)
+        call.cancel()
+        withTimeout(10_000) { while (synchronized(log) { log.none { it.startsWith("<- rpc_result for ") && it.endsWith(hex) } }) delay(20) }
+        val lines = synchronized(log) { log.toList() }
+        assertTrue(lines.any { it == "<- rpc_result for cancelled GetNearestDc $hex" }, lines.toString())
+        assertTrue(lines.none { it == "<- rpc_result for unknown request $hex" }, lines.toString())
+        session.close()
+    }
+
+    @Test
     fun reconnectNowSkipsTheBackoff() = test { server ->
         val down = AtomicBoolean(true)
         val attempts = AtomicInteger()
