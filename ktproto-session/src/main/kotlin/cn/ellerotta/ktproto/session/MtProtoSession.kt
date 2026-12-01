@@ -73,8 +73,10 @@ public data class SessionConfig(
     /** `disconnect_delay` of the pings: the server closes the connection when no ping follows within it */
     val pingDisconnectDelaySeconds: Int = 35,
     /**
-     * a call the server took (quick ack or `msgs_ack`) on a connection that ended since goes again on another one when its
-     * answer did not follow within this; nothing is ever sent twice on one connection
+     * a call the server took (quick ack or `msgs_ack`) on a connection that ended since is not sent again while its answer
+     * may still come: the server is asked about it (`msgs_state_req`) once the next connection answers and again every this
+     * long without the answer, and it goes again only when the server has not got it or its answer was lost; nothing is
+     * ever sent twice on one connection
      */
     val resendAfterMillis: Long = 20_000,
     val ackDelayMillis: Long = 1_000,
@@ -264,6 +266,10 @@ public class MtProtoSession(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, String>): Boolean = size > MAX_CANCELLED
     }
     private val containers = LinkedHashMap<Long, List<Long>>()
+    // the msgs_state_req out by the msg_ids they ask about, oldest first ([askState])
+    private val stateRequests = object : LinkedHashMap<Pending, List<Long>>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pending, List<Long>>): Boolean = size > MAX_STATE_REQUESTS
+    }
     // the payloads sent with the quick ack flag on the current connection by their token, oldest first
     private val quickAcks = LinkedHashMap<Int, QuickAckWait>()
     private val pendingAcks = ArrayList<Long>()
@@ -301,6 +307,13 @@ public class MtProtoSession(
 
     // the connection whose small calls move to the current one once a message comes on it ([moveCalls]); 0 for none
     private var moveFrom = 0
+
+    // calls wait in [sent] as [HELD] for the current connection to answer ([orphan], [releaseHeld])
+    private var holding = false
+
+    // calls the server took on a connection that ended wait for their answers: it is asked about them once the current
+    // connection answers ([onCurrentAnswered])
+    private var askOnAnswer = false
 
     // the payload that carried probePing, whose quick ack shows the server has it
     private var probeWait: QuickAckWait? = null
@@ -395,7 +408,8 @@ public class MtProtoSession(
         var messageId = 0L
         var seqNo = 0
         var sentAt = 0L
-        // the connection it last went out on; 0 once that connection ended while the server had it already ([acked])
+        // the connection it last went out on; 0 once that connection ended while the server had it already ([acked]),
+        // [HELD] while it waits for the current connection to answer after a stall
         var connection = 0
         var acked = false
         var wrapped = false
@@ -1010,7 +1024,7 @@ public class MtProtoSession(
             }
         }
         for (pending in sent.values) {
-            // a ping is forgotten, a call the server took on a connection that ended goes again ([onTick])
+            // a ping is forgotten, the server is asked about a call it took on a connection that ended ([onTick])
             if (!pending.resend || pending.connection == 0) at = minOf(at, pending.sentAt + config.resendAfterMillis + 1)
         }
         // with pfs nothing but the binding goes out before it is bound, acks neither
@@ -1154,12 +1168,17 @@ public class MtProtoSession(
 
     /**
      * the calls out on connections that ended, all but those on the connection [keep] (or only those on [connection]):
-     * what the server did not take goes again, what it took waits for its answer ([onTick] sends it again after
-     * resendAfterMillis); true when one waits
+     * what the server took waits for its answer ([onTick] asks the server about it after resendAfterMillis), what it did not
+     * take goes again; true when one waits. after a stall (no answer to anything since a call's ping went unanswered) what
+     * it did not take waits until the current connection answers ([releaseHeld]): the bytes of the ended connection may still
+     * be on their way through the stalled tunnel and reach the server, whose answer then comes on the new connection, and a
+     * copy behind each new connection only queued there ahead of everything written later (a 32 kb part went three more
+     * times through a stalled one-queue uplink, ahead of the main session's read, in `UploadPaceTest`)
      */
     private fun orphan(connection: Int = 0, keep: Int = -1): Boolean {
         val now = clock.nowMillis()
         var waiting = false
+        val hold = !gettingThroughFlow.value && transport != null && authenticatedConnection != connectionId
         val affected = sent.values.filter { if (connection != 0) it.connection == connection else it.connection != keep }.sortedBy { it.messageId }
         for (pending in affected) {
             sent.remove(pending.messageId)
@@ -1169,6 +1188,11 @@ public class MtProtoSession(
                 pending.sentAt = now
                 sent[pending.messageId] = pending
                 waiting = true
+                askOnAnswer = true
+            } else if (hold && pending !== bindPending) {
+                pending.connection = HELD
+                sent[pending.messageId] = pending
+                holding = true
             } else {
                 requeue(pending, sameId = isFresh(pending.messageId))
             }
@@ -1176,6 +1200,39 @@ public class MtProtoSession(
         val stale = quickAcks.entries.filter { if (connection != 0) it.value.connection == connection else it.value.connection != keep }
         stale.forEach { quickAcks.remove(it.key) }
         return waiting
+    }
+
+    /**
+     * something came on the current connection, which works: the calls [orphan] held back after a stall go on it, and the
+     * server is asked about those it took on a connection that ended ([askState]) instead of waiting resendAfterMillis for
+     * answers that may have been lost with that connection (an airplane mode switched off waited 20 s for one)
+     */
+    private fun onCurrentAnswered() {
+        if (holding) releaseHeld()
+        if (!askOnAnswer) return
+        askOnAnswer = false
+        val now = clock.nowMillis()
+        val waiting = sent.values.filter { it.connection == 0 && it.resend }
+        waiting.forEach { it.sentAt = now }
+        if (waiting.isNotEmpty()) askState(waiting.map { it.messageId })
+    }
+
+    /** the calls [orphan] held back after a stall go on the current connection under their msg_ids, unless the server took them meanwhile */
+    private fun releaseHeld() {
+        holding = false
+        val now = clock.nowMillis()
+        val held = sent.values.filter { it.connection == HELD }.sortedBy { it.messageId }
+        for (pending in held) {
+            if (pending.acked) {
+                pending.connection = 0
+                pending.sentAt = now
+                askOnAnswer = true
+                continue
+            }
+            sent.remove(pending.messageId)
+            requeue(pending, sameId = isFresh(pending.messageId))
+        }
+        if (held.isNotEmpty()) log("${held.size} calls held since the stall go on connection $connectionId")
     }
 
     /**
@@ -1605,8 +1662,11 @@ public class MtProtoSession(
         }
         // like telegram android's tgnet, nothing is sent again on the connection it went out on: tcp loses no bytes on a
         // connection that lives, and a copy of a part only waited behind the first on a choked uplink (four copies of each
-        // 128 kb part in a tester's log). what the server took ([Pending.acked]) on a connection that ended since goes again,
-        // on another connection, only when its answer did not follow it within resendAfterMillis
+        // 128 kb part in a tester's log). what the server took ([Pending.acked]) on a connection that ended since is not sent
+        // again while its answer may still come, which after a stall waits in the tunnel behind everything written before it:
+        // the server is asked about it once the next connection answers ([onCurrentAnswered]) and again every
+        // resendAfterMillis without the answer, and what it has not got goes again ([onStateInfo])
+        val asking = ArrayList<Long>()
         for (pending in sent.values.toList()) {
             if (now - pending.sentAt <= config.resendAfterMillis) continue
             if (!pending.resend) {
@@ -1614,9 +1674,42 @@ public class MtProtoSession(
                 continue
             }
             if (pending.connection != 0) continue
-            log("re-sending ${pending.description.ifEmpty { "message" }} ${pending.messageId}: the server took it on a connection that ended, no answer since")
-            sent.remove(pending.messageId)
-            requeue(pending, sameId = isFresh(pending.messageId))
+            pending.sentAt = now
+            asking += pending.messageId
+        }
+        if (asking.isNotEmpty()) askState(asking)
+    }
+
+    /** asks the server whether it has the calls [ids] (`msgs_state_req`); its `msgs_state_info` goes to [onStateInfo] */
+    private fun askState(ids: List<Long>) {
+        log("asking the server about ${ids.size} calls it took on a connection that ended, no answer since")
+        for (chunk in ids.sorted().chunked(MAX_IDS)) {
+            val request = Pending(MsgsStateReq(chunk).toByteArray(), "msgs_state_req", { null }, CompletableDeferred(), contentRelated = false)
+            stateRequests[request] = chunk
+            outbox += request
+        }
+    }
+
+    /**
+     * the server's state of the calls a `msgs_state_req` asked about
+     * (https://core.telegram.org/mtproto/service_messages_about_messages#informational-message-regarding-status-of-messages):
+     * what it has not got (1 to 3) goes again with a new msg_id, as the page asks; what it has and answered (4 with +64)
+     * goes again under its msg_id, to which telegram sends the answer again (or `msg_detailed_info`), as the answer was lost
+     * on its way; what it has and still works on waits on
+     */
+    private fun onStateInfo(info: MsgsStateInfo) {
+        val request = stateRequests.keys.firstOrNull { it.messageId == info.reqMsgId } ?: return
+        val ids = stateRequests.remove(request) ?: return
+        answeredSomething = true
+        for ((i, id) in ids.withIndex()) {
+            val pending = sent[id]?.takeIf { it.connection == 0 } ?: continue
+            val state = info.info.getOrNull(i)?.toInt() ?: continue
+            val lost = state and 7 in 1..3
+            if (!lost && (state and 7 != 4 || state and ANSWER_GENERATED == 0)) continue
+            val what = if (lost) "the server has it no more (state $state)" else "the server answered it and the answer was lost (state $state)"
+            log("re-sending ${pending.description.ifEmpty { "message" }} $id, taken on a connection that ended: $what")
+            sent.remove(id)
+            requeue(pending, sameId = !lost && isFresh(id))
         }
     }
 
@@ -1859,6 +1952,7 @@ public class MtProtoSession(
         val now = clock.nowMillis()
         quickAcksSeen = true
         for (id in wait.messageIds) sent[id]?.acked = true
+        if ((holding || askOnAnswer) && event.connection == connectionId) onCurrentAnswered()
         delivered.addAndGet(wait.bytes.toLong())
         gettingThroughFlow.value = true
         if (wait.bytes <= SMALL_CALL_BYTES) roundTrips.record(now - wait.sentAt)
@@ -1939,6 +2033,7 @@ public class MtProtoSession(
         }
         authenticatedConnection = connection
         if (moveFrom != 0) moveCalls()
+        if (holding || askOnAnswer) onCurrentAnswered()
         // the downlink works; the probe waits for its pong all the same ([stall])
         probeFresh = true
         lastReceivedAt = now
@@ -2143,7 +2238,8 @@ public class MtProtoSession(
                 val request = MsgResendReq.decode(reader)
                 for (id in request.msgIds) sent.remove(id)?.let { requeue(it, sameId = isFresh(id)) }
             }
-            MsgsAllInfo.CONSTRUCTOR_ID, MsgsStateInfo.CONSTRUCTOR_ID -> Unit
+            MsgsStateInfo.CONSTRUCTOR_ID -> onStateInfo(MsgsStateInfo.decode(reader))
+            MsgsAllInfo.CONSTRUCTOR_ID -> Unit
             else -> {
                 logLazy { "<- object 0x${reader.peekInt().toUInt().toString(16)} (${body.size} bytes)" }
                 onUnhandled?.let { take ->
@@ -2366,6 +2462,11 @@ public class MtProtoSession(
         // when an ack got lost, a flood of them is a replay
         const val MAX_REPEATS = 16
         const val MAX_CANCELLED = 256
+        const val MAX_STATE_REQUESTS = 16
+        // msgs_state_info: a content-related response to the message was already generated
+        const val ANSWER_GENERATED = 64
+        // Pending.connection of a call held back after a stall; not a connection id, nor 0
+        const val HELD = -2
     }
 }
 

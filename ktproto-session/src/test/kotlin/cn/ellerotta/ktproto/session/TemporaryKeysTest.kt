@@ -143,7 +143,8 @@ class TemporaryKeysTest {
         assertEquals(listOf("bound temporary key", "initConnection 7"), order)
         assertTrue(server.events.none { it.startsWith("unbound temporary key") || it.startsWith("bind rejected") })
         // the protocol log names the wrapper the first call was actually sent in
-        assertEquals(1, log.count { it.startsWith("-> InvokeWithLayer > InitConnection > GetUsers") }, log.joinToString("\n"))
+        val lines = synchronized(log) { log.toList() }
+        assertEquals(1, lines.count { it.startsWith("-> InvokeWithLayer > InitConnection > GetUsers") }, lines.joinToString("\n"))
         session.close()
     }
 
@@ -194,7 +195,8 @@ class TemporaryKeysTest {
         media = false
         server.dropConnections()
         assertEquals(setup.permanent.id, file.self())
-        assertEquals(2, server.count("temporary key "), "a key exchange for the regular address: ${log.joinToString("\n")}")
+        // the session logs on while the message is built: a synchronized list is iterated under its lock
+        assertEquals(2, server.count("temporary key "), "a key exchange for the regular address: ${synchronized(log) { log.joinToString("\n") }}")
         withTimeout(5_000) { while (file.boundKey()?.key?.id != shared.key.id) delay(10) }
         assertEquals(3, server.count("initConnection"), "initConnection again on the key the file session took up")
         assertEquals(setup.permanent.id, main.self(), "the main session goes on with the key as well")

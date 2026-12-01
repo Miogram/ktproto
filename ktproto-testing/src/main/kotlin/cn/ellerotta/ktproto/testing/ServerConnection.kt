@@ -28,6 +28,7 @@ import cn.ellerotta.ktproto.mtproto.types.FutureSalts
 import cn.ellerotta.ktproto.mtproto.types.MsgResendReq
 import cn.ellerotta.ktproto.mtproto.types.MsgsAck
 import cn.ellerotta.ktproto.mtproto.types.MsgsStateInfo
+import cn.ellerotta.ktproto.mtproto.types.MsgsStateReq
 import cn.ellerotta.ktproto.mtproto.types.NewSessionCreated
 import cn.ellerotta.ktproto.mtproto.types.Pong
 import cn.ellerotta.ktproto.mtproto.types.RpcError
@@ -67,6 +68,12 @@ public class SessionBehaviour {
 
     /** execute the first rpc but drop the connection instead of answering */
     @Volatile public var dropFirstAnswer: Boolean = false
+
+    /** quick-ack the next rpc (with [quickAcks]) and then forget it, as a server that lost it: never run, never answered */
+    @Volatile public var forgetNextRpc: Boolean = false
+
+    /** run the next rpc and lose its answer on the way, as on a connection that died: it is kept for a duplicate of the call */
+    @Volatile public var loseNextAnswer: Boolean = false
 
     /** wrap rpc results in `gzip_packed` */
     @Volatile public var gzipResults: Boolean = false
@@ -220,12 +227,12 @@ internal class ServerConnection(
                 val info = NewSessionCreated(firstMsgId = message.messageId, uniqueId = random.nextLong(), serverSalt = serverSalt)
                 sendEncrypted(outgoing(info.toByteArray(), contentRelated = true, response = false))
             }
-            // like telegram, the session's answers that found no connection go out on the next one
-            val waiting = synchronized(state) { state.undelivered.toList().also { state.undelivered.clear() } }
-            for (result in waiting) {
-                server.events += "answer delivered on a later connection"
-                sendEncrypted(outgoing(result, contentRelated = true, response = true))
-            }
+        }
+        // like telegram, the session's answers that found no connection go out on the one it uses now
+        val waiting = server.sessionState(message.sessionId).let { state -> synchronized(state) { state.undelivered.toList().also { state.undelivered.clear() } } }
+        for (result in waiting) {
+            server.events += "answer delivered on a later connection"
+            sendEncrypted(outgoing(result, contentRelated = true, response = true))
         }
         if (message.salt != serverSalt) {
             server.events += "bad_server_salt"
@@ -291,6 +298,21 @@ internal class ServerConnection(
                 if (contentRelated) return badMessage(messageId, seqNo, 34)
                 server.events += "msgs_state_info"
             }
+            MsgsStateReq.CONSTRUCTOR_ID -> {
+                if (contentRelated) return badMessage(messageId, seqNo, 34)
+                val request = MsgsStateReq.decode(reader)
+                server.events += "msgs_state_req"
+                val session = sessionId!!
+                val state = server.sessionState(session)
+                // 4: received, +32 +64: run and answered, 2: not received (https://core.telegram.org/mtproto/service_messages_about_messages)
+                val info = synchronized(state) {
+                    ByteArray(request.msgIds.size) {
+                        val id = request.msgIds[it]
+                        (if (server.answerCache.containsKey("$session:$id")) 4 or 32 or 64 else if (id in state.received) 4 else 2).toByte()
+                    }
+                }
+                sendEncrypted(outgoing(MsgsStateInfo(messageId, info).toByteArray(), contentRelated = false, response = true))
+            }
             MsgResendReq.CONSTRUCTOR_ID -> {
                 if (contentRelated) return badMessage(messageId, seqNo, 34)
                 val request = MsgResendReq.decode(reader)
@@ -316,7 +338,13 @@ internal class ServerConnection(
             behaviour.badSeqNoOnce = false
             return badMessage(messageId, seqNo, 32)
         }
+        if (behaviour.forgetNextRpc) {
+            behaviour.forgetNextRpc = false
+            server.events += "rpc forgotten"
+            return
+        }
         val sessionKey = sessionId!!
+        server.sessionState(sessionKey).let { state -> synchronized(state) { state.received += messageId } }
         val cached = server.answerCache["$sessionKey:$messageId"]
         val result = if (cached != null) {
             server.events += "duplicate request, cached answer"
@@ -336,6 +364,11 @@ internal class ServerConnection(
         w.writeInt(RPC_RESULT)
         w.writeLong(messageId)
         w.writeRaw(result)
+        if (behaviour.loseNextAnswer) {
+            behaviour.loseNextAnswer = false
+            server.events += "lost answer"
+            return
+        }
         if (behaviour.dropFirstAnswer) {
             behaviour.dropFirstAnswer = false
             server.events += "dropped answer"
@@ -474,4 +507,7 @@ internal class FakeSessionState {
 
     // rpc_result bodies whose connection ended before they went out
     val undelivered = ArrayList<ByteArray>()
+
+    // the msg_ids of the rpcs it got, for msgs_state_req
+    val received = HashSet<Long>()
 }

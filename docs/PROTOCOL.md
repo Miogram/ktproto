@@ -193,6 +193,7 @@ https://core.telegram.org/mtproto/service_messages_about_messages
 | `msg_detailed_info` | ack if the answer was received, `msg_resend_req` otherwise (sent once, not tracked: nothing acknowledges or answers it) |
 | `msgs_state_req` | answered with `msgs_state_info` (sent once, not tracked: it needs no acknowledgment) |
 | `msg_resend_req` | requested messages re-sent |
+| `msgs_state_info` | the answer to the session's own `msgs_state_req` about calls the server confirmed on a connection that ended (asked once the next connection answers, then every `resendAfterMillis` without the answer): states 1 to 3 (not received) send the call again with a new msg_id, 4 with +64 (answered) under its msg_id, other states wait on for its answer (journal 0224) |
 
 ## reconnects
 
@@ -214,10 +215,16 @@ source: https://core.telegram.org/mtproto/service_messages#deferred-connection-c
   (https://core.telegram.org/mtproto/mtproto-transports#quick-ack; the token is the first 32 bits of
   the sha-256 `msg_key` is taken from, little-endian, top bit set). what the server confirmed with a
   quick ack or `msgs_ack` is not sent again when its connection ends: telegram sends its answer on
-  the session's next connection, and only when that does not come within `resendAfterMillis` (20 s)
-  does it go again on the other connection. what it did not confirm is sent again on the new
+  the session's next connection. once that connection answers something, and again every
+  `resendAfterMillis` (20 s) without the answer, the session asks with `msgs_state_req`: what the
+  server's `msgs_state_info` says it has not got (states 1 to 3) goes again with a new msg_id, as
+  the page asks; what it received and answered (4 with +64, the answer lost with the connection)
+  goes again under its msg_id, which telegram answers from what it keeps; the rest waits. what it did not confirm is sent again on the new
   connection (same msg_id while it is younger than 250 s, so the server answers from its cache
-  instead of running it twice). nothing is ever sent twice on one connection (journal 0224)
+  instead of running it twice); after a stall (nothing answered since a call's ping went unanswered)
+  it waits until the new connection answers something (its ping), as the bytes of the ended one may
+  still reach the server through the stalled tunnel and a copy behind each new connection queued
+  there. nothing is ever sent twice on one connection (journal 0224)
 - no new message for the ping interval plus 10 s (30 s by default, under the 35 s disconnect
   delay) closes the connection and opens a new one, unless bytes of a frame arrived meanwhile
 - a call takes a `ping_delay_disconnect` along (first in its container) unless one is out

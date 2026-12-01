@@ -260,7 +260,12 @@ exits with status 1 if anything failed
   session dials again after the fixed first step, a file session (`fileSession`) after 100, 200, 400, 800 ms; quick acks:
   a part the server confirmed is not sent again after the connection drops (its answer comes on the next one, `answer
   delivered on a later connection`), one it did not confirm (`quickAcks = false`) is, and a call answered 45 s late on a
-  live connection goes out once
+  live connection goes out once; a call the server confirmed on a connection that ended and answers late is asked about
+  (`msgs_state_req`) and not sent again, one it confirmed and lost (`forgetNextRpc`) goes again once it says state 2,
+  one whose answer was lost (`loseNextAnswer`) is answered within 5 s of a reconnect (state 4 +32 +64, sent again
+  under its msg_id) instead of after `resendAfterMillis`;
+  after a stall a 32 kb part the server did not confirm waits while three new file session connections take a ping
+  each (under 4 kb written on them), and goes once on the one that answers
 - `RequestNameTest`: request names without fields, wrappers unwrapped, a `query` field of a
   normal function not followed, only the wrapper classes followed (`InvokeWebViewCustomMethod`
   with a `query=` in its json named alone, journal 0149); results as their constructor, a
@@ -499,8 +504,8 @@ simulated peer
   progress at most 128 kb a step, no part stored more than twice and at most twice the file's bytes
   up (`upBytes`) (journal 0218); `anUplinkStallUnderAnUploadKeepsTheFileSessionsOnTheMediaAddress`: a 234 kb photo
   while the media proxy's one uplink stalls 9 s (`oneUplink`, `upStalled`; 1 s answer timeout, the upload sessions keyed
-  by a first upload) ends connections that read nothing after their part, and every file connection stays on the media
-  address (journal 0226)
+  by a first upload): every file connection stays on the media address, however many the stall ends (journal 0226;
+  since 0224 a file session waits on a connection that worked while its part is out, so often none)
 - `UploadPaceTest` (journal 0227): every session of dc 2, the main one too, through a `LatencyProxy` whose uplink is one
   queue, first in first out, like a phone vpn's tunnel (`oneUplink`; `upStalled` holds it): a 234 kb photo at 12 kb/s in
   32 kb parts, each stored once, within 1.3 times the time of its bytes, while a `help.getConfig` every 2 s is answered

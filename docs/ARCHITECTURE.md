@@ -84,9 +84,12 @@ nothing is sent twice on one connection, as telegram android's tgnet never resen
 connection a request went out on. every payload with a content message asks for a quick ack
 (https://core.telegram.org/mtproto/mtproto-transports#quick-ack): a message the server confirmed
 (quick ack or `msgs_ack`) is not sent again when its connection ends, its answer comes on the next
-one; only when that answer does not follow within `resendAfterMillis` does it go again, on the
-other connection. what the server did not confirm goes again at once on the new connection. pings
-are never sent again (journals 0145, 0224)
+one. once that connection answers, and again every `resendAfterMillis` without the answer, the
+server is asked about it (`msgs_state_req`): what it has not got goes again with a new msg_id, what
+it answered (the answer lost with the connection) under its msg_id, the rest waits. what the server did not
+confirm goes again at once on the new connection; after a stall (nothing answered since a call's
+ping went unanswered) only once the new connection answers something, so a stalled tunnel does not
+queue a copy behind each new connection. pings are never sent again (journals 0145, 0224)
 
 the connection loop reads each connection in a coroutine of its own. when a call's ping gets no
 pong within the session's answer timeout (its smoothed round trip time, 4 to 16 s), a connection

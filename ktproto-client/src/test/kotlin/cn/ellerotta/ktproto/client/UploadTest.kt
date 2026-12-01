@@ -102,7 +102,9 @@ class UploadTest {
         // a tester's phone vpn: 4 mbit/s down and an upload that stopped for half a minute. each upload connection wrote its
         // 128 kb part into the vpn at once, read nothing and was ended for want of an answer; two such in a row took the
         // media address for dead and moved the session onto a key exchange over the same stalled uplink. a connection
-        // with a large write still out says nothing about its address
+        // with a large write still out says nothing about its address. since journal 0224 a file session waits on a
+        // connection that worked while its part is out, so the stall may end no connection at all (an upload session opened
+        // during it does have its first connections ended): however many end, every file connection stays on the media address
         val dc = cluster.dc(2)
         LatencyProxy(dc.mediaPort, 20).use { media ->
             // everything toward the server through one queue, like the vpn's tunnel, held while stalled
@@ -124,7 +126,7 @@ class UploadTest {
             val file = assertIs<InputFile>(assertIs<Upload.Done>(events.last()).file)
             assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
             val mediaConnections = dc.events.count { it == "media connection" } - mediaBefore
-            assertTrue(mediaConnections >= 2, "the stall ended $mediaConnections connection(s)")
+            assertTrue(mediaConnections >= 1, "the photo went over $mediaConnections media connection(s)")
             assertEquals(mediaConnections, dc.connectionsAccepted() - accepted, "a file session left the media address")
         }
     }

@@ -318,6 +318,69 @@ class FakeServerSessionTest {
     }
 
     @Test
+    fun aCallTheServerTookOnAConnectionThatEndedIsAskedAboutAndNotSentAgain() = test { server ->
+        // after a stall the answer to a call the server took waits in the tunnel behind everything written before it, and a
+        // copy sent 20 s on only queued behind that (journal 0224): the server is asked instead, and it is still on the call
+        server.rpc.on(SaveFilePart.CONSTRUCTOR_ID) {
+            delay(1_500)
+            val w = TlWriter()
+            w.writeBool(true)
+            FakeAnswer.Raw(w.toByteArray())
+        }
+        val log = mutableListOf<String>()
+        val session = openSession(server, SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100, resendAfterMillis = 300), log = log)
+        val call = async { session.invoke(SaveFilePart(1L, 0, ByteArray(1024))) }
+        withTimeout(5_000) { while ((server.executions[SaveFilePart.CONSTRUCTOR_ID] ?: 0) < 1 || synchronized(log) { log.none { it.startsWith("<- quick ack for msg") } }) delay(20) }
+        // the server ends the connection while it runs the call, so the answer waits for the session's next one
+        server.dropConnections()
+        assertEquals(true, withTimeout(10_000) { call.await() })
+        val lines = synchronized(log) { log.toList() }
+        assertEquals(1, server.executions[SaveFilePart.CONSTRUCTOR_ID])
+        assertTrue(server.events.contains("msgs_state_req"), server.events.toString())
+        assertTrue(server.events.contains("answer delivered on a later connection"), server.events.toString())
+        assertTrue(server.events.none { it == "duplicate request, cached answer" }, server.events.toString())
+        assertTrue(lines.any { it.startsWith("asking the server about 1 calls") }, lines.toString())
+        assertTrue(lines.none { it.startsWith("re-sending") }, lines.toString())
+        session.close()
+    }
+
+    @Test
+    fun aCallTheServerTookAndLostGoesAgainOnceTheServerSaysSo() = test { server ->
+        // the server quick-acked the call and then lost it: asked, it says it has not got it, and the call goes again
+        server.behaviour.forgetNextRpc = true
+        val log = mutableListOf<String>()
+        val session = openSession(server, SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100, resendAfterMillis = 300), log = log)
+        val call = async { session.invoke(GetNearestDc) }
+        withTimeout(5_000) { while (server.events.none { it == "rpc forgotten" } || synchronized(log) { log.none { it.startsWith("<- quick ack for msg") } }) delay(20) }
+        session.reconnectNow()
+        assertEquals(server.dcId, withTimeout(10_000) { call.await() }.thisDc)
+        val lines = synchronized(log) { log.toList() }
+        assertEquals(1, server.executions[GetNearestDc.CONSTRUCTOR_ID])
+        assertTrue(server.events.contains("msgs_state_req"), server.events.toString())
+        assertTrue(lines.any { it.startsWith("re-sending") && it.endsWith("the server has it no more (state 2)") }, lines.toString())
+        session.close()
+    }
+
+    @Test
+    fun aCallWhoseAnswerWasLostWithItsConnectionIsAnsweredOnceTheNextOneAnswers() = test { server ->
+        // airplane mode on and off: the server took the call and its answer went down with the connection. the session asks
+        // as soon as the next connection answers instead of waiting resendAfterMillis (20 s), and the server, which answered
+        // it, gets it again under its msg_id and answers from what it keeps
+        server.behaviour.loseNextAnswer = true
+        val log = mutableListOf<String>()
+        val session = openSession(server, SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100), log = log)
+        val call = async { session.invoke(GetNearestDc) }
+        withTimeout(5_000) { while (server.events.none { it == "lost answer" } || synchronized(log) { log.none { it.startsWith("<- quick ack for msg") } }) delay(20) }
+        session.reconnectNow()
+        assertEquals(server.dcId, withTimeout(5_000) { call.await() }.thisDc)
+        val lines = synchronized(log) { log.toList() }
+        assertEquals(1, server.executions[GetNearestDc.CONSTRUCTOR_ID])
+        assertTrue(server.events.contains("duplicate request, cached answer"), server.events.toString())
+        assertTrue(lines.any { it.startsWith("re-sending") && it.endsWith("the answer was lost (state 100)") }, lines.toString())
+        session.close()
+    }
+
+    @Test
     fun aCallAnswered45SecondsLateOnALiveConnectionIsSentOnce() = test { server ->
         // the answer is late and nothing comes back meanwhile; the connection is kept: a copy on the same connection could
         // only queue behind the first (SaveFilePart four times on one stream in a tester's log)
@@ -858,6 +921,53 @@ class FakeServerSessionTest {
     }
 
     @Test
+    fun aPartTheServerDidNotConfirmWaitsAfterAStallUntilANewConnectionAnswers() = test { server ->
+        // a part went into a stalled tunnel and its connection, which never answered, was closed after the answer timeout:
+        // each new connection took a copy of the part behind the one before, ahead of everything written later (three
+        // copies of a 32 kb part ahead of the main session's read in UploadPaceTest). the new ones take a ping until one
+        // answers. here the first connection's bytes reach the server and nothing comes back on it; the others hold theirs
+        server.rpc.on(SaveFilePart.CONSTRUCTOR_ID) {
+            val w = TlWriter()
+            w.writeBool(true)
+            FakeAnswer.Raw(w.toByteArray())
+        }
+        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100, maxReconnectDelayMillis = 800, fileSession = true)
+        val clock = TestClock()
+        val down = AtomicBoolean(false)
+        val log = mutableListOf<String>()
+        val (session, connections) = pathSession(server, config, clock, log, uplinkDown = down)
+        withTimeout(5_000) { while (connections.isEmpty()) delay(20) }
+        connections.single().silent.set(true)
+        down.set(true)
+        val part = async { session.invoke(SaveFilePart(1L, 0, ByteArray(32 * 1024))) }
+        fun unanswered() = synchronized(log) { log.count { it.startsWith("nothing received") } }
+        for (index in 0 until 3) {
+            withTimeout(5_000) { while (connections.size < index + 1) delay(20) }
+            delay(300)
+            var waited = 0L
+            while (unanswered() == index && waited <= 60_000) {
+                clock.advance(1_000)
+                waited += 1_000
+                delay(100)
+            }
+            withTimeout(5_000) { while (connections.size < index + 2) delay(20) }
+        }
+        delay(300)
+        down.set(false)
+        connections.forEach { it.uplinkHeld.value = false }
+        assertEquals(true, withTimeout(5_000) { part.await() })
+        val lines = synchronized(log) { log.toList() }
+        // the copy on the connection that answered got the answer telegram keeps for the msg_id
+        assertEquals(1, server.executions[SaveFilePart.CONSTRUCTOR_ID], lines.toString())
+        assertTrue(server.events.contains("duplicate request, cached answer"), server.events.toString())
+        assertTrue(connections.first().written.get() > 32 * 1024)
+        // the connections in between took the ping alone
+        connections.drop(1).dropLast(1).forEach { assertTrue(it.written.get() < 4_096, "${it.written.get()} bytes written: $lines") }
+        assertTrue(lines.any { it.startsWith("1 calls held since the stall go on connection") }, lines.toString())
+        session.close()
+    }
+
+    @Test
     fun aPathThatNeverAnswersIsDialedAgainAfterAFixedSecondByTheMainSession() = test { server ->
         val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100, maxReconnectDelayMillis = 800)
         val (waits, timeouts) = neverAnswered(server, config)
@@ -899,7 +1009,7 @@ class FakeServerSessionTest {
         val timeouts = ArrayList<Long>()
         for (index in 0 until 8) {
             withTimeout(5_000) { while (connected() < index + 1) delay(20) }
-            // the call goes again with a ping on the new connection
+            // a ping goes on the new connection; the call waits for it to answer
             delay(300)
             var waited = 0L
             while (unanswered() == index && waited <= 60_000) {
@@ -931,6 +1041,7 @@ class FakeServerSessionTest {
         val silent = AtomicBoolean(false)
         @Volatile var closed = false
         @Volatile private var answerAt = 0L
+        val written = AtomicLong()
         private val delivered = AtomicLong()
         private val queue = Channel<ByteArray>(Channel.UNLIMITED)
         private val forwarder = CoroutineScope(Dispatchers.IO).launch {
@@ -947,6 +1058,7 @@ class FakeServerSessionTest {
         override suspend fun write(bytes: ByteArray) {
             if (closed) throw TransportClosedException("closed")
             answerAt = clock.nowMillis() + late.get()
+            written.addAndGet(bytes.size.toLong())
             queue.send(bytes)
         }
 

@@ -14,8 +14,16 @@
 - nothing is sent twice on one connection. the resend timer of 0145 (a message sent again on the same connection when
   nothing was read for 20 s) is gone. when a connection ends, what the server took (quick ack or `msgs_ack`) is not sent
   again: telegram sends its answer on the session's next connection, which gets a ping at once so the server sees the
-  session there; only when the answer does not follow within `resendAfterMillis` (20 s) does it go again, on the other
-  connection. what the server did not confirm goes again at once on the new connection, as before
+  session there. it is not sent again while that answer can still come: once the next connection answers something
+  (`onCurrentAnswered`), and again every `resendAfterMillis` (20 s) without the answer, the session asks the server
+  (`msgs_state_req`, `askState`) and goes by its `msgs_state_info`
+  (`onStateInfo`): not received (1 to 3) goes again with a new msg_id, as
+  https://core.telegram.org/mtproto/service_messages_about_messages asks; received and answered (4 with +64, the answer
+  lost on its way) goes again under its msg_id, which telegram answers from what it keeps; received and still running
+  waits on. what the server did not confirm goes again at once on the new connection, as before, except after a stall
+  (nothing answered since a call's ping went unanswered, `gettingThrough` false): then it waits in `sent` as `HELD` until
+  something comes on the new connection (`releaseHeld`; its ping goes at once), because the bytes of the ended connection
+  may still be in the stalled tunnel and reach the server, and a copy behind each new connection only queued there
 - stall detection from the session's own round trip time (`RoundTripTimes`, replacing `AnswerTimes`):
   - `srtt` and `rttvar` like tcp's (https://www.rfc-editor.org/rfc/rfc6298) from the session's pongs, the quick acks of its
     small payloads and the steps of its temporary key exchanges. the wait for a call's pong is `srtt + 4 rttvar`, at least
@@ -49,9 +57,10 @@
     answer is a round trip sample (`AuthKeyExchange.onRoundTrip`). only the main session's exchange sets `gettingThrough`
     false
 - testing: the fake server sends quick acks (`SessionBehaviour.quickAcks`, on by default; `FakeTelegramServer.quickAcksSent`)
-  and keeps an answer whose connection ended before it went out for the session's next connection, as telegram does
-  (`answer delivered on a later connection`); `LatencyProxy.stall`, `uplinkStall`, `downBytesPerSecond`,
-  `dropAfterUpBytes`
+  and keeps an answer whose connection ended before it went out for the session's next message on any connection, as
+  telegram does (`answer delivered on a later connection`); it answers `msgs_state_req` (4, +32 +64 once answered, 2 for
+  an rpc it never got; `msgs_state_req` event), and `SessionBehaviour.forgetNextRpc` quick-acks an rpc and drops it;
+  `LatencyProxy.stall`, `uplinkStall`, `downBytesPerSecond`, `dropAfterUpBytes`
 
 ## why
 
@@ -80,26 +89,56 @@ only that connection's flow is stuck (a vpn flow or tcp backing off), and it cos
 
 - https://core.telegram.org/mtproto/mtproto-transports#quick-ack
 - https://core.telegram.org/mtproto/service_messages#deferred-connection-closure--ping
-- https://core.telegram.org/mtproto/service_messages_about_messages#acknowledgment-of-receipt
+- https://core.telegram.org/mtproto/service_messages_about_messages#acknowledgment-of-receipt and
+  #request-for-message-status-information (re-send with a new msg_id what the other party did not get)
 - https://www.rfc-editor.org/rfc/rfc6298
 - telegram android tgnet (`ConnectionSocket::checkTimeout`, `Connection::onDisconnectedInternal`, `RequestFlagNeedQuickAck`,
   `connectionToken`), as summarised in `.qa/jele-1201/PLAN.md` section 3
 
 ## verification
 
-on the build pc, through the app worktree's runner, ktproto rebased on main 430d17b (journals 0223, 0226, 0227, 0228):
+on the build pc, through the app worktree's runner, ktproto rebased on main 430d17b (journals 0223, 0226, 0227, 0228).
+the first version of this change failed `UploadPaceTest.aStallInTheMiddleLeavesOnePartWaitingAndTheMainSessionFirstAfterIt`:
+369 kb up and the read answered 8.39 s after the stall (bound 8 s; main: 304 kb, 6.0 s). with the protocol log on, a
+new upload session's first connection had written a 32 kb part into the tunnel 1 s before the stall; it never answered,
+was closed after the 4 s answer timeout, and the part (not confirmed) went again on each of the next connections, dialed
+at 100, 233 and 412 ms of backoff into the same stalled one-queue uplink: three copies, about 96 kb, ahead of the main
+session's read written 18 s into the stall. the held calls (`HELD`) fixed it; asking the server (`msgs_state_req`)
+replaced the re-send of confirmed calls after 20 s, which had not been the cause here
 
 ```
-./gradlew -p ../ktproto :ktproto-transport:test :ktproto-session:test :ktproto-client:test --continue   (transport earlier run)
-ktproto-session: 106 tests, 0 failed
-ktproto-client: 324 tests completed, 1 failed
-UploadPaceTest > aStallInTheMiddleLeavesOnePartWaitingAndTheMainSessionFirstAfterIt() FAILED
-  upload pace: 234 kb at 12 kb/s with a 36 s stall in 67160 ms, 369 kb up, the read answered 8390 ms after the stall
-  (its bound is 8000 ms; on main 0227 measured 61.7 s, 304 kb up, 5.7 s)
+./gradlew :ktproto:ktproto-session:test :ktproto:ktproto-transport:test :ktproto:ktproto-client:test (from the app)
+ktproto-transport: 33 tests, 0 failed; ktproto-client: 324, 0 failed; ktproto-session: 111, 2 failed (below)
+upload pace: 234 kb at 12 kb/s with a 36 s stall in 59301 ms, 273 kb up, the read answered 495 ms after the stall
 ```
 
-red first, on main with only the testing infrastructure (fake server quick acks, `LatencyProxy`, the codec's server
-side) and the new tests (`maxAnswerTimeoutMillis` replaced by 16 s, `fileSession` dropped, which main does not have):
+`TemporaryKeysTest.aSessionThatMovesToTheOtherKindOfAddressGoesOnWithTheKeyBoundThere` failed with a
+`ConcurrentModificationException`: its assertion message iterated the synchronized log while the session wrote to it; it
+(and `callsRunOnABoundTemporaryKey`) now copies the log under its lock (not run since).
+`FakeServerSessionTest.aConnectionThatStillReceivesIsKeptWhileNoUplinkWorks` failed in 2 of 4 full runs and in 1 of 3
+runs alone: once the uplink is back the first connection's quick ack and pong come, but not the call's result within 5 s
+
+`DownloadTest.aMediaAddressThatWorksBetweenSilentConnectionsKeepsTheFileSessions` failed once in a full run (10 file
+connections, 8 of them to the media address) and passed in two other full runs and 3 of 3 alone; it passed 3 of 3
+alone on the first version too. `DownloadTest.expiredFileReferencesAreRefreshedOnce` and
+`fileMigrationMidDownloadMovesTheWorkers` failed once each in a full run and passed after, as on main.
+`UploadTest.anUplinkStallUnderAnUploadKeepsTheFileSessionsOnTheMediaAddress` asked for at least two connections ended by
+the stall, which held only when an upload session opened during it; on an idle build pc it failed for the first version
+too (no connection ended: the warm session waits on its connection while its part is out). it now asks for at least
+one media connection and still for none to the regular address
+
+the app's connection and upload tests against this tree (`ConnectionStatusTest`, `ConnectionKeeperTest`,
+`MusicBackgroundTest`, `FileDownloadTest`, `OutgoingUploadsTest`, `CancelSendingFlowTest`, `OutgoingQueueFlowTest`,
+`InFlightTest`, `MediaStreamTest`, `NetworkWatchTest`, `OutgoingQueueTest`): 57 tests, 0 failed, once
+`theForegroundReplacesAConnectionThatDiedInTheBackground` looks for the second connection beside the dead one instead
+of "nothing received". `connectingEndsAsSoonAsTheNetworkComesBack` took 20 s with the first version (a call confirmed
+before airplane mode waited `resendAfterMillis` for an answer lost with the connection) and never ended while the session
+only asked after 20 s and waited on "received"; asking once the new connection answers, and sending a call whose answer
+the server generated (4 +64) again under its msg_id, made it pass
+
+red first for the stall detection, on main with only the testing infrastructure (fake server quick acks, `LatencyProxy`,
+the codec's server side) and the new tests (`maxAnswerTimeoutMillis` replaced by 16 s, `fileSession` dropped, which main
+does not have):
 
 ```
 ./gradlew -p ../ktproto :ktproto-session:test --tests <the new and changed stall tests> ...
@@ -112,19 +151,23 @@ aCallOnAConnectionThatDiedGoesOnASecondConnectionAfterTheAnswerTimeout,
 TemporaryKeysTest.aKeyExchangeDuringAStallFinishesSoonAfterIt (the key came 10266 ms after the stall)
 ```
 
-green, the same 10 pass (in the full runs above), the key 1.5 s steps.
+green, the same 10 pass (in the full runs above), the key 1.5 s steps. the first version of the hold test
+(`aPartTheServerDidNotConfirmWaitsAfterAStallUntilANewConnectionAnswers`) showed the intermediate connections taking only
+the ping; it failed only on its log line, as the server had not seen the session and `new_session_created` sent the part
+again instead, and now lets the first connection's bytes reach the server
 
 the photo of the tester's link (`UploadTest.aPhotoOverATwelveKilobyteUplinkGetsUpSoonAfterA36SecondStall`: 234 kb, 12
-kb/s up, 150 ms one way, nothing either way for 36 s from 6 s in, `LatencyProxy.stall`):
+kb/s up, 150 ms one way, nothing either way for 36 s from 6 s in, `LatencyProxy.stall`), both on 430d17b, without the
+change only the test and `LatencyProxy` copied in:
 
 | | time | bytes up |
 |---|---|---|
-| main 21a438f (with 0227's pacing) | 64.9 s | 309,512 |
-| this change on 21a438f | 59.7 s | 265,712 |
-| this change on 430d17b (with 0226) | 67.2 s | 342,544 |
+| main 430d17b | 64.9 s | 309,512 |
+| this change | 58.8 s | 243,904 |
 
-the stall and the bytes take 56 s, so the way back after the stall is about 4 to 11 s; the photo of the tester's log took
-164.6 s (the same scenario on 4fe3bef, before 0227, did not finish within the earlier runs' 120 s budget).
+(the first version of this change: 67.2 s, 342,544 bytes.) the stall and the bytes take 56 s, so the way back after the
+stall is about 3 s instead of 9; the photo of the tester's log took 164.6 s. `UploadPaceTest`'s stall on main 430d17b in
+the same run: 62.0 s, 304 kb up, the read 6.0 s after the stall; with this change 59.3 s, 273 kb, 0.49 s.
 
 real test dc 2 (`AuthKeyExchangeIT.temporaryKeyIsBound`, obfuscated intermediate): `<- quick ack for msg … after 105 ms`,
 `after 89 ms`, the binding and a container answered on the same connection. `theServerQuickAcksOverEveryTransport` and
@@ -133,13 +176,10 @@ real test dc 2 (`AuthKeyExchangeIT.temporaryKeyIsBound`, obfuscated intermediate
 
 ## left
 
-- `UploadPaceTest.aStallInTheMiddleLeavesOnePartWaitingAndTheMainSessionFirstAfterIt` fails its 8 s bound by 0.4 s (369 kb
-  up instead of 304 kb): after a 36 s stall of the one uplink queue some bytes go twice. not found yet which; candidates
-  are calls the server took on a connection that ended during the stall, sent again 20 s later (`resendAfterMillis`)
-
+- `aConnectionThatStillReceivesIsKeptWhileNoUplinkWorks` is not always green (see verification): why the result does
+  not follow the pong on the first connection is not found yet
 - a 128 kb part the server never confirmed is still sent again from its first byte when its connection ends; smaller
   parts (journal 0227) make that cheaper
 - quick acks were checked against the fake server only; telegram android uses them on every transport, the padded
   intermediate form is taken both ways in case a server sends the bare token
-- `msgs_state_req` instead of sending a confirmed call again after 20 s
 - `deliveredBytes` is not yet what the upload pacing of 0227 measures the uplink by
