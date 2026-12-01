@@ -173,6 +173,21 @@ class TelegramClientTest {
     }
 
     @Test
+    fun aNewHomeDcsSessionClosedAsTheClientDisconnectsIsNotFollowed() = test { cluster ->
+        val client = TelegramClient(config(cluster))
+        client.connect()
+        val found = CompletableDeferred<MtProtoSession>()
+        // the phone migrates to dc 1; the disconnect comes once the client found dc 1's main session, before it goes on
+        client.newHomeFound = { session -> if (found.complete(session)) client.disconnect() }
+        assertIs<SentCode>(client.invoke(SendCode("9996611234", client.config.apiId, client.config.apiHash, CodeSettings())))
+        assertEquals(1, client.homeDcId)
+        val session = found.await()
+        withTimeout(10_000) { session.state.first { it == SessionState.Closed } }
+        assertNull(session.onUnhandled, "the disconnect left the closed session of the new home dc followed")
+        client.close()
+    }
+
+    @Test
     fun theNextStartGoesOnWithTheStoredTemporaryKeyAndConfig() = test { cluster ->
         val storage = InMemorySessionStorage(keepsTemporaryKeys = true)
         val first = TelegramClient(config(cluster, storage))

@@ -405,8 +405,9 @@ simulated peer
   says (journal 0191), one
   initConnection per session, a `disconnect` during `connect` failing it with `SessionClosedException`
   while a call made offline waits for the next `connect`, a `disconnect` just after the home session joined the open
-  sessions (`sessionOpened`) leaving the closed session neither watched nor followed (journal 0221), phone migration and
-  login, cross-dc file download with exported
+  sessions (`sessionOpened`) leaving the closed session neither watched nor followed (journal 0221), and one just after
+  a phone migration found dc 1's main session (`newHomeFound`) leaving that closed session not followed (journal 0222),
+  phone migration and login, cross-dc file download with exported
   authorization, flood waits (a `FLOOD_WAIT_2` holding back three more calls of the method, sent
   only after it while another method goes on; a 600 s wait failing the next call without sending
   it; waits over the threshold in total; `SLOWMODE_WAIT_X` to the caller at once, nothing held

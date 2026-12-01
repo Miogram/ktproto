@@ -243,6 +243,9 @@ public class TelegramClient(public val config: ClientConfig) {
     // for tests: runs once a new session joined the open sessions, before the caller gets it (a disconnect right then)
     @Volatile internal var sessionOpened: (suspend (MtProtoSession) -> Unit)? = null
 
+    // for tests: runs once the client found the main session of a new home dc, before followNewHome returns (a disconnect right then)
+    @Volatile internal var newHomeFound: (suspend (MtProtoSession) -> Unit)? = null
+
     /**
      * the sessions of a dc: the main one, eight the parts of downloads take turns on and eight for the parts of uploads; a
      * transfer uses the first four of them, an unthrottled one all eight ([TransferOptions.unthrottled])
@@ -1027,9 +1030,13 @@ public class TelegramClient(public val config: ClientConfig) {
         }
     }
 
-    /** after the home dc moved to [dcId]: its main session, opened while it was not home yet, is followed now */
+    /**
+     * after the home dc moved to [dcId]: its main session, opened while it was not home yet, is followed now, inside the lock
+     * like its start: a disconnect between the lookup and the follow left a closed session followed
+     */
     private suspend fun followNewHome(dcId: Int) {
-        lock.withLock { sessions[dcId to Kind.Main] }?.let { followHome(it) }
+        val main = lock.withLock { sessions[dcId to Kind.Main]?.also { followHome(it) } } ?: return
+        newHomeFound?.invoke(main.session)
     }
 
     /**
