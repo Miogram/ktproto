@@ -25,11 +25,11 @@ every module ships its classes, a sources jar, a javadoc jar with the [api refer
 
 ## repositories
 
-the source repository is private for now, so the artifacts live in two registries that need a token to read. pick one.
+the source repository is private for now, so the artifacts live in two registries that need a token to read. pick one; the forgejo registry is on the maintainers' own network for now, so ask them for its address (below: `<forgejo>`).
 
 | registry | url | token |
 |---|---|---|
-| forgejo | `https://git.miogr.am/api/packages/Miogram/maven` | a forgejo access token with the `read:package` scope |
+| forgejo | `<forgejo>/api/packages/Miogram/maven` | a forgejo access token with the `read:package` scope |
 | github packages | `https://maven.pkg.github.com/Miogram/ktproto` | a github personal access token (classic) with `read:packages`, from an account with access to the repository |
 
 declare the repository in `settings.gradle.kts`, only for ktproto's group, so nothing else is looked up there and no other repository can serve a `cn.ellerotta.ktproto` artifact:
@@ -41,8 +41,9 @@ dependencyResolutionManagement {
     repositories {
         exclusiveContent {
             forRepository {
-                maven("https://git.miogr.am/api/packages/Miogram/maven") {
+                maven("<forgejo>/api/packages/Miogram/maven") {
                     name = "ktproto"
+                    isAllowInsecureProtocol = true   // only while the registry is served over plain http
                     credentials(PasswordCredentials::class)
                 }
             }

@@ -20,7 +20,7 @@ the version is `version` in `gradle.properties`, the only place it lives. a pom 
 |---|---|---|---|
 | maven local | `publishToMavenLocal` | `~/.m2/repository` | none |
 | staging | `publishAllPublicationsToStagingRepository` | `build/maven-repo` (or `-Pktproto.staging.dir=…`) | none |
-| forgejo | `publishAllPublicationsToForgejoRepository` | `https://git.miogr.am/api/packages/Miogram/maven` (or `-Pktproto.forgejo.url=…`) | `forgejoUsername`, `forgejoPassword` (an access token with `write:package`) |
+| forgejo | `publishAllPublicationsToForgejoRepository` | `ktproto.forgejo.url` in `gradle.properties` (the registry's `/api/packages/Miogram/maven`; `-Pktproto.forgejo.url=…` overrides it, plain http is allowed for this repository only; without the property there is no forgejo repository) | `forgejoUsername`, `forgejoPassword` (an access token with `write:package`) |
 | github packages | `publishAllPublicationsToGithubPackagesRepository` | `https://maven.pkg.github.com/Miogram/ktproto` | `githubPackagesUsername`, `githubPackagesPassword` (`GITHUB_TOKEN` in a workflow, else a token with `write:packages`) |
 | maven central | `publishToMavenCentral` | the central portal, only with `ktproto.public=true` | `mavenCentralUsername`, `mavenCentralPassword` (a portal user token) |
 

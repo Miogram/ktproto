@@ -18,7 +18,8 @@
   - signing only when `signingInMemoryKey` (and optionally `signingInMemoryKeyId`, `signingInMemoryKeyPassword`) is
     set, as a gradle property or `ORG_GRADLE_PROJECT_*` variable; local builds stay unsigned
   - repositories: maven local, `staging` (`build/maven-repo`, for projects that ship prebuilt artifacts),
-    `forgejo` (`https://git.miogr.am/api/packages/Miogram/maven`, `-Pktproto.forgejo.url` for the lan address),
+    `forgejo` (`ktproto.forgejo.url` in `gradle.properties`: `http://10.0.1.206:3000/api/packages/Miogram/maven`, plain
+    http allowed for that repository only, `-Pktproto.forgejo.url` overrides it; the public mirror leaves the line out),
     `githubPackages` (`https://maven.pkg.github.com/Miogram/ktproto`); credentials `<name>Username` and
     `<name>Password` from properties or the environment, never in the repository. maven central (`publishToMavenCentral`)
     exists only with `ktproto.public=true`

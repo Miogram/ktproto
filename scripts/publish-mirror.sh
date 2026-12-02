@@ -96,6 +96,10 @@ while IFS= read -r path; do
   [ -d "$tree/${path//://}" ] || die "settings.gradle.kts includes :$path, which the mirror leaves out"
 done < <(sed -nE 's/^include\(":([^"]+)"\)$/\1/p' "$tree/settings.gradle.kts")
 
+step "forgejo address"
+sed -i.bak '/^ktproto\.forgejo\.url=/d' "$tree/gradle.properties" && rm -f "$tree/gradle.properties.bak"
+echo "  ktproto.forgejo.url left out of gradle.properties (a lan address)"
+
 step "comments"
 tool strip "$tree"
 

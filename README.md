@@ -77,8 +77,8 @@ scripts/check-all.sh            # everything: coverage, r8 proof, integration te
 
 ## install
 
-the artifacts are on the forgejo maven registry `https://git.miogr.am/api/packages/Miogram/maven` and on github
-packages `https://maven.pkg.github.com/Miogram/ktproto`; both need a read token while the repository is private
+the artifacts are on the forgejo maven registry `http://10.0.1.206:3000/api/packages/Miogram/maven` (the lan, plain
+http) and on github packages `https://maven.pkg.github.com/Miogram/ktproto`; both need a read token while the repository is private
 (`ktprotoUsername` and `ktprotoPassword` in `~/.gradle/gradle.properties`). the bom `ktproto-bom` gives every
 module one version:
 
@@ -88,8 +88,9 @@ dependencyResolutionManagement {
     repositories {
         exclusiveContent {
             forRepository {
-                maven("https://git.miogr.am/api/packages/Miogram/maven") {
+                maven("http://10.0.1.206:3000/api/packages/Miogram/maven") {
                     name = "ktproto"
+                    isAllowInsecureProtocol = true
                     credentials(PasswordCredentials::class)
                 }
             }

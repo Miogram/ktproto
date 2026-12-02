@@ -3,7 +3,6 @@ plugins {
 }
 
 val forgejoUrl = providers.gradleProperty("ktproto.forgejo.url")
-    .orElse("https://git.miogr.am/api/packages/Miogram/maven")
 val githubPackagesUrl = providers.gradleProperty("ktproto.githubPackages.url")
     .orElse("https://maven.pkg.github.com/Miogram/ktproto")
 val stagingDirectory = providers.gradleProperty("ktproto.staging.dir")
@@ -29,11 +28,13 @@ mavenPublishing {
 
 publishing {
     repositories {
-        maven {
-            name = "forgejo"
-            url = uri(forgejoUrl.get())
-            isAllowInsecureProtocol = url.scheme == "http"
-            credentials(PasswordCredentials::class)
+        if (forgejoUrl.isPresent) {
+            maven {
+                name = "forgejo"
+                url = uri(forgejoUrl.get())
+                isAllowInsecureProtocol = url.scheme == "http"
+                credentials(PasswordCredentials::class)
+            }
         }
         maven {
             name = "githubPackages"

@@ -23,8 +23,8 @@ into `build/docs-site`, which needs node and npm)
 ## install
 
 the artifacts live under the group `cn.ellerotta.ktproto` in two maven registries that need a
-token to read: `https://git.miogr.am/api/packages/Miogram/maven` and
-`https://maven.pkg.github.com/Miogram/ktproto`. declare one of them for ktproto's group only,
+token to read: the maintainers' forgejo registry (on their own network for now; ask for its
+address, `<forgejo>` below) and `https://maven.pkg.github.com/Miogram/ktproto`. declare one of them for ktproto's group only,
 with the token in `~/.gradle/gradle.properties` (`ktprotoUsername`, `ktprotoPassword`):
 
 ```kotlin
@@ -33,7 +33,7 @@ dependencyResolutionManagement {
     repositories {
         exclusiveContent {
             forRepository {
-                maven("https://git.miogr.am/api/packages/Miogram/maven") {
+                maven("<forgejo>/api/packages/Miogram/maven") {
                     name = "ktproto"
                     credentials(PasswordCredentials::class)
                 }
