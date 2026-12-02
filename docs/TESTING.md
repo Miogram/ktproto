@@ -32,9 +32,21 @@ and `scripts/update-schema.py --official-layer`
 scripts/check-published.sh
 ```
 
-publishes every `ktproto-*` module to maven local, then builds and runs
-`samples/maven-consumer`, a separate gradle build that resolves ktproto from maven local only,
-logs in on `FakeCluster` and prints `consumer ok: dc 2, user <id>`
+publishes every `ktproto-*` module and the bom to maven local, then builds and runs
+`samples/maven-consumer`, a separate gradle build that resolves ktproto from maven local only
+(through `ktproto-bom`), logs in on `FakeCluster` and prints `consumer ok: dc 2, user <id>`
+
+## documentation samples
+
+```
+./gradlew :docs-samples:testDebugUnitTest
+./gradlew docs
+```
+
+`docs-samples` holds the code the guides import (`// #region` snippets); its tests run the getting
+started, files, secret chat and testing samples against `FakeCluster`, so a guide's code that stops
+working fails `./gradlew build`. `./gradlew docs` renders the site (vitepress, node 20 or newer) with
+the dokka api reference into `build/docs-site`
 
 ## coverage
 

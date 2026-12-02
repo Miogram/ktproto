@@ -166,6 +166,12 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 - [x] release workflow for tags `v*` in plain shell steps (`.github/workflows/publish.yml`, journal 0229)
 - [ ] maven central and jitpack: once the repository is public (namespace, secrets, `ktproto.public=true`)
 
+## M20. documentation site
+
+- [x] vitepress guides and the dokka api reference of every module, `./gradlew docs` into `build/docs-site`, samples
+      compiled and tested in `docs-samples` (journal 0229)
+- [ ] serve it at its own host (dns, nginx; `docs-site/guide/publishing.md`)
+
 ## M19. layer 233 (not started, waiting for the go-ahead)
 
 telegram's apps use layer 233 ([TGScheme 451a9dc](https://github.com/TGScheme/Schema/commit/451a9dc76e027013e77a46822355f159550ac739));

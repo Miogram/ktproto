@@ -9,3 +9,6 @@ captures/
 .externalNativeBuild/
 .cxx/
 .DS_Store
+node_modules/
+docs-site/.vitepress/cache/
+docs-site/.vitepress/dist/

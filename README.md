@@ -192,6 +192,11 @@ a complete compose app using the library lives in the separate Miogram repositor
 
 ## documentation
 
+the documentation site, guides and the api reference of every module, is built by `./gradlew docs` into
+`build/docs-site` (vitepress for the guides in `docs-site/`, dokka for the api; node 20 or newer). the code in the
+guides comes from the `docs-samples` module, compiled and tested by `./gradlew build`.
+
+
 - [AGENTS.md](AGENTS.md): rules and next steps for contributors
 - [docs/PLAN.md](docs/PLAN.md), [docs/PROGRESS.md](docs/PROGRESS.md)
 - [docs/TESTING.md](docs/TESTING.md), [docs/NOTES.md](docs/NOTES.md)

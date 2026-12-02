@@ -1,0 +1,326 @@
+/* the guides in miogram's look: m3 expressive colour roles, google sans flex, large rounded shapes */
+@font-face {
+  font-family: "Google Sans Flex";
+  src: url("/fonts/GoogleSansFlex.woff2") format("woff2");
+  font-weight: 100 1000;
+  font-display: swap;
+}
+
+:root {
+  --vp-font-family-base: "Google Sans Flex", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --vp-font-family-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --vp-c-brand-1: var(--md-sys-color-primary);
+  --vp-c-brand-2: color-mix(in srgb, var(--md-sys-color-primary) 85%, var(--md-sys-color-on-surface));
+  --vp-c-brand-3: var(--md-sys-color-primary);
+  --vp-c-brand-soft: color-mix(in srgb, var(--md-sys-color-primary) 14%, transparent);
+
+  --vp-c-bg: var(--md-sys-color-surface);
+  --vp-c-bg-alt: var(--md-sys-color-surface-container-low);
+  --vp-c-bg-elv: var(--md-sys-color-surface-container-high);
+  --vp-c-bg-soft: var(--md-sys-color-surface-container);
+  --vp-c-text-1: var(--md-sys-color-on-surface);
+  --vp-c-text-2: var(--md-sys-color-on-surface-variant);
+  --vp-c-text-3: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 70%, transparent);
+  --vp-c-divider: var(--md-sys-color-outline-variant);
+  --vp-c-border: var(--md-sys-color-outline-variant);
+  --vp-c-gutter: var(--md-sys-color-surface-container);
+
+  --vp-c-tip-1: var(--md-sys-color-primary);
+  --vp-c-tip-2: var(--md-sys-color-primary);
+  --vp-c-tip-3: var(--md-sys-color-primary);
+  --vp-c-tip-soft: var(--md-sys-color-primary-container);
+  --vp-c-note-1: var(--md-sys-color-secondary);
+  --vp-c-note-soft: var(--md-sys-color-secondary-container);
+  --vp-c-important-1: var(--md-sys-color-tertiary);
+  --vp-c-important-soft: var(--md-sys-color-tertiary-container);
+  --vp-c-warning-1: var(--md-sys-color-tertiary);
+  --vp-c-warning-soft: var(--md-sys-color-tertiary-container);
+  --vp-c-danger-1: var(--md-sys-color-error);
+  --vp-c-danger-soft: var(--md-sys-color-error-container);
+
+  --vp-code-bg: var(--md-sys-color-surface-container-high);
+  --vp-code-color: var(--md-sys-color-on-surface);
+  --vp-code-block-bg: var(--md-sys-color-surface-container);
+  --vp-code-tab-bg: var(--md-sys-color-surface-container);
+  --vp-code-tab-divider: var(--md-sys-color-outline-variant);
+  --vp-code-copy-code-bg: var(--md-sys-color-surface-container-high);
+  --vp-code-copy-code-hover-bg: var(--md-sys-color-surface-container-highest);
+
+  --vp-nav-bg-color: var(--md-sys-color-surface);
+  --vp-sidebar-bg-color: var(--md-sys-color-surface-container-low);
+  --vp-local-search-bg: var(--md-sys-color-surface-container-high);
+  --vp-local-search-highlight-bg: var(--md-sys-color-primary-container);
+  --vp-local-search-highlight-text: var(--md-sys-color-on-primary-container);
+
+  --vp-button-brand-bg: var(--md-sys-color-primary);
+  --vp-button-brand-text: var(--md-sys-color-on-primary);
+  --vp-button-brand-border: transparent;
+  --vp-button-brand-hover-bg: color-mix(in srgb, var(--md-sys-color-primary) 92%, var(--md-sys-color-on-primary));
+  --vp-button-brand-hover-text: var(--md-sys-color-on-primary);
+  --vp-button-brand-hover-border: transparent;
+  --vp-button-brand-active-bg: color-mix(in srgb, var(--md-sys-color-primary) 88%, var(--md-sys-color-on-primary));
+  --vp-button-brand-active-text: var(--md-sys-color-on-primary);
+  --vp-button-alt-bg: var(--md-sys-color-secondary-container);
+  --vp-button-alt-text: var(--md-sys-color-on-secondary-container);
+  --vp-button-alt-border: transparent;
+  --vp-button-alt-hover-bg: color-mix(in srgb, var(--md-sys-color-secondary-container) 88%, var(--md-sys-color-on-secondary-container));
+  --vp-button-alt-hover-text: var(--md-sys-color-on-secondary-container);
+  --vp-button-alt-hover-border: transparent;
+
+  --vp-home-hero-name-color: var(--md-sys-color-primary);
+
+  --ktproto-shape-l: 28px;
+  --ktproto-shape-m: 16px;
+}
+
+body {
+  font-variation-settings: "ROND" 50;
+}
+
+.VPNavBarTitle .title {
+  font-weight: 600;
+  font-size: 18px;
+}
+
+.vp-doc h1,
+.vp-doc h2,
+.vp-doc h3 {
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+.vp-doc h2 {
+  border-top: none;
+  margin-top: 56px;
+}
+
+.vp-doc a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.VPNav,
+.VPNavBar,
+.VPNavBar:not(.home.top) .content-body {
+  background: var(--md-sys-color-surface-container) !important;
+}
+
+/* code blocks and containers as m3 cards */
+.vp-doc div[class*="language-"],
+.vp-code-group .tabs,
+.vp-doc .custom-block,
+.vp-doc table {
+  border-radius: var(--ktproto-shape-m);
+}
+
+.vp-doc div[class*="language-"] {
+  border: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.vp-code-group .tabs {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.vp-code-group div[class*="language-"] {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.vp-doc .custom-block {
+  border: none;
+  padding: 16px 20px;
+}
+
+.vp-doc .custom-block.tip {
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+
+.vp-doc .custom-block.warning {
+  background: var(--md-sys-color-tertiary-container);
+  color: var(--md-sys-color-on-tertiary-container);
+}
+
+.vp-doc .custom-block.info,
+.vp-doc .custom-block.details {
+  background: var(--md-sys-color-surface-container-high);
+}
+
+.vp-doc .custom-block.danger {
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+}
+
+.vp-doc table {
+  display: table;
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  overflow: hidden;
+  border: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.vp-doc tr {
+  border-top: none;
+}
+
+.vp-doc th {
+  background: var(--md-sys-color-surface-container);
+}
+
+.vp-doc th,
+.vp-doc td {
+  border: none;
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.vp-doc tr:last-child td {
+  border-bottom: none;
+}
+
+.vp-doc tr:nth-child(2n) {
+  background: var(--md-sys-color-surface-container-lowest);
+}
+
+/* sidebar: pill shaped active item like an m3 navigation drawer */
+.VPSidebarItem.level-0 > .item .text {
+  font-weight: 600;
+}
+
+.VPSidebarItem .item {
+  border-radius: 999px;
+  padding-left: 12px;
+  margin-left: -12px;
+}
+
+.VPSidebarItem.is-active > .item {
+  background: var(--md-sys-color-secondary-container);
+}
+
+.VPSidebarItem.is-active > .item .link > .text {
+  color: var(--md-sys-color-on-secondary-container);
+  font-weight: 600;
+}
+
+.VPSidebarItem.is-active > .item .indicator {
+  display: none;
+}
+
+/* buttons: full pill, expressive weight */
+.VPButton {
+  border-radius: 999px !important;
+  font-weight: 600 !important;
+}
+
+.VPButton.medium {
+  padding: 0 24px !important;
+  line-height: 44px !important;
+}
+
+/* home page */
+.VPHero .name,
+.VPHero .text {
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.VPHero .tagline {
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.VPFeature {
+  border-radius: var(--ktproto-shape-l) !important;
+  border: none !important;
+  background: var(--md-sys-color-surface-container) !important;
+  transition: background-color 0.2s cubic-bezier(0.2, 0, 0, 1);
+}
+
+.VPFeature:hover {
+  background: var(--md-sys-color-surface-container-high) !important;
+}
+
+.VPFeature .title {
+  font-weight: 600;
+}
+
+.ktproto-install {
+  margin: 24px auto 0;
+  max-width: 1152px;
+  padding: 0 24px;
+}
+
+.VPLocalSearchBox .shell {
+  border-radius: var(--ktproto-shape-l) !important;
+}
+
+.DocSearch-Button,
+.VPNavBarSearchButton {
+  border-radius: 999px !important;
+}
+
+::selection {
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+
+/* the hero's code card: what using the library looks like */
+.ktproto-hero-code {
+  margin: 0 auto;
+  width: 100%;
+  max-width: 520px;
+  border-radius: var(--ktproto-shape-l);
+  background: var(--md-sys-color-surface-container-high);
+  padding: 16px 0 20px;
+  text-align: left;
+}
+
+.ktproto-hero-code figcaption {
+  padding: 0 24px 12px;
+  font: 500 13px/20px var(--vp-font-family-mono);
+  color: var(--md-sys-color-on-surface-variant);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.ktproto-hero-code pre {
+  margin: 0;
+  padding: 16px 24px 0;
+  overflow-x: auto;
+  font: 400 12.5px/22px var(--vp-font-family-mono);
+  color: var(--md-sys-color-on-surface);
+}
+
+.ktproto-hero-code .k { color: var(--md-sys-color-tertiary); }
+.ktproto-hero-code .t { color: var(--md-sys-color-primary); }
+.ktproto-hero-code .f { color: var(--md-sys-color-on-surface-variant); font-style: normal; }
+.ktproto-hero-code .s { color: var(--md-sys-color-on-tertiary-container); }
+.dark .ktproto-hero-code .s { color: var(--md-sys-color-tertiary-fixed-dim); }
+
+.VPHero.has-image .image-container {
+  height: auto;
+  transform: none;
+}
+
+.VPHero .image-bg {
+  display: none;
+}
+
+@media (max-width: 959px) {
+  .VPHero .image {
+    display: none;
+  }
+
+  .VPHero.has-image .container {
+    text-align: left;
+  }
+
+  .VPHero.has-image .actions {
+    justify-content: flex-start;
+  }
+
+  .VPHero.has-image .tagline,
+  .VPHero.has-image .text {
+    margin-left: 0;
+  }
+}

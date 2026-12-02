@@ -1,5 +1,6 @@
 plugins {
     id("ktproto.coverage")
+    id("ktproto.docs")
 }
 
 dependencies {
