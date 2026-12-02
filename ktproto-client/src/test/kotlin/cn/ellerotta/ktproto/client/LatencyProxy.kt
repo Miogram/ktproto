@@ -13,8 +13,7 @@ import kotlin.concurrent.thread
 /**
  * a tcp proxy in front of [targetPort] that delivers every chunk [oneWayMillis] late in each
  * direction, so a round trip costs twice that like on a real network; [blackhole] makes the open
- * connections drop everything without closing, like a network that went away under them, [dropLastOnItsNextWrite] only the
- * newest one from its next write, like a vpn that dropped one flow, [dropLinks] closes them, and
+ * connections drop everything without closing, like a network that went away under them, [dropLinks] closes them, and
  * [refuse] closes new connections at once, like a vpn that accepts a connect and has no route behind it, [refuseNext] only
  * the next ones, and [blackholeNew] takes new ones and lets nothing through them, like a throttling network.
  * [upBytesPerSecond] caps what all its connections together deliver toward the server, like a slow mobile uplink;
@@ -219,14 +218,6 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
         links.forEach { it.dead = true }
     }
 
-    /**
-     * from the next bytes the client writes on the open connection accepted last, it delivers nothing more in either
-     * direction and stays open: one flow that a vpn or a nat dropped as a call went out, while the others go on
-     */
-    fun dropLastOnItsNextWrite() {
-        links.lastOrNull { it.open }?.dropOnWrite = true
-    }
-
     /** closes the open connections, as a network path that ended them; new ones are taken as before */
     fun dropLinks() {
         links.forEach { it.close() }
@@ -240,7 +231,6 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
 
     private inner class Link(private val client: Socket, val upstream: Socket) {
         @Volatile var dead = false
-        @Volatile var dropOnWrite = false
         @Volatile var answered = false
         val upDelivered = AtomicLong()
         val open: Boolean get() = !client.isClosed && !upstream.isClosed
@@ -260,7 +250,6 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
                         val read = from.getInputStream().read(buffer)
                         if (read < 0) break
                         val at = System.nanoTime() / 1_000_000 + oneWayMillis
-                        if (dropOnWrite && from === client) dead = true
                         if (dead) continue
                         if (shared) upQueue.put(Chunk(this, at, buffer.copyOf(read))) else queue.put(at to buffer.copyOf(read))
                     }

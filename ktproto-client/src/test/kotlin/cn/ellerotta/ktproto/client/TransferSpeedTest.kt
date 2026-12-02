@@ -2,12 +2,14 @@ package cn.ellerotta.ktproto.client
 
 import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
+import cn.ellerotta.ktproto.api.functions.upload.GetFile
 import cn.ellerotta.ktproto.api.types.CodeSettings
 import cn.ellerotta.ktproto.api.types.DcOption
 import cn.ellerotta.ktproto.api.types.InputDocumentFileLocation
 import cn.ellerotta.ktproto.api.types.InputFileBig
 import cn.ellerotta.ktproto.api.types.auth.SentCode
 import cn.ellerotta.ktproto.session.DcAddress
+import cn.ellerotta.ktproto.session.ProtocolLogger
 import cn.ellerotta.ktproto.session.SessionConfig
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
@@ -18,12 +20,14 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.util.Collections
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlin.test.fail
 
 /**
  * how fast a 50 mb file goes down and up over a network where a part takes half a second from
@@ -38,6 +42,7 @@ class TransferSpeedTest {
     private fun test(
         fileSize: Int = 1024,
         oneWayMillis: Long = ONE_WAY_MILLIS,
+        log: MutableList<String>? = null,
         block: suspend CoroutineScope.(FakeCluster, TelegramClient, List<LatencyProxy>) -> Unit,
     ) = runBlocking {
         FakeCluster(fileSize = fileSize).use { cluster ->
@@ -54,6 +59,7 @@ class TransferSpeedTest {
                             dcs = cluster.servers.zip(proxies).map { (server, proxy) -> DcAddress(server.dcId, "127.0.0.1", proxy.port, test = true) },
                             serverKeys = listOf(FakeServerKey.shared.publicKey),
                             session = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100),
+                            logger = log?.let { lines -> ProtocolLogger { line -> lines += "${System.nanoTime() / 1_000_000} $line" } },
                         ),
                     )
                     client.connect()
@@ -148,27 +154,35 @@ class TransferSpeedTest {
     }
 
     @Test
-    fun aDownloadSessionWhoseConnectionDiesIsDialedAgainWhileTheOthersBringTheirParts() = test(fileSize = 16 * MB, oneWayMillis = 100) { cluster, client, proxies ->
-        // a tester's vpn on wifi: a call went out on two download sessions and nothing came back on their connections for
-        // 70 s, while the main session's new connection and another download session got answers within a second. a file
-        // session waited up to 60 s on such a connection, and the file waited for the parts on it
-        val size = cluster.fileBytes.size.toLong()
-        val proxy = proxies[cluster.servers.indexOfFirst { it.dcId == 2 }]
-        proxies.forEach { it.downBytesPerSecond = 20_000_000L / 8 }
-        var downloaded = 0L
-        var droppedAt = 0L
-        client.downloadFile(location, dcId = 2, size = size).collect { part ->
-            downloaded += part.bytes.size
-            if (droppedAt == 0L && downloaded >= 2 * MB) {
-                droppedAt = System.nanoTime()
-                proxy.dropLastOnItsNextWrite()
+    fun aDownloadSessionWhoseConnectionDiesIsDialedAgainWhileTheOthersBringTheirParts() {
+        val log = Collections.synchronizedList(ArrayList<String>())
+        test(fileSize = 16 * MB, oneWayMillis = 100, log = log) { cluster, client, proxies ->
+            // a tester's vpn on wifi: a call went out on two download sessions and nothing came back on their connections
+            // for 70 s, while the main session's new connection and another download session got answers within a second.
+            // a file session waited up to 60 s on such a connection, and the file waited for the parts on it
+            val size = cluster.fileBytes.size.toLong()
+            val server = cluster.servers.first { it.dcId == 2 }
+            proxies.forEach { it.downBytesPerSecond = 20_000_000L / 8 }
+            var downloaded = 0L
+            var droppedAt = 0L
+            client.downloadFile(location, dcId = 2, size = size).collect { part ->
+                downloaded += part.bytes.size
+                if (droppedAt == 0L && downloaded >= 2 * MB) {
+                    droppedAt = System.nanoTime()
+                    // the connection that carries the next upload.getFile delivers nothing more from that call on
+                    server.behaviour.silenceOnNextRpc = GetFile.CONSTRUCTOR_ID
+                }
+            }
+            val millis = (System.nanoTime() - droppedAt) / 1_000_000
+            report("download after one of its connections died", size - 2 * MB, millis, 200)
+            assertEquals(size, downloaded)
+            assertTrue("connection gone silent" in server.events, "no connection went silent")
+            // 14 mb at 2.5 mb/s take 5.6 s; the dead connection goes at the 4 s answer timeout, not after 60 s
+            if (millis >= 20_000) {
+                val lines = synchronized(log) { log.filter { line -> listOf("quick ack", "msgs_ack", "msg_container", "result File", "-> GetFile").none { it in line } } }
+                fail("the rest of the download took $millis ms after a connection died, from ${droppedAt / 1_000_000}:\n${lines.joinToString("\n")}")
             }
         }
-        val millis = (System.nanoTime() - droppedAt) / 1_000_000
-        report("download after one of its connections died, ${proxy.accepted} connections", size - 2 * MB, millis, 200)
-        assertEquals(size, downloaded)
-        // 14 mb at 2.5 mb/s take 5.6 s; the dead connection goes at the 4 s answer timeout, not after 60 s
-        assertTrue(millis < 20_000, "the rest of the download took $millis ms after a connection died")
     }
 
     private companion object {

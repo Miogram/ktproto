@@ -75,6 +75,13 @@ public class SessionBehaviour {
     /** run the next rpc and lose its answer on the way, as on a connection that died: it is kept for a duplicate of the call */
     @Volatile public var loseNextAnswer: Boolean = false
 
+    /**
+     * the connection whose next payload carries an rpc of this constructor number (bare, or bare in a container) goes
+     * silent: it neither quick-acks, runs nor answers that payload, sends nothing more, pushes included, and reads on
+     * without answering, its socket left open, as a flow a vpn dropped as the call went out; 0 for none
+     */
+    @Volatile public var silenceOnNextRpc: Int = 0
+
     /** wrap rpc results in `gzip_packed` */
     @Volatile public var gzipResults: Boolean = false
 
@@ -142,6 +149,7 @@ internal class ServerConnection(
     }
 
     private suspend fun sendEncrypted(vararg messages: Outgoing) {
+        if (silent) return
         val key = authKey ?: return
         val session = sessionId ?: return
         val (messageId, seqNo, body) = if (messages.size == 1) {
@@ -184,7 +192,11 @@ internal class ServerConnection(
     // set once the connection ended: an answer computed after it waits for the session's next connection
     @Volatile var closed = false
 
+    // set by [SessionBehaviour.silenceOnNextRpc]: nothing goes out on this connection any more and what comes in is dropped
+    @Volatile private var silent = false
+
     suspend fun onEncrypted(payload: ByteArray, quickAck: Boolean = false) {
+        if (silent) return
         if (server.behaviour.notFoundOnce) {
             server.behaviour.notFoundOnce = false
             server.events += "transport error -404 once"
@@ -205,6 +217,11 @@ internal class ServerConnection(
             return
         }
         server.largestMessageBytes.accumulateAndGet(message.body.size) { a, b -> maxOf(a, b) }
+        if (goesSilent(message.body)) {
+            silent = true
+            server.events += "connection gone silent"
+            return
+        }
         authKey = key
         if (sessionId != message.sessionId) {
             sessionId = message.sessionId
@@ -242,6 +259,31 @@ internal class ServerConnection(
             sendLock.withLock { transport.sendQuickAck(message.quickAckToken) }
         }
         handleMessage(message.messageId, message.seqNo, message.body)
+    }
+
+    /** whether [body] carries the rpc [SessionBehaviour.silenceOnNextRpc] names, taking it so one connection goes silent */
+    private fun goesSilent(body: ByteArray): Boolean {
+        val behaviour = server.behaviour
+        val id = behaviour.silenceOnNextRpc
+        if (id == 0) return false
+        val reader = TlReader(body)
+        val carries = if (reader.peekInt() != MSG_CONTAINER) {
+            reader.peekInt() == id
+        } else {
+            reader.readInt()
+            var found = false
+            repeat(reader.readInt()) {
+                reader.readLong()
+                reader.readInt()
+                val inner = reader.readRaw(reader.readInt())
+                if (inner.size >= 4 && TlReader(inner).peekInt() == id) found = true
+            }
+            found
+        }
+        if (!carries) return false
+        return synchronized(behaviour) {
+            (behaviour.silenceOnNextRpc == id).also { if (it) behaviour.silenceOnNextRpc = 0 }
+        }
     }
 
     private suspend fun badMessage(messageId: Long, seqNo: Int, code: Int) {

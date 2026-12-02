@@ -15,7 +15,8 @@
   session straight to `stall` at the deadline, even with the next part's bytes coming in. pushes alone still do not extend
   it, so a stalled uplink under a downlink of pushes is found as in 0224
 - testing: `LatencyProxy.downBytes`, the bytes delivered toward the client, to count what came down twice, and
-  `dropLastOnItsNextWrite`, one connection that delivers nothing from the next bytes the client writes on it
+  `SessionBehaviour.silenceOnNextRpc`: the connection whose next payload carries that rpc takes it without a quick ack,
+  runs and answers nothing, sends nothing more and stays open, a flow dropped as the call went out
 
 (0229 is the prebuilt libraries and documentation site, `build/publish`)
 
@@ -168,12 +169,22 @@ miogram c359b43ef against the busy connection part (its included build, on the b
 SUCCESSFUL in 4m 23s`, `FileDownloadTest` 11, `MusicBackgroundTest` 3, `MediaStreamTest` 3, 0 failed; the same against
 both parts after the rebase: 11, 3 and 3, 0 failed
 
+the dead connection test first dropped the newest proxy connection of dc 2 at the next bytes its session wrote, which
+could be an ack alone: then no ping waited for its pong and only the 30 s rule ended the connection (the 33 s run above).
+the fake server now takes the drop at a payload that carries an `upload.getFile` (`silenceOnNextRpc`), as in the tester's
+log, and the test prints the protocol log when it fails. on the build pc while it ran other builds, 10 runs of it alone:
+9284, 9831, 9574, 9483, 9335, 9606, 9621, 7048, 9451 and 9339 ms, 10 passed; `:ktproto-session:test :ktproto-client:test`
+once: session 111, 0 failed; client 326, 1 failed (9344 ms for this test), `DownloadTest.aMediaAddressThatWorksBetweenSilentConnectionsKeepsTheFileSessions`
+(`every file connection went to the media address ==> expected: <11> but was: <12>`), the test journal 0224 saw fail
+once in a full run on its own branch; 5 runs of it alone after: 5 passed
+
 ## left
 
 - the calls moved to a second connection after a real stall are those the server did not quick-ack; on a busy downlink
   their quick acks may still be queued behind parts, so a download session that does stall can still get a part twice
 - a session's `srtt` comes from pongs that may wait behind its own answers; the extension above makes that matter less, the
   wait itself still starts from the floor on a fresh download session
-- a file session whose connection dies with parts out and no call after (no ping waiting for its pong) is still only
-  found by the 30 s rule for a connection that receives nothing; `aDownloadSessionWhoseConnectionDiesIsDialedAgain…`
-  took 33 s once in 9 runs, probably so
+- a file session whose connection dies with parts out and no call after (no ping waiting for its pong) is still found
+  only by the 30 s rule for a connection that receives nothing, as in 0.2.7. a ping when calls are out and nothing came
+  for an answer timeout would find it in about 8 s, but on a slow uplink that ping queues behind a part and its stall
+  could close an upload connection mid-part, so it needs its own look at the upload tests
