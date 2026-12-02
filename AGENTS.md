@@ -190,6 +190,9 @@ every change updates, in the same commit:
 
 ## known traps
 
+- the jvm modules run on android 12 (api 31) up: a java api newer than that compiles against the jdk and throws
+  `NoSuchMethodError` or `NoSuchFieldError` on the phone (`BigInteger.TWO` is api 33, journal 0232). `animalsnifferMain`
+  in `check` fails on it (journal 0233); the app's lint does not see these modules
 - the auth key page and the schema disagree on `string` vs `bytes` and on `Server_DH_Params`;
   the schema wins (NOTES, "spec discrepancies")
 - the test dc addresses and test rsa key are not on core.telegram.org; they come from tdlib and

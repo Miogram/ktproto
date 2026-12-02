@@ -24,6 +24,10 @@ if (project.name.startsWith("ktproto-")) {
         configure(KotlinJvm(JavadocJar.Dokka("dokkaGeneratePublicationHtml"), SourcesJar.Sources()))
     }
     StrippedSources.jvm(project)
+    apply(plugin = "ru.vyarus.animalsniffer")
+    dependencies {
+        "signature"(variantOf(libs.findLibrary("gummy-bears-api31").get()) { artifactType("signature") })
+    }
 }
 
 kotlin {

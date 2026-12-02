@@ -8,6 +8,7 @@ dependencies {
     implementation(libs.kover.gradle.plugin)
     implementation(libs.dokka.gradle.plugin)
     implementation(libs.maven.publish.gradle.plugin)
+    implementation(libs.animalsniffer.gradle.plugin)
     testImplementation(kotlin("test"))
 }
 
