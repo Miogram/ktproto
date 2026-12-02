@@ -118,6 +118,40 @@ class SessionCloseTest {
     }
 
     @Test
+    fun aConnectionWhoseReaderHadNotStartedWhenTheSessionClosedIsStillReadToItsEnd() = test {
+        // the loop reads each connection in a coroutine of its own (journal 0224); a session closed before that coroutine
+        // ran cancelled it unstarted, so the connection's end was never read nor reported. on a loaded build pc that was
+        // most iterations of closeWhileTheLoopReportsItsDroppedConnectionLetsNothingEscape (journal 0231). one thread runs
+        // the session here, held while the loop starts the reader, so the close is taken before the reader can run
+        val executor = Executors.newSingleThreadExecutor()
+        val held = java.util.concurrent.CountDownLatch(1)
+        val dialed = CompletableDeferred<Unit>()
+        val connection = BlockingConnection()
+        try {
+            val session = MtProtoSession(
+                AuthKey(random.bytes(256)), 0L, MessageIdGenerator(), random,
+                {
+                    // signalled from the held task, so the loop's own continuation after the connect is queued ahead of the close
+                    executor.execute {
+                        dialed.complete(Unit)
+                        held.await()
+                    }
+                    MtProtoTransport.wrap(connection, TransportCodec.Intermediate())
+                },
+                SessionConfig(fetchFutureSalts = false), dispatcher = executor.asCoroutineDispatcher(),
+            ).also { it.start() }
+            withTimeout(5_000) { dialed.await() }
+            session.close()
+            held.countDown()
+            assertNotNull(withTimeoutOrNull(5_000) { connection.readFailed.await() }, "the connection's reader never ran")
+            assertTrue(connection.closed.isCompleted)
+        } finally {
+            held.countDown()
+            executor.shutdown()
+        }
+    }
+
+    @Test
     fun aConnectionOpenedAfterCloseIsClosed() = test {
         val connection = BlockingConnection()
         val connecting = CompletableDeferred<Unit>()

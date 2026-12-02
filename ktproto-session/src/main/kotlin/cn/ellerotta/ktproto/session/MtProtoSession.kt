@@ -38,7 +38,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -674,9 +676,14 @@ public class MtProtoSession(
         }
     }
 
-    /** reads [t] in a coroutine of its own until it ends */
+    /**
+     * reads [t] in a coroutine of its own until it ends. it starts even when the session closes first ([CoroutineStart.ATOMIC]):
+     * cancelled unstarted, the connection's end was never read, closed nor handed back ([release]) by its reader (journal 0231)
+     */
+    // ATOMIC is a delicate api: a coroutine started so runs its body even when cancelled first, which is the point here
+    @OptIn(DelicateCoroutinesApi::class)
     private fun startReading(t: MtProtoTransport, id: Int): Reading =
-        Reading(t, id, System.nanoTime(), scope.async { read(t, id) })
+        Reading(t, id, System.nanoTime(), scope.async(start = CoroutineStart.ATOMIC) { read(t, id) })
 
     /** hands every frame of [t] to the actor; the end, with a failure, goes to the actor too */
     private suspend fun read(t: MtProtoTransport, id: Int): ReadEnd {

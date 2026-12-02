@@ -308,7 +308,9 @@ exits with status 1 if anything failed
 - `SessionCloseTest`: closing a session while its connection loop is busy, against fake
   connections: 600 sessions whose loop reports the connection the shutdown closed 0 to 4 µs
   after the close (before the event channel closes, between that and the cancellation of the
-  scope, after both) let no exception reach the uncaught exception handler; with reads and a
+  scope, after both) let no exception reach the uncaught exception handler; a session closed
+  while its one thread is held, before the reader of its new connection ran, still reads that
+  connection to its end (journal 0231); with reads and a
   connect that cancellation does not end, like those of a socket, a connection whose connect
   ends after `close` is closed, and `close` during a temporary key exchange closes its
   connection, fails the pending call with `SessionClosedException` and leaves the state `Closed`;
