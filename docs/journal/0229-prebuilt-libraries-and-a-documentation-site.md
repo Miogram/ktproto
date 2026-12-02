@@ -88,9 +88,39 @@ BUILD SUCCESSFUL in 8m 24s, build/docs-site 189 mb
 
 python3 scripts/mirror_tool.py selftest
 24 cases pass
+
+on the build pc (the worktree synced to ~/macrun, other builds of the pc running before and after):
+
+./gradlew build :koverXmlReport :koverVerify :samples:r8-probe:assembleRelease :samples:r8-probe:assembleDebug --continue
+docs-samples (testDebugUnitTest)              tests    17  skipped   0  failed   0
+ktproto-android (testDebugUnitTest)           tests     9  skipped   0  failed   0
+ktproto-api (test)                            tests    24  skipped   0  failed   0
+ktproto-client (test)                         tests   324  skipped   0  failed   1
+ktproto-core (test)                           tests    36  skipped   0  failed   0
+ktproto-crypto (test)                         tests    45  skipped   0  failed   0
+ktproto-mtproto (test)                        tests    10  skipped   0  failed   0
+ktproto-secret (test)                         tests     7  skipped   0  failed   0
+ktproto-session (test)                        tests   111  skipped   0  failed   2
+ktproto-testing (test)                        tests    12  skipped   0  failed   0
+ktproto-transport (test)                      tests    33  skipped   0  failed   0
+the three failures are timing tests (DownloadTest.aMediaAddressThatWorksBetweenSilentConnectionsKeepsTheFileSessions,
+SessionCloseTest.closeWhileTheLoopReportsItsDroppedConnectionLetsNothingEscape, FakeServerSessionTest.reconnectNowSkipsTheBackoff);
+an earlier run failed DownloadTest.fileMigrationMidDownloadMovesTheWorkers instead of the last one
+
+scripts/tree-shaking-report.py (after that run's :samples:r8-probe:assembleRelease)
+tree shaking: ok; api classes kept by r8: 134 of 5307, dex size release 431,284 bytes, debug 13,372,404 bytes
+
+on the mac, the same classes of this branch:
+./gradlew :ktproto-session:test --tests '*SessionCloseTest*' --tests '*FakeServerSessionTest*'
+BUILD SUCCESSFUL in 3m (SessionCloseTest 4 tests, FakeServerSessionTest 54, 0 failed)
+./gradlew :ktproto-client:test --tests '*DownloadTest*'
+BUILD SUCCESSFUL in 1m 13s (48 tests, 0 failed)
 ```
 
 ## left
+
+- timing tests of the session and the client fail now and then on the loaded build pc (see verification), with no
+  code of theirs changed here; they pass on the mac
 
 - the repository is private: maven central and jitpack wait until the owner makes it public (namespace
   `cn.ellerotta`, `am.miogr` or `io.github.miogram`, a portal token, a signing key, the secrets, then
