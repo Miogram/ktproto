@@ -20,8 +20,9 @@ kotlin {
 }
 
 dependencies {
-    implementation("cn.ellerotta.ktproto:ktproto-client:$ktproto")
-    implementation("cn.ellerotta.ktproto:ktproto-testing:$ktproto")
+    implementation(platform("cn.ellerotta.ktproto:ktproto-bom:$ktproto"))
+    implementation("cn.ellerotta.ktproto:ktproto-client")
+    implementation("cn.ellerotta.ktproto:ktproto-testing")
 }
 
 application {

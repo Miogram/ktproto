@@ -1,6 +1,9 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
-
 # ktproto
+
+[![licence: gpl-3.0-only](https://img.shields.io/badge/licence-GPL--3.0--only-475d92)](LICENSE)
+[![tl layer 229](https://img.shields.io/badge/tl%20layer-229-535e78)](https://core.telegram.org/schema)
+[![android minSdk 31](https://img.shields.io/badge/android-minSdk%2031-535e78)](ktproto-android)
+[![jvm 17](https://img.shields.io/badge/jvm-17-535e78)](#install)
 
 a pure kotlin implementation of telegram's [mtproto 2.0](https://core.telegram.org/mtproto)
 for android (minSdk 31), built to be tree-shakeable
@@ -58,7 +61,8 @@ for android (minSdk 31), built to be tree-shakeable
 | `ktproto-session` | auth key exchange, encrypted session |
 | `ktproto-client` | `TelegramClient`, storage, updates, peer cache, downloads, secret chats |
 | `ktproto-android` | android library with device config, session and peer storage and a network watcher |
-| `ktproto-testing` | fake server and test fixtures |
+| `ktproto-testing` | fake telegram dcs on loopback for the tests of ktproto and of apps built on it |
+| `ktproto-bom` | bill of materials: one version for every module |
 
 see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/PROTOCOL.md](docs/PROTOCOL.md)
 
@@ -73,28 +77,45 @@ scripts/check-all.sh            # everything: coverage, r8 proof, integration te
 
 ## install
 
-every `ktproto-*` module publishes to maven local (`./gradlew publishToMavenLocal`, jar or aar,
-sources jar, pom); add `mavenLocal()` for the group `cn.ellerotta.ktproto` only and depend on
-`cn.ellerotta.ktproto:ktproto-android:0.4.7` (or `ktproto-client` on the jvm,
-`ktproto-testing` for the fake dcs). the project is not on maven central, so without the filter
-anyone who publishes that group there, or anything else in `~/.m2`, could be picked up:
+the artifacts are on the forgejo maven registry `https://git.miogr.am/api/packages/Miogram/maven` and on github
+packages `https://maven.pkg.github.com/Miogram/ktproto`; both need a read token while the repository is private
+(`ktprotoUsername` and `ktprotoPassword` in `~/.gradle/gradle.properties`). the bom `ktproto-bom` gives every
+module one version:
 
 ```kotlin
-// settings.gradle.kts of your app
+// settings.gradle.kts
 dependencyResolutionManagement {
     repositories {
         exclusiveContent {
-            forRepository { mavenLocal() }
+            forRepository {
+                maven("https://git.miogr.am/api/packages/Miogram/maven") {
+                    name = "ktproto"
+                    credentials(PasswordCredentials::class)
+                }
+            }
             filter { includeGroup("cn.ellerotta.ktproto") }
         }
         google()
         mavenCentral()
     }
 }
+
+// build.gradle.kts
+dependencies {
+    implementation(platform("cn.ellerotta.ktproto:ktproto-bom:0.4.7"))
+    implementation("cn.ellerotta.ktproto:ktproto-android")     // ktproto-client on the jvm
+    testImplementation("cn.ellerotta.ktproto:ktproto-testing")  // fake dcs for your tests
+}
 ```
 
-`scripts/check-published.sh` builds `samples/maven-consumer` (with the same filter) against the
-published artifacts only. or use it as an included build:
+every module ships a sources jar (without comments), a javadoc jar (dokka html), a pom with licence and scm, and
+gradle module metadata; `ktproto-android` is the release aar. the guide `docs-site/guide/installation.md` has the
+version catalog, the github packages variant and what changes once the repository is public (maven central,
+jitpack); `docs-site/guide/publishing.md` how a release is published.
+
+`./gradlew publishToMavenLocal` puts every artifact into `~/.m2`, and `scripts/check-published.sh` builds
+`samples/maven-consumer` against the published artifacts only (through the bom, with `mavenLocal()` filtered to
+the group). or use ktproto as an included build:
 
 ```kotlin
 // settings.gradle.kts of your app
@@ -177,3 +198,11 @@ a complete compose app using the library lives in the separate Miogram repositor
 - [docs/10-11-sec-audit.md](docs/10-11-sec-audit.md): open findings of the security review of 10 november 2026
 - [docs/decisions](docs/decisions), [docs/journal](docs/journal)
 - [CHANGELOG.md](CHANGELOG.md)
+
+## licence
+
+ktproto is free software under the [gnu general public license, version 3 only](LICENSE) (`GPL-3.0-only`). an
+app that ships ktproto is a combined work and must be distributed under terms compatible with the gpl version 3,
+with its corresponding source. code under the gpl version 2 "or later" may be combined with it (used under
+version 3); code under "gpl version 2 only" may not
+

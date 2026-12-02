@@ -1,0 +1,165 @@
+/* the api reference in the guides' look: miogram's m3 colour roles and google sans flex */
+@font-face {
+  font-family: "Google Sans Flex";
+  src: url("../images/GoogleSansFlex.woff2") format("woff2");
+  font-weight: 100 1000;
+  font-display: swap;
+}
+
+:root {
+  --default-font-family: "Google Sans Flex", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --default-monospace-font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --dokka-logo-image-url: none;
+  --dokka-logo-width: 0px;
+  --dokka-logo-height: 0px;
+  --background-color: var(--md-sys-color-surface);
+  --default-font-color: var(--md-sys-color-on-surface);
+  --header-font-color: var(--md-sys-color-on-surface);
+  --default-gray: var(--md-sys-color-surface-container);
+  --default-white: var(--md-sys-color-surface);
+  --color-dark: var(--md-sys-color-on-surface);
+  --border-color: var(--md-sys-color-outline-variant);
+  --hover-link-color: var(--md-sys-color-primary);
+  --navigation-highlight-color: var(--md-sys-color-secondary-container);
+  --active-tab-border-color: var(--md-sys-color-primary);
+  --inactive-tab-border-color: var(--md-sys-color-outline-variant);
+  --active-section-color: var(--md-sys-color-primary);
+  --inactive-section-color: var(--md-sys-color-on-surface-variant);
+  --sidemenu-section-active-color: var(--md-sys-color-on-secondary-container);
+  --color-scrollbar: var(--md-sys-color-outline);
+  --color-scrollbar-track: var(--md-sys-color-surface-container);
+  --blockquote-background: var(--md-sys-color-surface-container);
+  --color-key-blue: var(--md-sys-color-primary);
+  --color-key-blue-hover: var(--md-sys-color-primary);
+  --toc-hover-color: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
+  --color-background-nav: var(--md-sys-color-surface-container);
+  --color-background-nav-dt: var(--md-sys-color-surface-container);
+  --color-background-page: var(--md-sys-color-surface);
+  --color-background-page-dt: var(--md-sys-color-surface);
+  --color-background: var(--md-sys-color-surface);
+  --color-text: var(--md-sys-color-on-surface);
+  --color-text-dt: var(--md-sys-color-on-surface);
+  --color-text-light: var(--md-sys-color-on-surface-variant);
+  --color-text-light-dt: var(--md-sys-color-on-surface-variant);
+  --color-cd-punctuation: var(--md-sys-color-on-surface-variant);
+  --color-cd-keyword: var(--md-sys-color-tertiary);
+  --color-cd-type: var(--md-sys-color-primary);
+  --color-w100: var(--md-sys-color-on-surface);
+  --font-family-default: var(--default-font-family);
+  --font-family-mono: var(--default-monospace-font-family);
+  --font-h1: 600 40px/48px var(--default-font-family);
+  --size-border-radius: 16px;
+}
+
+html,
+body {
+  background: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--default-font-family);
+  font-variation-settings: "ROND" 50;
+}
+
+.library-name--link::before {
+  display: none;
+}
+
+.library-name--link {
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface);
+}
+
+.navigation,
+.navigation-wrapper {
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface);
+}
+
+.sidebar,
+#leftColumn {
+  background: var(--md-sys-color-surface-container-low);
+}
+
+.toc--part[data-active] > .toc--row .toc--link,
+.toc--part[data-active] > .toc--row .toc--button,
+.toc--part[data-active] > .toc--row .toc--link:hover,
+.toc--part[data-active] > .toc--row .toc--button:hover,
+.toc--part[data-active] > .toc--row .toc--button ~ .toc--link:hover {
+  background: var(--md-sys-color-secondary-container) !important;
+  color: var(--md-sys-color-on-secondary-container) !important;
+  font-weight: 600;
+}
+
+#filter-section,
+.filter-section {
+  display: none !important;
+}
+
+.table {
+  border-radius: 16px;
+  overflow: hidden;
+}
+
+.navigation {
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.navigation-controls--btn,
+.navigation .search,
+#theme-toggle-button {
+  filter: none;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+h1, h2, h3, .cover h1 {
+  font-family: var(--default-font-family);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+a,
+a:visited,
+.main-content a:not([data-name]) {
+  color: var(--md-sys-color-primary);
+}
+
+.symbol,
+.sample-container,
+div.CodeMirror,
+pre code,
+.monospace,
+code.block {
+  background: var(--md-sys-color-surface-container) !important;
+  color: var(--md-sys-color-on-surface);
+  border-radius: 16px;
+}
+
+code:not(.block) {
+  background: var(--md-sys-color-surface-container-high);
+  border-radius: 6px;
+  padding: 0 4px;
+}
+
+.tabs-section-body .table-row,
+.table-row {
+  border-color: var(--md-sys-color-outline-variant);
+}
+
+.tabs-section > .section-tab[data-active],
+.platform-hinted > .platform-bookmarks-row > .platform-bookmark[data-active] {
+  border-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-primary);
+}
+
+.footer {
+  background: var(--md-sys-color-surface-container-low);
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.footer a {
+  color: var(--md-sys-color-primary);
+}
+
+.token.keyword { color: var(--md-sys-color-tertiary); }
+.token.function { color: var(--md-sys-color-primary); }
+.token.string { color: var(--md-sys-color-on-tertiary-container); }
+.theme-dark .token.string { color: var(--md-sys-color-tertiary-fixed-dim); }

@@ -1,0 +1,19 @@
+ktproto
+Copyright @YEAR@ @AUTHOR@
+
+This program is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License as published by the Free Software Foundation, version 3 only (see
+LICENSE).
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+This product includes third-party material:
+
+- The TL schemas in schema/ (the Telegram API, the MTProto service and the end-to-end schemas),
+  as published by Telegram at https://core.telegram.org/schema; the generated classes of
+  ktproto-api, ktproto-mtproto and ktproto-secret are built from them.
+
+- Google Sans Flex (The Google Sans Flex Authors), docs-site/public/fonts, used by the
+  documentation site. SIL Open Font License 1.1, see docs-site/public/fonts/GoogleSansFlex-OFL.txt

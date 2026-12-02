@@ -1,26 +1,18 @@
+import cn.ellerotta.ktproto.build.publish.StrippedSources
+import com.vanniktech.maven.publish.AndroidSingleVariantLibrary
+import com.vanniktech.maven.publish.JavadocJar
+import com.vanniktech.maven.publish.MavenPublishBaseExtension
+import com.vanniktech.maven.publish.SourcesJar
+
 plugins {
     id("com.android.library")
-    `maven-publish`
 }
 
-extensions.configure<com.android.build.api.dsl.LibraryExtension> {
-    publishing {
-        singleVariant("release") {
-            withSourcesJar()
-        }
+if (project.name.startsWith("ktproto-")) {
+    apply(plugin = "ktproto.dokka")
+    apply(plugin = "ktproto.publishing")
+    extensions.configure<MavenPublishBaseExtension> {
+        configure(AndroidSingleVariantLibrary(JavadocJar.Dokka("dokkaGeneratePublicationHtml"), SourcesJar.Sources(), "release"))
     }
-}
-
-afterEvaluate {
-    publishing {
-        publications {
-            create<MavenPublication>("release") {
-                from(components["release"])
-                pom {
-                    name.set(project.name)
-                    description.set("ktproto for android: device config, keystore encrypted sessions and update state storage")
-                }
-            }
-        }
-    }
+    StrippedSources.android(project, "release")
 }

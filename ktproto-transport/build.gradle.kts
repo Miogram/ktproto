@@ -2,6 +2,8 @@ plugins {
     id("ktproto.kotlin-library")
 }
 
+description = "ktproto mtproto transports: abridged, intermediate and padded intermediate over tcp, obfuscation and mtproxy"
+
 dependencies {
     api(project(":ktproto-core"))
     implementation(project(":ktproto-crypto"))

@@ -2,6 +2,8 @@ plugins {
     id("ktproto.kotlin-library")
 }
 
+description = "ktproto session layer: auth key exchange with the security guidelines' checks, the encrypted mtproto 2.0 session and pfs"
+
 dependencies {
     api(project(":ktproto-core"))
     api(project(":ktproto-crypto"))

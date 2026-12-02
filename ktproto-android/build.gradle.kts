@@ -2,6 +2,8 @@ plugins {
     id("ktproto.android-library")
 }
 
+description = "ktproto for android: device config, keystore encrypted session, update, peer and secret chat storage, network watcher"
+
 android {
     namespace = "cn.ellerotta.ktproto.android"
     compileSdk = 37

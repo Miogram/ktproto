@@ -281,7 +281,7 @@ class KotlinGenerator(
 
     // the schema name for errors and logs; a wrapper (`invokeWithLayer`, `initConnection`) names the call it carries too
     private fun StringBuilder.methodMembers(f: TlCombinator) {
-        append("\n    override val methodName: kotlin.String get() = \"${f.name}\"\n")
+        append("\n    /** @suppress */\n    override val methodName: kotlin.String get() = \"${f.name}\"\n")
         val result = f.result as TlTypeRef.Named
         if (result.name !in f.typeParams) return
         val query = f.params.first { (it.type as? TlTypeRef.Bang)?.param == result.name }
@@ -409,7 +409,7 @@ class KotlinGenerator(
 
     private fun StringBuilder.equalsHashToString(className: String, typeArgs: String, fs: List<Field>, owner: TlCombinator) {
         val props = fs.filter { !it.isFlags }
-        append("\n    override fun equals(other: kotlin.Any?): kotlin.Boolean {\n")
+        append("\n    /** @suppress */\n    override fun equals(other: kotlin.Any?): kotlin.Boolean {\n")
         append("        if (this === other) return true\n")
         append("        if (other !is $className$typeArgs) return false\n")
         for (f in props) {
@@ -423,7 +423,7 @@ class KotlinGenerator(
             append("        if (!($cmp)) return false\n")
         }
         append("        return true\n    }\n")
-        append("\n    override fun hashCode(): kotlin.Int {\n")
+        append("\n    /** @suppress */\n    override fun hashCode(): kotlin.Int {\n")
         append("        var h = CONSTRUCTOR_ID\n")
         for (f in props) {
             val t = propertyType(f, owner)
@@ -436,7 +436,7 @@ class KotlinGenerator(
             append("        h = 31 * h + $hc\n")
         }
         append("        return h\n    }\n")
-        append("\n    override fun toString(): kotlin.String {\n")
+        append("\n    /** @suppress */\n    override fun toString(): kotlin.String {\n")
         append("        val sb = kotlin.text.StringBuilder(\"${className}(\")\n")
         props.forEachIndexed { i, f ->
             val sep = if (i == 0) "" else ", "
@@ -496,18 +496,18 @@ class KotlinGenerator(
         kdoc(c, kind)
         if (isObjectLike(c)) {
             append("public data object $className : $supertypes, TlDecoder<$className> {\n")
-                        append("    public const val CONSTRUCTOR_ID: kotlin.Int = ${c.id}\n\n")
-            append("    override val constructorId: kotlin.Int get() = CONSTRUCTOR_ID\n\n")
-            append("    override fun serializeBare(writer: TlWriter) {}\n")
+                        append("    /** @suppress */\n    public const val CONSTRUCTOR_ID: kotlin.Int = ${c.id}\n\n")
+            append("    /** @suppress */\n    override val constructorId: kotlin.Int get() = CONSTRUCTOR_ID\n\n")
+            append("    /** @suppress */\n    override fun serializeBare(writer: TlWriter) {}\n")
             if (resultType != null) {
-                append("\n    override fun decodeResult(reader: TlReader): $resultType = ${resultExpr(c)}\n")
+                append("\n    /** @suppress */\n    override fun decodeResult(reader: TlReader): $resultType = ${resultExpr(c)}\n")
                 methodMembers(c)
             }
-            append("\n    override fun decode(reader: TlReader): $className {\n")
+            append("\n    /** @suppress */\n    override fun decode(reader: TlReader): $className {\n")
             append("        reader.expectConstructor(CONSTRUCTOR_ID, \"${c.name}\")\n")
             append("        return this\n    }\n")
             append("\n")
-            append("    public fun decodeBare(@Suppress(\"UNUSED_PARAMETER\") reader: TlReader): $className = this\n")
+            append("    /** @suppress */\n    public fun decodeBare(@Suppress(\"UNUSED_PARAMETER\") reader: TlReader): $className = this\n")
             append("}\n\n")
             return
         }
@@ -526,23 +526,23 @@ class KotlinGenerator(
             append("    $modifier val ${f.name}: $t$default,\n")
         }
         append(") : $allSupertypes {\n")
-        append("    override val constructorId: kotlin.Int get() = CONSTRUCTOR_ID\n\n")
-        append("    override fun serializeBare(writer: TlWriter) {\n")
+        append("    /** @suppress */\n    override val constructorId: kotlin.Int get() = CONSTRUCTOR_ID\n\n")
+        append("    /** @suppress */\n    override fun serializeBare(writer: TlWriter) {\n")
         serializeBody(c, fs, "        ")
         append("    }\n")
         if (resultType != null) {
-            append("\n    override fun decodeResult(reader: TlReader): $resultType = ${resultExpr(c)}\n")
+            append("\n    /** @suppress */\n    override fun decodeResult(reader: TlReader): $resultType = ${resultExpr(c)}\n")
             methodMembers(c)
         }
         equalsHashToString(className, starArgs, fs, c)
         if (generic) {
             append("\n")
-            append("    public companion object {\n")
+            append("    /** @suppress */\n    public companion object {\n")
                         append("        public const val CONSTRUCTOR_ID: kotlin.Int = ${c.id}\n")
             append("    }\n")
         } else {
             append("\n")
-            append("    public companion object : TlDecoder<$className> {\n")
+            append("    /** @suppress */\n    public companion object : TlDecoder<$className> {\n")
                         append("        public const val CONSTRUCTOR_ID: kotlin.Int = ${c.id}\n\n")
             append("        override fun decode(reader: TlReader): $className {\n")
             append("            reader.expectConstructor(CONSTRUCTOR_ID, \"${c.name}\")\n")
@@ -629,7 +629,7 @@ class KotlinGenerator(
         append("/** tl type `$type`, see ${docLink("type", type)} */\n")
         append("public sealed interface $name : $runtimePackage.TlObject {\n")
         val decoder = if (recoverable != null) "$runtimePackage.TlRecoverableDecoder<$name>" else "TlDecoder<$name>"
-        append("    public companion object : $decoder {\n")
+        append("    /** @suppress */\n    public companion object : $decoder {\n")
         append("        override fun decode(reader: TlReader): $name = when (val id = reader.readInt()) {\n")
         for (c in constructors) {
             append("            ${constructorFq(c)}.CONSTRUCTOR_ID -> ${constructorFq(c)}.decodeBare(reader)\n")

@@ -183,7 +183,7 @@ ktproto-android (testDebugUnitTest)  tests  3  skipped 0  failed 0
 top-level api classes: 2589 generated, 76 kept, release dex 286,508 bytes
 ```
 
-## M17. publishing (maven local done)
+## M17. publishing (registries ready, journal 0229)
 
 ```
 ./gradlew publishToMavenLocal
@@ -194,6 +194,29 @@ ktproto-transport (jar, sources, pom, module)
 
 ./gradlew -p samples/maven-consumer run
 consumer ok: dc 2, user 2234
+```
+
+journal 0229, registries, poms, signing, bom:
+
+```
+./gradlew publishToMavenLocal -Pversion=0.4.7-publishtest --max-workers=2
+BUILD SUCCESSFUL in 6m 21s
+ktproto-android (aar), -api, -bom (pom, module), -client, -core, -crypto, -mtproto, -secret, -session, -testing,
+-transport: jar or aar, -sources.jar (no comments), -javadoc.jar (dokka), .pom (licence, developer, scm, issues),
+.module
+
+/tmp/ktproto-consumer (catalog, platform(ktproto-bom), maven local only for the group): ./gradlew run
+consumer ok: ktproto 0.4.7-publishtest-a2bbac6-dirty, layer 229, dc 2, user 2234
+```
+
+## M20. documentation site (journal 0229)
+
+```
+./gradlew docs --max-workers=2
+BUILD SUCCESSFUL in 8m 24s, build/docs-site 189 mb (guides and the api reference of ten modules)
+
+./gradlew :docs-samples:testDebugUnitTest
+tests 17 skipped 0 failed 0
 ```
 
 ## full check after M14 to M17 (2026-10-03)

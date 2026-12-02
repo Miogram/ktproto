@@ -1,0 +1,34 @@
+# paths left out of the public mirror by scripts/publish-mirror.sh
+# a leading / or a / inside anchors to the repository root, a trailing / matches directories only,
+# a plain name matches at any depth; * and ? are globs (fnmatch)
+
+/docs/
+/scripts/
+/.github/
+/.forgejo/
+/assets/
+/AGENTS.md
+/CHANGELOG.md
+README.md
+/schema/source.txt
+/samples/maven-consumer/
+journal/
+.claude/
+.cursor/
+.idea/
+.kotlin/
+.gradle/
+node_modules/
+CLAUDE.md
+local.properties
+google-services.json
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.gpg
+*.asc
+.DS_Store
+hs_err*
+*.hprof

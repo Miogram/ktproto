@@ -1,9 +1,13 @@
+import cn.ellerotta.ktproto.build.publish.StrippedSources
+import com.vanniktech.maven.publish.JavadocJar
+import com.vanniktech.maven.publish.KotlinJvm
+import com.vanniktech.maven.publish.MavenPublishBaseExtension
+import com.vanniktech.maven.publish.SourcesJar
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("org.jetbrains.kotlin.jvm")
     id("org.jetbrains.kotlinx.kover")
-    `maven-publish`
 }
 
 val libs = extensions.getByType<VersionCatalogsExtension>().named("libs")
@@ -11,21 +15,15 @@ val libs = extensions.getByType<VersionCatalogsExtension>().named("libs")
 java {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17
-    withSourcesJar()
 }
 
 if (project.name.startsWith("ktproto-")) {
-    publishing {
-        publications {
-            create<MavenPublication>("maven") {
-                from(components["java"])
-                pom {
-                    name.set(project.name)
-                    description.set("ktproto, a pure kotlin mtproto 2.0 implementation: ${project.name.removePrefix("ktproto-")}")
-                }
-            }
-        }
+    apply(plugin = "ktproto.dokka")
+    apply(plugin = "ktproto.publishing")
+    extensions.configure<MavenPublishBaseExtension> {
+        configure(KotlinJvm(JavadocJar.Dokka("dokkaGeneratePublicationHtml"), SourcesJar.Sources()))
     }
+    StrippedSources.jvm(project)
 }
 
 kotlin {

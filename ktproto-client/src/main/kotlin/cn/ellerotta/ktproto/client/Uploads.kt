@@ -44,7 +44,7 @@ public const val MAX_UPLOAD_PARTS: Int = 4000
 
 /**
  * at most this many parts of one file are in flight, and as many by default: 8 mb of 128 kb parts, what 16 parts of 512 kb
- * were before (journal 0196), so a fast path with a long round trip stays as fast. the uploads of a dc keep only what
+ * were before, so a fast path with a long round trip stays as fast. the uploads of a dc keep only what
  * their uplink carries in about two seconds in flight together ([Uplink])
  */
 public const val MAX_PARALLEL_UPLOADS: Int = 64

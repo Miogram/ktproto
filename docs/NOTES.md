@@ -239,10 +239,13 @@ see [decisions/](decisions/) for ADRs
 
 ## publishing
 
-- `maven-publish` lives in the convention plugins: `ktproto.kotlin-library` publishes the java
-  component with a sources jar for modules named `ktproto-*`, `ktproto.android-library`
-  publishes the release variant of the aar with sources. coordinates come from
-  `gradle.properties` (`group`, `version`)
+- publishing lives in the convention plugins `ktproto.publishing` (the vanniktech maven-publish plugin: poms from
+  the `POM_*` entries of `gradle.properties`, the description from each module's `description`, the repositories
+  `forgejo`, `githubPackages` and `staging`, maven central only with `ktproto.public=true`, signing only when
+  `signingInMemoryKey` is set) and `ktproto.dokka` (the javadoc jars and the api reference). `ktproto.kotlin-library`
+  publishes the java component of every `ktproto-*` module, `ktproto.android-library` the release variant of the
+  aar, `ktproto-bom` is a java platform. coordinates come from `gradle.properties` (`group`, `version`)
+- sources jars hold the sources without comments (`scripts/mirror_tool.py strip`), as the public mirror does
 - the generated tl sources are part of the `ktproto-api` and `ktproto-mtproto` sources jars
 - the library version is `version` in `gradle.properties` and nowhere else. `KtprotoVersion` is
   generated into `ktproto-core` by the `ktproto.version` convention plugin: `NAME` adds the
@@ -254,8 +257,9 @@ see [decisions/](decisions/) for ADRs
   generated, `cn.ellerotta.ktproto.api.LAYER` (core cannot depend on api)
 - `ClientConfig.appVersion` is the app's version in `initConnection`, not the library's: the
   default is `unknown`, `androidClientConfig` passes the package's `versionName`
-- the project is closed source: no license, no maven central (so no signing or javadoc jars);
-  the artifacts go to maven local or a private repository only
+- licence: gpl-3.0-only (the owner's decision of 2 december 2026, journal 0229), the text in `LICENSE` and in
+  every pom. the repository stays private for now, so the artifacts go to the forgejo registry and github
+  packages, both read with a token; maven central and jitpack wait for the repository to be public
 
 ## updates
 

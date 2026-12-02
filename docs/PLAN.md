@@ -159,8 +159,12 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
 
 - [x] `maven-publish` in the convention plugins, sources jars, the release aar
 - [x] a separate consumer build against maven local (`samples/maven-consumer`, `scripts/check-published.sh`)
-- [x] no maven central: the project is closed source, so no license, signing or javadoc jars;
-      artifacts stay in maven local or a private repository
+- [x] licence gpl-3.0-only, complete poms, sources (without comments) and dokka javadoc jars, signing with an
+      in-memory key, gradle module metadata, the bom `ktproto-bom` (journal 0229)
+- [x] repositories: maven local, staging directory, forgejo, github packages; maven central ready behind
+      `ktproto.public` (journal 0229)
+- [x] release workflow for tags `v*` in plain shell steps (`.github/workflows/publish.yml`, journal 0229)
+- [ ] maven central and jitpack: once the repository is public (namespace, secrets, `ktproto.public=true`)
 
 ## M19. layer 233 (not started, waiting for the go-ahead)
 
