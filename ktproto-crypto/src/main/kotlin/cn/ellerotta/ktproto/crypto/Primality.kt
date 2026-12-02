@@ -9,6 +9,9 @@ internal const val MILLER_RABIN_ROUNDS: Int = 64
 
 private val secureRandom by lazy { SecureRandom() }
 
+// not BigInteger.TWO: android has it only from api 33
+private val TWO = BigInteger.valueOf(2)
+
 private val SMALL_PRIMES = intArrayOf(
     2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97,
 ).map { BigInteger.valueOf(it.toLong()) }
@@ -37,7 +40,7 @@ internal fun millerRabin(n: BigInteger, rounds: Int = MILLER_RABIN_ROUNDS, rando
         do {
             a = BigInteger(n.bitLength(), random)
         } while (a > nMinusThree)
-        a = a.add(BigInteger.TWO)
+        a = a.add(TWO)
         var x = a.modPow(d, n)
         if (x == BigInteger.ONE || x == nMinusOne) return@repeat
         var witness = true
