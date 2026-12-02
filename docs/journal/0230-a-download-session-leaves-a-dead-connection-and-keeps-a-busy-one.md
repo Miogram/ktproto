@@ -145,6 +145,19 @@ green, with both parts, before the rebase on 2bab07c: `:ktproto-session:test :kt
 `BUILD SUCCESSFUL in 10m 42s`, session 111, transport 33, client 326 tests, 0 failed; the dead connection: `14336 KB in 9664
 ms`; the downloads together: `12595208 bytes received 12288 KB in 25402 ms`
 
+after the rebase on 2bab07c, the same three suites: session 111, transport 33, client 326 tests, 1 failed:
+`aDownloadSessionWhoseConnectionDiesIsDialedAgainWhileTheOthersBringTheirParts`, `the rest of the download took 32935 ms
+after a connection died` (bound 20 s). six runs of it alone right after, with the protocol log: 10489, 11309, 11201, 9999,
+9713 and 11132 ms, each with `nothing received 8001 ms after a call while the dc answers its other sessions, reconnecting`
+and `1 calls held since the stall go on connection 2` about 9 s after the drop. the slow run had no log; 33 s is the 30 s
+rule for a connection without a ping out (`no data for 30 s`), so the dropped write may have carried no call there (see
+left). `UploadPaceTest` and the photo stall in that run: 59.3 s, 273 kb, the read 0.49 s after the stall; 58.8 s,
+243,904 bytes
+
+100 mbit/s again, main a2bbac6 and the busy connection part one after the other, three times each: 2081, 2061, 2115 ms
+and 2096, 2120, 2231 ms (60 and 200 ms) on main, 2080, 2232, 2225 ms and 2103, 2293, 2305 ms with the change; no stall in
+either, the part's only work there is a flag set per message
+
 0224's numbers stay: its stall tests (`anUplinkStallMovesSmallCallsToANewConnectionWithinSeconds`,
 `aConnectionThatStillReceivesIsKeptWhileNoUplinkWorks`, `aFrameStillArrivingIsNoDeadConnection`, ...) pass, the photo of
 the tester's link (`aPhotoOverATwelveKilobyteUplinkGetsUpSoonAfterA36SecondStall`) took 58.8 s with 243,904 bytes up in
@@ -152,7 +165,8 @@ the tester's link (`aPhotoOverATwelveKilobyteUplinkGetsUpSoonAfterA36SecondStall
 
 miogram c359b43ef against the busy connection part (its included build, on the build pc): `:app:testSandboxDebugUnitTest --tests
 '*FileDownloadTest' --tests '*MusicBackgroundTest' :data:ktproto:testDebugUnitTest --tests '*MediaStreamTest'`: `BUILD
-SUCCESSFUL in 4m 23s`, `FileDownloadTest` 11, `MusicBackgroundTest` 3, `MediaStreamTest` 3, 0 failed
+SUCCESSFUL in 4m 23s`, `FileDownloadTest` 11, `MusicBackgroundTest` 3, `MediaStreamTest` 3, 0 failed; the same against
+both parts after the rebase: 11, 3 and 3, 0 failed
 
 ## left
 
@@ -160,3 +174,6 @@ SUCCESSFUL in 4m 23s`, `FileDownloadTest` 11, `MusicBackgroundTest` 3, `MediaStr
   their quick acks may still be queued behind parts, so a download session that does stall can still get a part twice
 - a session's `srtt` comes from pongs that may wait behind its own answers; the extension above makes that matter less, the
   wait itself still starts from the floor on a fresh download session
+- a file session whose connection dies with parts out and no call after (no ping waiting for its pong) is still only
+  found by the 30 s rule for a connection that receives nothing; `aDownloadSessionWhoseConnectionDiesIsDialedAgain…`
+  took 33 s once in 9 runs, probably so
