@@ -111,6 +111,10 @@ an earlier run failed DownloadTest.fileMigrationMidDownloadMovesTheWorkers inste
 scripts/tree-shaking-report.py (after that run's :samples:r8-probe:assembleRelease)
 tree shaking: ok; api classes kept by r8: 134 of 5307, dex size release 431,284 bytes, debug 13,372,404 bytes
 
+the app against this branch (a throwaway worktree of ../ktproto-poc with includeBuild of this one):
+./gradlew :app:compileProdDebugKotlin
+BUILD SUCCESSFUL in 5m 17s
+
 on the mac, the same classes of this branch:
 ./gradlew :ktproto-session:test --tests '*SessionCloseTest*' --tests '*FakeServerSessionTest*'
 BUILD SUCCESSFUL in 3m (SessionCloseTest 4 tests, FakeServerSessionTest 54, 0 failed)
@@ -120,8 +124,11 @@ BUILD SUCCESSFUL in 1m 13s (48 tests, 0 failed)
 
 ## left
 
-- timing tests of the session and the client fail now and then on the loaded build pc (see verification), with no
-  code of theirs changed here; they pass on the mac
+- timing tests of the session and the client fail now and then on the loaded build pc, the same before this change:
+  interleaved runs on the pc (load average about 12), `a2bbac6` against this branch, `--rerun`:
+  `SessionCloseTest` failed 4 of 5 on `a2bbac6` and 2 of 5 here (always `closeWhileTheLoopReportsItsDroppedConnectionLetsNothingEscape`);
+  `FakeServerSessionTest.reconnectNowSkipsTheBackoff` 0 of 3 on both; the two `DownloadTest` timing tests 0 of 3 on
+  `a2bbac6`, 1 of 3 here (`fileMigrationMidDownloadMovesTheWorkers`). a race of the tests, not of this change
 
 - the repository is private: maven central and jitpack wait until the owner makes it public (namespace
   `cn.ellerotta`, `am.miogr` or `io.github.miogram`, a portal token, a signing key, the secrets, then
