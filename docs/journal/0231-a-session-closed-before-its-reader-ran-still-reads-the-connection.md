@@ -49,7 +49,8 @@ session that closed, and this test closes none
 
 ## verification
 
-on the build pc, under its normal load, through a ktproto-only runner:
+on the build pc, under its normal load (load average 16 to 20 on 12 cpus during the runs after the rebase), through a
+ktproto-only runner:
 
 red, the new test and timing in the old one, on main 2bab07c:
 
@@ -62,9 +63,15 @@ closeWhileTheLoopReportsItsDroppedConnectionLetsNothingEscape FAILED (step 27 ab
 green with the fix, `SessionCloseTest` 5 runs: the 600-step test passed in all 5 (0.7 to 3.1 s); the new test failed in
 the 5th, when the close was taken before the loop had even started the reader (a race of the test thread with the rest
 of the connect on the session's thread). it now signals from the held task, which orders the loop's continuation ahead
-of the close; not run since. `ktproto-session` once: 112 tests, 1 failed,
+of the close. `ktproto-session` once: 112 tests, 1 failed,
 `FakeServerSessionTest.aCallTheServerDidNotConfirmIsResentAfterReconnect` (expects the server's "duplicate request,
 cached answer"; looked into below)
+
+the reordered test, red again on 2bab07c with only the test added: it failed with "the connection's reader never ran"
+(5.0 s), and the 600-step test timed out at 5 s in the same run
+
+after the rebase onto f573ab0, `SessionCloseTest` 10 runs (`--rerun` each): all 5 tests passed in all 10; the new test
+took 6 to 18 ms, the 600-step test 0.7 to 1.7 s
 
 `aCallTheServerDidNotConfirmIsResentAfterReconnect` as it was, alone, 5 runs each: 5 passed on 2bab07c and 5 on the
 branch before the rebase (55ebf5c). with the fake server held 300 ms after it sent the held answers (a change not
@@ -78,6 +85,14 @@ aCallTheServerDidNotConfirmIsResentAfterReconnectWaiting passed (0.58 s)
 
 the waiting test, after the rebase onto f573ab0, alone: 5 runs, 5 passed
 
+the suites once, after the rebase:
+
+```
+./gradlew -p ../ktproto :ktproto-session:test --rerun :ktproto-client:test --rerun :ktproto-transport:test --rerun --continue
+BUILD SUCCESSFUL in 10m 39s
+ktproto-session 112 tests, ktproto-client 326, ktproto-transport 33; none failed or skipped
+```
+
 ## left
 
-- run `SessionCloseTest` 5 times again with the reordered signal, and the session suite
+nothing
