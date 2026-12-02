@@ -8,6 +8,8 @@
 - `SessionCloseTest.aConnectionWhoseReaderHadNotStartedWhenTheSessionClosedIsStillReadToItsEnd`: one thread runs the
   session and is held from inside the connect until the test has closed the session, so the close is taken before the
   reader can run
+- `FakeServerSessionTest.aCallTheServerDidNotConfirmIsResentAfterReconnect` waits up to 5 s for the fake server's
+  `duplicate request, cached answer` instead of looking for it as soon as the call returned
 
 ## why
 
@@ -31,6 +33,15 @@ often. before 0224 the loop read the connection itself, already running, so a cl
 no wait on an answer timer or a reconnect backoff was involved: the hung iteration had no call out and its connection
 never failed
 
+`FakeServerSessionTest.aCallTheServerDidNotConfirmIsResentAfterReconnect` failed once in a session suite run on the
+build pc: the server had not logged `duplicate request, cached answer` when the test looked. that is older than this
+change. since journal 0224 the fake server keeps the answer of the connection it drops (`dropFirstAnswer`) for the
+session and sends it on the next connection as soon as the session's first message arrives there, before it reads that
+message, and the client's copy of the call, sent again under its msg_id, is in that very message. the held answer
+completes the call, and the test looked for the server's log of the copy while the server could still be on its way
+to it; on a loaded machine its thread is descheduled in between now and then. the reader's start mode matters only to a
+session that closed, and this test closes none
+
 ## based on
 
 - https://kotlinlang.org/api/kotlinx.coroutines/kotlinx-coroutines-core/kotlinx.coroutines/-coroutine-start/-a-t-o-m-i-c.html
@@ -53,9 +64,20 @@ the 5th, when the close was taken before the loop had even started the reader (a
 of the connect on the session's thread). it now signals from the held task, which orders the loop's continuation ahead
 of the close; not run since. `ktproto-session` once: 112 tests, 1 failed,
 `FakeServerSessionTest.aCallTheServerDidNotConfirmIsResentAfterReconnect` (expects the server's "duplicate request,
-cached answer"; not looked into)
+cached answer"; looked into below)
+
+`aCallTheServerDidNotConfirmIsResentAfterReconnect` as it was, alone, 5 runs each: 5 passed on 2bab07c and 5 on the
+branch before the rebase (55ebf5c). with the fake server held 300 ms after it sent the held answers (a change not
+kept), on 55ebf5c, the old test beside a copy that waits for the log:
+
+```
+./gradlew -p ../ktproto :ktproto-session:test --tests '*FakeServerSessionTest.aCallTheServerDidNotConfirmIsResentAfterReconnect*' --rerun
+aCallTheServerDidNotConfirmIsResentAfterReconnect FAILED (FakeServerSessionTest.kt:294, the log of the copy missing)
+aCallTheServerDidNotConfirmIsResentAfterReconnectWaiting passed (0.58 s)
+```
+
+the waiting test, after the rebase onto f573ab0, alone: 5 runs, 5 passed
 
 ## left
 
 - run `SessionCloseTest` 5 times again with the reordered signal, and the session suite
-- `aCallTheServerDidNotConfirmIsResentAfterReconnect` failed once in the suite run

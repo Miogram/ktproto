@@ -271,8 +271,9 @@ exits with status 1 if anything failed
   next silent connection is left within 16 s; a path that never answers keeps each connection 4, 6, 8 … 16 s and the main
   session dials again after the fixed first step, a file session (`fileSession`) after 100, 200, 400, 800 ms; quick acks:
   a part the server confirmed is not sent again after the connection drops (its answer comes on the next one, `answer
-  delivered on a later connection`), one it did not confirm (`quickAcks = false`) is, and a call answered 45 s late on a
-  live connection goes out once; a call the server confirmed on a connection that ended and answers late is asked about
+  delivered on a later connection`), one it did not confirm (`quickAcks = false`) is (the test waits for the server's
+  `duplicate request, cached answer`: the held answer goes out ahead of the copy, journal 0231), and a call answered 45 s
+  late on a live connection goes out once; a call the server confirmed on a connection that ended and answers late is asked about
   (`msgs_state_req`) and not sent again, one it confirmed and lost (`forgetNextRpc`) goes again once it says state 2,
   one whose answer was lost (`loseNextAnswer`) is answered within 5 s of a reconnect (state 4 +32 +64, sent again
   under its msg_id) instead of after `resendAfterMillis`;

@@ -289,9 +289,11 @@ class FakeServerSessionTest {
         server.behaviour.dropFirstAnswer = true
         val session = openSession(server, SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100))
         assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
-        // the request was executed once; the second delivery came from the server answer cache
+        // the server sends the answer it held for the session before it reads the copy that came with the session's first
+        // message on the new connection (journal 0224), so the call may return before the copy is answered (journal 0231)
+        withTimeout(5_000) { while (server.events.none { it == "duplicate request, cached answer" }) delay(20) }
+        // the request was executed once; the copy got the server's cached answer
         assertEquals(1, server.executions[GetNearestDc.CONSTRUCTOR_ID])
-        assertTrue(server.events.contains("duplicate request, cached answer"))
         session.close()
     }
 
