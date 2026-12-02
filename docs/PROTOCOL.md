@@ -247,7 +247,9 @@ source: https://core.telegram.org/mtproto/service_messages#deferred-connection-c
     receives and the second did not open, another one is tried after the next timeout
   - a connection that never answered, or got nothing since the second one was asked for, is closed. a file session
     does not dial beside a connection that gets nothing at all (the second one would get nothing either through the same
-    stalled path and count as a failed media address): a connection that worked waits up to 60 s, then is closed
+    stalled path and count as a failed media address): a connection that worked waits up to 60 s, then is closed. it is
+    closed at once, and dialed again, when the dc answered its other sessions something they sent after the call, a
+    second or more before (`DcAnswers`): the path works and only that connection's flow is gone (journal 0230)
   `MtProtoSession.gettingThrough` is false from such a stall (or a timed out key exchange of the
   main session) until something the session sent is answered again; while the main session of a
   dc (else of the home dc) is not getting through, its file sessions do not dial. `checkConnection`

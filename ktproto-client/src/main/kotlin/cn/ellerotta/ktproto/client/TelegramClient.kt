@@ -23,6 +23,7 @@ import cn.ellerotta.ktproto.session.AuthKeyUnknownException
 import cn.ellerotta.ktproto.session.BoundTemporaryKey
 import cn.ellerotta.ktproto.session.ConnectionInit
 import cn.ellerotta.ktproto.session.DcAddress
+import cn.ellerotta.ktproto.session.DcAnswers
 import cn.ellerotta.ktproto.session.FloodWaitException
 import cn.ellerotta.ktproto.session.MessageIdGenerator
 import cn.ellerotta.ktproto.session.MigrateException
@@ -814,6 +815,9 @@ public class TelegramClient(public val config: ClientConfig) {
     /** the [Uplink] of [dcId], which its uploads pace their parts by */
     internal fun uplink(dcId: Int): Uplink = uplinks.getOrPut(dcId) { Uplink() }
 
+    // what the sessions of each dc got answered, so a file session tells a connection of its own that died from a stalled link
+    private val answersOfDcs = ConcurrentHashMap<Int, DcAnswers>()
+
     /**
      * a file session of [dcId] about to dial waits while the main session of the dc, else of the home dc, gets no answer
      * ([MtProtoSession.gettingThrough]): on a throttled path its connections go unanswered as well, and four to eight
@@ -942,7 +946,7 @@ public class TelegramClient(public val config: ClientConfig) {
             val session = MtProtoSession(
                 key, salts.current, messageIds, random, connect, sessionConfig(kind), config.logger,
                 initialFutureSalts = salts.future, temporaryKeys = temporaryKeys, connectionInit = connectionInit,
-                resumeKey = resumeKey,
+                resumeKey = resumeKey, dcAnswers = answersOfDcs.getOrPut(dcId) { DcAnswers() },
             )
             val dcSession = DcSession(dcId, kind, session, key.id)
             opened = dcSession

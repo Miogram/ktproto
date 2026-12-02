@@ -147,6 +147,30 @@ class TransferSpeedTest {
         assertTrue(millis < linkMillis * 5 / 4, "the downloads took $millis ms, the downlink $linkMillis ms")
     }
 
+    @Test
+    fun aDownloadSessionWhoseConnectionDiesIsDialedAgainWhileTheOthersBringTheirParts() = test(fileSize = 16 * MB, oneWayMillis = 100) { cluster, client, proxies ->
+        // a tester's vpn on wifi: a call went out on two download sessions and nothing came back on their connections for
+        // 70 s, while the main session's new connection and another download session got answers within a second. a file
+        // session waited up to 60 s on such a connection, and the file waited for the parts on it
+        val size = cluster.fileBytes.size.toLong()
+        val proxy = proxies[cluster.servers.indexOfFirst { it.dcId == 2 }]
+        proxies.forEach { it.downBytesPerSecond = 20_000_000L / 8 }
+        var downloaded = 0L
+        var droppedAt = 0L
+        client.downloadFile(location, dcId = 2, size = size).collect { part ->
+            downloaded += part.bytes.size
+            if (droppedAt == 0L && downloaded >= 2 * MB) {
+                droppedAt = System.nanoTime()
+                proxy.dropLastOnItsNextWrite()
+            }
+        }
+        val millis = (System.nanoTime() - droppedAt) / 1_000_000
+        report("download after one of its connections died, ${proxy.accepted} connections", size - 2 * MB, millis, 200)
+        assertEquals(size, downloaded)
+        // 14 mb at 2.5 mb/s take 5.6 s; the dead connection goes at the 4 s answer timeout, not after 60 s
+        assertTrue(millis < 20_000, "the rest of the download took $millis ms after a connection died")
+    }
+
     private companion object {
         const val ONE_WAY_MILLIS = 250L
         const val MB = 1024 * 1024

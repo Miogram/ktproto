@@ -187,6 +187,7 @@ public data class ServerSalts(val current: Long, val future: List<FutureSalt> = 
  * them every connection gets a temporary key bound to it (perfect forward secrecy).
  * [connectionInit] wraps the first api call after each new or newly bound key. [resumeKey], a
  * bound temporary key of an earlier session of [authKey] ([boundKey]), saves the key exchange.
+ * [dcAnswers], shared by the sessions of a dc, tells a file session whether the dc answers the others.
  * [dispatcher] runs the session's coroutines; a test pins them to one thread to order them
  */
 @InternalKtprotoApi
@@ -203,6 +204,7 @@ public class MtProtoSession(
     private val temporaryKeys: TemporaryKeys? = null,
     private val connectionInit: ConnectionInit? = null,
     resumeKey: BoundTemporaryKey? = null,
+    private val dcAnswers: DcAnswers? = null,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -1331,7 +1333,10 @@ public class MtProtoSession(
         val receiving = probeFresh
         val worked = authenticatedConnection == connectionId
         // a file session whose connection gets nothing at all waits on it instead: a second connection would only get
-        // nothing too through the same stalled path, count as a failed media address and cost its parts a key exchange
+        // nothing too through the same stalled path, count as a failed media address and cost its parts a key exchange.
+        // not while the dc answers its other sessions what they sent since: then the path works and only this connection's
+        // flow is gone (a tester's vpn on wifi left two download sessions 70 s on such connections, and the file behind them)
+        val othersAnswered = config.fileSession && dcAnswers?.answeredSince(probeStartedAt, now) == true
         val canHedge = (receiving || (worked && !config.fileSession)) && bound && !temporaryKeyNeeded && nextKey == null
         if (canHedge && (receiving || !probeHedged)) {
             log("no pong $waited ms after a call ($roundTrips), ${if (receiving) "though messages arrive: the uplink stalls" else "nothing arrives"}: dialing a second connection beside connection $connectionId")
@@ -1339,10 +1344,10 @@ public class MtProtoSession(
             hedges.trySend(connectionId)
         } else if (receiving) {
             log("no pong $waited ms after a call, messages still arrive: keeping connection $connectionId")
-        } else if (config.fileSession && worked && waited < 2 * (config.pingIntervalMillis + DEAD_CONNECTION_GRACE_MILLIS)) {
+        } else if (config.fileSession && worked && !othersAnswered && waited < 2 * (config.pingIntervalMillis + DEAD_CONNECTION_GRACE_MILLIS)) {
             log("no pong $waited ms after a call ($roundTrips), nothing arrives: the file session waits on connection $connectionId")
         } else {
-            log("nothing received $waited ms after a call, reconnecting")
+            log("nothing received $waited ms after a call${if (othersAnswered) " while the dc answers its other sessions" else ""}, reconnecting")
             probeSentAt = 0L
             probePing = null
             unansweredConnection = connectionId
@@ -1964,6 +1969,7 @@ public class MtProtoSession(
         delivered.addAndGet(wait.bytes.toLong())
         gettingThroughFlow.value = true
         if (wait.bytes <= SMALL_CALL_BYTES) roundTrips.record(now - wait.sentAt)
+        dcAnswers?.answered(wait.sentAt, now)
         if (wait === probeWait && probeSentAt != 0L) probeSentAt = maxOf(probeSentAt, now)
         draining?.takeIf { it.connection == event.connection }?.lastActivity = now
         logLazy { "<- quick ack for msg ${wait.messageId.toULong().toString(16)} after ${now - wait.sentAt} ms" }
@@ -2184,7 +2190,11 @@ public class MtProtoSession(
                 }
                 if (answers(pong.msgId, "pong", Ping.CONSTRUCTOR_ID, PingDelayDisconnect.CONSTRUCTOR_ID)) {
                     answeredSomething = true
-                    sent[pong.msgId]?.let { roundTrips.record(clock.nowMillis() - it.sentAt) }
+                    sent[pong.msgId]?.let {
+                        val now = clock.nowMillis()
+                        roundTrips.record(now - it.sentAt)
+                        dcAnswers?.answered(it.sentAt, now)
+                    }
                     complete(pong.msgId, pong)
                 }
             }
@@ -2272,6 +2282,7 @@ public class MtProtoSession(
             return
         }
         forgetEarlier(pending)
+        dcAnswers?.answered(pending.sentAt, clock.nowMillis())
         if (raw.remaining >= 4 && raw.peekInt() == TlConstants.GZIP_PACKED) logLazy { "<- gzip_packed result (${raw.remaining} bytes)" }
         val reader = try {
             traced("ktproto:gunzip") { raw.unwrapGzipPacked() }
