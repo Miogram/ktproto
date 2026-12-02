@@ -282,15 +282,18 @@ public class MtProtoSession(
     private var closed = false
 
     // a call went out with the ping probePing beside it at probeSentAt (0: none) on a connection that had read probeBytes
-    // then; probeSentAt moves on while a frame arrives and when the server quick-acks the payloads, probeStartedAt stays for
-    // the log, probeTimeout is its wait. probeFresh: a new message came on the connection since (its downlink works);
-    // probeHedged: a second connection was asked for beside it
+    // then; probeSentAt moves on while a frame arrives, while answers to the session's own messages arrive and when the
+    // server quick-acks the payloads, probeStartedAt stays for the log, probeTimeout is its wait. probeFresh: a new message
+    // came on the connection since (its downlink works); probeAnswered: one of them answered something the session sent
+    // (the downlink is busy with its answers, the pong comes behind them); probeHedged: a second connection was asked for
+    // beside it
     private var probeSentAt = 0L
     private var probeStartedAt = 0L
     private var probeBytes = 0L
     private var probeTimeout = 0L
     private var probePing: Pending? = null
     private var probeFresh = false
+    private var probeAnswered = false
     private var probeHedged = false
 
     // the bytes the connection had read at lastReceivedAt: more since then are a frame still arriving
@@ -1296,6 +1299,7 @@ public class MtProtoSession(
         probeBytes = t.bytesRead
         probeTimeout = roundTrips.answerTimeout()
         probeFresh = false
+        probeAnswered = false
         probeHedged = false
     }
 
@@ -1349,6 +1353,7 @@ public class MtProtoSession(
         probeBytes = t.bytesRead
         probeTimeout = roundTrips.answerTimeout()
         probeFresh = false
+        probeAnswered = false
         return false
     }
 
@@ -1627,10 +1632,13 @@ public class MtProtoSession(
         if (now - lastPingAt >= config.pingIntervalMillis) enqueuePing()
         if (probeSentAt != 0L && now >= probeDeadline()) {
             val read = t.bytesRead
-            if (!probeFresh && read != probeBytes) {
-                // a long frame is still arriving: the connection works, the pong comes behind it
+            if (read != probeBytes && (!probeFresh || probeAnswered)) {
+                // a long frame is still arriving, or answers to what the session sent are: the connection works and the pong
+                // comes behind them, as behind the parts of four downloads on a slow downlink. pushes alone are no such sign
                 probeSentAt = now
                 probeBytes = read
+                probeFresh = false
+                probeAnswered = false
             } else if (stall(t, now)) {
                 return
             }
@@ -2036,6 +2044,7 @@ public class MtProtoSession(
         if (holding || askOnAnswer) onCurrentAnswered()
         // the downlink works; the probe waits for its pong all the same ([stall])
         probeFresh = true
+        if (answeredSomething) probeAnswered = true
         lastReceivedAt = now
         receivedBytes = source.bytesRead
         onReadyCandidate()

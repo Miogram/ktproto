@@ -237,7 +237,9 @@ source: https://core.telegram.org/mtproto/service_messages#deferred-connection-c
   write that took the ping out (the time a write takes, the network taking its bytes, counts
   against none of the waits, journal 0218), or from the quick ack of its payload; payloads ahead of
   it the server did not confirm add the time they take at 4 kb/s. bytes of a longer frame still
-  arriving extend it. past it:
+  arriving extend it, and so do answers to what the session sent (results, acks): on a slow downlink
+  the pong waits behind the parts of the downloads on its connection. pushes alone do not (journal
+  0230). past it:
   - a connection that worked before or still receives stays open and is read on, and a second
     connection is dialed beside it; once something comes back on it, the calls of at most 16 kb
     the server did not confirm move to it under their msg_ids, bigger ones (upload parts) stay. the first one is closed once nothing

@@ -99,6 +99,11 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
         if (wait > 0) Thread.sleep(wait / 1_000_000, (wait % 1_000_000).toInt())
     }
 
+    private val downSent = AtomicLong()
+
+    /** bytes delivered toward the client so far */
+    val downBytes: Long get() = downSent.get()
+
     private val upSent = AtomicLong()
 
     /** bytes delivered toward the server so far */
@@ -280,6 +285,7 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
                                     awaitFlow(up = false)
                                     downlink(n)
                                     to.getOutputStream().write(bytes, sent, n)
+                                    downSent.addAndGet(n.toLong())
                                     sent += n
                                 }
                                 answered = true

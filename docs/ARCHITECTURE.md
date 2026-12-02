@@ -92,7 +92,8 @@ ping went unanswered) only once the new connection answers something, so a stall
 queue a copy behind each new connection. pings are never sent again (journals 0145, 0224)
 
 the connection loop reads each connection in a coroutine of its own. when a call's ping gets no
-pong within the session's answer timeout (its smoothed round trip time, 4 to 16 s), a connection
+pong within the session's answer timeout (its smoothed round trip time, 4 to 16 s, extended while
+a longer frame or answers to the session's own calls still arrive, journal 0230), a connection
 that worked before or still receives keeps being read and the loop dials a second one beside it;
 once that one answers, the small calls the server did not confirm move to it under their msg_ids. the first one is closed
 once it has been quiet for an answer timeout (60 s while calls of its own are out on it); one that

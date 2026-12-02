@@ -12,8 +12,10 @@ import cn.ellerotta.ktproto.session.SessionConfig
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlin.random.Random
@@ -27,14 +29,19 @@ import kotlin.test.assertTrue
  * how fast a 50 mb file goes down and up over a network where a part takes half a second from
  * request to answer ([LatencyProxy], 250 ms each way), as the parts of the owner's downloads did
  * (median 532 ms per 512 kb part). the loopback behind the proxy has no bandwidth limit, so the
- * time is the bytes in flight over the round trip: what the parts in flight and their size allow
+ * time is the bytes in flight over the round trip: what the parts in flight and their size allow.
+ * and how fast files go down together over a slow downlink, where the pong of a call waits behind the parts on its way
  */
 class TransferSpeedTest {
     private val location = InputDocumentFileLocation(FakeCluster.FILE_ID, 1, byteArrayOf(), "")
 
-    private fun test(fileSize: Int = 1024, block: suspend CoroutineScope.(FakeCluster, TelegramClient) -> Unit) = runBlocking {
+    private fun test(
+        fileSize: Int = 1024,
+        oneWayMillis: Long = ONE_WAY_MILLIS,
+        block: suspend CoroutineScope.(FakeCluster, TelegramClient, List<LatencyProxy>) -> Unit,
+    ) = runBlocking {
         FakeCluster(fileSize = fileSize).use { cluster ->
-            val proxies = cluster.servers.map { LatencyProxy(it.port, ONE_WAY_MILLIS) }
+            val proxies = cluster.servers.map { LatencyProxy(it.port, oneWayMillis) }
             // help.getConfig names the proxies, so the download and upload sessions go through them too
             cluster.servers.zip(proxies).forEach { (server, proxy) -> server.dcOptions = listOf(DcOption(id = server.dcId, ipAddress = "127.0.0.1", port = proxy.port)) }
             try {
@@ -52,7 +59,7 @@ class TransferSpeedTest {
                     client.connect()
                     val sent = client.invoke(SendCode("9996621234", 12345, "hash", CodeSettings())) as SentCode
                     client.invoke(SignIn(phoneNumber = "9996621234", phoneCodeHash = sent.phoneCodeHash, phoneCode = "22222"))
-                    block(cluster, client)
+                    block(cluster, client, proxies)
                     client.close()
                 }
             } finally {
@@ -61,11 +68,11 @@ class TransferSpeedTest {
         }
     }
 
-    private fun report(name: String, bytes: Long, millis: Long) =
-        println("transfer speed: $name ${bytes / 1024} KB in $millis ms, ${bytes * 1000 / 1024 / maxOf(millis, 1)} KB/s at a ${2 * ONE_WAY_MILLIS} ms round trip")
+    private fun report(name: String, bytes: Long, millis: Long, roundTripMillis: Long = 2 * ONE_WAY_MILLIS) =
+        println("transfer speed: $name ${bytes / 1024} KB in $millis ms, ${bytes * 1000 / 1024 / maxOf(millis, 1)} KB/s at a $roundTripMillis ms round trip")
 
     @Test
-    fun aBigDownloadKeepsEnoughBytesInFlightForAHalfSecondRoundTrip() = test(fileSize = FILE_SIZE) { cluster, client ->
+    fun aBigDownloadKeepsEnoughBytesInFlightForAHalfSecondRoundTrip() = test(fileSize = FILE_SIZE) { cluster, client, _ ->
         val size = cluster.fileBytes.size.toLong()
         val started = System.nanoTime()
         val parts = client.downloadFile(location, dcId = 2, size = size).toList()
@@ -87,7 +94,7 @@ class TransferSpeedTest {
     }
 
     @Test
-    fun aBigUploadKeepsEnoughBytesInFlightForAHalfSecondRoundTrip() = test { cluster, client ->
+    fun aBigUploadKeepsEnoughBytesInFlightForAHalfSecondRoundTrip() = test { cluster, client, _ ->
         val bytes = Random(7).nextBytes(FILE_SIZE)
         val started = System.nanoTime()
         val done = assertIs<Upload.Done>(client.uploadFile("video.mp4", UploadSource.of(bytes)).last())
@@ -102,7 +109,7 @@ class TransferSpeedTest {
     }
 
     @Test
-    fun anUnthrottledBigDownloadKeepsTwiceTheBytesInFlight() = test(fileSize = FILE_SIZE) { cluster, client ->
+    fun anUnthrottledBigDownloadKeepsTwiceTheBytesInFlight() = test(fileSize = FILE_SIZE) { cluster, client, _ ->
         client.setTransferOptions(TransferOptions(unthrottled = true))
         val size = cluster.fileBytes.size.toLong()
         val started = System.nanoTime()
@@ -114,11 +121,39 @@ class TransferSpeedTest {
         assertTrue(millis < UNTHROTTLED_BOUND_MILLIS, "the download took $millis ms")
     }
 
+    @Test
+    fun filesDownloadingTogetherOverASlowDownlinkGoAtItsPaceOnTheirConnections() = test(fileSize = 3 * MB, oneWayMillis = 100) { cluster, client, proxies ->
+        // four files at once keep 32 parts of 128 kb out on the four download sessions: the pong of a call's ping waits
+        // behind seven parts on its connection, 7 s at a quarter of 4 mbit/s. taken for a stalled uplink, each session
+        // dialed a second connection and moved the parts asked for there, which the server sent again
+        val size = cluster.fileBytes.size.toLong()
+        proxies.forEach { it.downBytesPerSecond = SLOW_DOWNLINK_BYTES_PER_SECOND }
+        val receivedBefore = proxies.sumOf { it.downBytes }
+        val acceptedBefore = proxies.sumOf { it.accepted }
+        val started = System.nanoTime()
+        val downloaded = java.util.concurrent.atomic.AtomicLong()
+        coroutineScope {
+            repeat(TOGETHER) { launch { client.downloadFile(location, dcId = 2, size = size).collect { downloaded.addAndGet(it.bytes.size.toLong()) } } }
+        }
+        val millis = (System.nanoTime() - started) / 1_000_000
+        val total = TOGETHER * size
+        val received = proxies.sumOf { it.downBytes } - receivedBefore
+        val linkMillis = total * 1_000 / SLOW_DOWNLINK_BYTES_PER_SECOND
+        report("$TOGETHER downloads together at 4 mbit/s ($linkMillis ms of downlink), $received bytes received", total, millis, 200)
+        assertEquals(total, downloaded.get())
+        assertEquals(FILE_SESSIONS, proxies.sumOf { it.accepted } - acceptedBefore, "connections opened")
+        // the messages around the parts are well under a percent
+        assertTrue(received < total + total / 100, "$received bytes received for $total")
+        assertTrue(millis < linkMillis * 5 / 4, "the downloads took $millis ms, the downlink $linkMillis ms")
+    }
+
     private companion object {
         const val ONE_WAY_MILLIS = 250L
         const val MB = 1024 * 1024
         const val FILE_SIZE = 50 * MB + 77_777
         const val BOUND_MILLIS = 6_000L
         const val UNTHROTTLED_BOUND_MILLIS = 4_000L
+        const val TOGETHER = 4
+        const val SLOW_DOWNLINK_BYTES_PER_SECOND = 4_000_000L / 8
     }
 }
