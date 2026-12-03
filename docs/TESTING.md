@@ -603,7 +603,9 @@ simulated peer
   again by a catch-up, the `affectedMessages` of
   `channels.deleteMessages` moving the channel's pts (the fake answers it), the
   `messages.chatInviteJoinResultOk` of `channels.joinChannel` moving a supergroup's pts with the
-  service message of the join, a channel pts the
+  service message of the join, the `payments.paymentResult` of `payments.sendStarsForm` and the
+  `messages.invitedUsers` of `messages.addChatUser` delivering their message and moving the common pts without a
+  difference (journal 0241), a channel pts the
   fake refuses with `PERSISTENT_TIMESTAMP_INVALID` resetting that channel only (`ChannelResync`,
   one request, no `updates.getState`), a channel failing with `PERSISTENT_TIMESTAMP_OUTDATED` not
   holding back another channel or the common difference and fetched once it recovers, a channel

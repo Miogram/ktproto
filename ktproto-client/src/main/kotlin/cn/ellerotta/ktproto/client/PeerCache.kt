@@ -45,7 +45,6 @@ import cn.ellerotta.ktproto.api.types.WithChats
 import cn.ellerotta.ktproto.api.types.WithMessages
 import cn.ellerotta.ktproto.api.types.WithUsers
 import cn.ellerotta.ktproto.api.types.auth.Authorization
-import cn.ellerotta.ktproto.api.types.messages.ChatInviteJoinResultOk
 import cn.ellerotta.ktproto.tl.TlDecodeException
 import cn.ellerotta.ktproto.tl.TlFunction
 import cn.ellerotta.ktproto.tl.TlReader
@@ -275,9 +274,9 @@ public class PeerCache(
 
     private fun learn(value: Any?) {
         val self = client.userId ?: return
+        // a join, an invite and a payment wrap their updates
+        carriedUpdates(value)?.let { return learn(it) }
         when (value) {
-            // messages.importChatInvite and channels.joinChannel wrap the updates of a join
-            is ChatInviteJoinResultOk -> learn(value.updates)
             is UpdateEvent.Batch -> update(self) {
                 value.users.forEach(::rememberUser)
                 value.chats.forEach(::rememberChat)

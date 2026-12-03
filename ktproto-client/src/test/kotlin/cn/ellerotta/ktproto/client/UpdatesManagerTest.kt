@@ -7,6 +7,11 @@ import cn.ellerotta.ktproto.api.types.ReactionCount
 import cn.ellerotta.ktproto.api.types.ReactionEmoji
 import cn.ellerotta.ktproto.api.types.UpdateMessageReactions
 import cn.ellerotta.ktproto.api.types.Updates
+import cn.ellerotta.ktproto.api.functions.messages.AddChatUser
+import cn.ellerotta.ktproto.api.functions.payments.SendStarsForm
+import cn.ellerotta.ktproto.api.types.InputInvoiceSlug
+import cn.ellerotta.ktproto.api.types.messages.InvitedUsers
+import cn.ellerotta.ktproto.api.types.payments.PaymentResult
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
@@ -410,6 +415,34 @@ class UpdatesManagerTest {
         assertEquals(listOf("g2"), h.texts(1))
         h.quiet(800)
         assertEquals(emptyList(), h.updates.channelDifferenceRequests, "the channel box moved with the join")
+    }
+
+    /** journal 0241: payments.paymentResult carries the updates of a payment, the paid service message the next common pts */
+    @Test
+    fun theUpdatesOfAPaymentGoOnAndMoveTheCommonBox() = test { h ->
+        h.updates.message(7, "paid", push = false, container = true)
+        val updates = h.updates.last!!
+        h.cluster.servers.forEach { server -> server.rpc.on(SendStarsForm.CONSTRUCTOR_ID) { FakeAnswer.Result(PaymentResult(updates)) } }
+        assertTrue(h.client.invoke(SendStarsForm(1, InputInvoiceSlug("coffee"))) is PaymentResult)
+        assertEquals(listOf("paid"), h.texts(1))
+        h.updates.message(7, "after")
+        assertEquals(listOf("after"), h.texts(1))
+        h.quiet(800)
+        assertEquals(emptyList(), h.updates.differenceRequests, "the common box moved with the payment")
+    }
+
+    /** journal 0241: messages.invitedUsers (messages.addChatUser, createChat, channels.inviteToChannel) carries the updates of an invite */
+    @Test
+    fun theUpdatesOfAnInviteGoOnAndMoveTheCommonBox() = test { h ->
+        h.updates.message(7, "invited", push = false, container = true)
+        val updates = h.updates.last!!
+        h.cluster.servers.forEach { server -> server.rpc.on(AddChatUser.CONSTRUCTOR_ID) { FakeAnswer.Result(InvitedUsers(updates, emptyList())) } }
+        assertEquals(emptyList(), h.client.invoke(AddChatUser(40, InputUser(7, 21), 0)).missingInvitees)
+        assertEquals(listOf("invited"), h.texts(1))
+        h.updates.message(7, "after")
+        assertEquals(listOf("after"), h.texts(1))
+        h.quiet(800)
+        assertEquals(emptyList(), h.updates.differenceRequests, "the common box moved with the invite")
     }
 
     @Test

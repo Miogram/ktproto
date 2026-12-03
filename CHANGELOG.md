@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - ci: the ci and schema workflows run again, in plain shell steps (the organisation allows no third-party actions): checkout with `GITHUB_TOKEN`, the runner's jdk 17, android sdk and python (journal 0240)
 
+### Fixed
+
+- client: the updates inside `payments.paymentResult` (`payments.sendPaymentForm`, `payments.sendStarsForm`) and `messages.invitedUsers` (`messages.addChatUser`, `messages.createChat`, `channels.inviteToChannel`) go on to `UpdatesManager` and the peer cache like a join's: a payment's service message, its receipt and the new pts arrive with the answer, not only after the next gap (journal 0241)
+
 ## [0.5.0] - 2026-12-03
 
 ### Added

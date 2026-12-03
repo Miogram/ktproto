@@ -92,6 +92,8 @@ import cn.ellerotta.ktproto.api.types.messages.AffectedFoundMessages
 import cn.ellerotta.ktproto.api.types.messages.AffectedHistory
 import cn.ellerotta.ktproto.api.types.messages.AffectedMessages
 import cn.ellerotta.ktproto.api.types.messages.ChatInviteJoinResultOk
+import cn.ellerotta.ktproto.api.types.messages.InvitedUsers
+import cn.ellerotta.ktproto.api.types.payments.PaymentResult
 import cn.ellerotta.ktproto.api.types.updates.ChannelDifference
 import cn.ellerotta.ktproto.api.types.updates.ChannelDifferenceEmpty
 import cn.ellerotta.ktproto.api.types.updates.ChannelDifferenceTooLong
@@ -248,11 +250,9 @@ public class UpdatesManager(
 
     private val listener: (TlFunction<*>, Any?) -> Unit = { function, value ->
         val result = when {
-            // messages.importChatInvite and channels.joinChannel wrap the updates of a join
-            value is ChatInviteJoinResultOk -> value.updates
             // updateShortSentMessage carries what the server added, the rest of the message is the request's
             value is UpdateShortSentMessage && function is SendMessage -> sentMessage(function, value, client.userId) ?: value
-            else -> value
+            else -> carriedUpdates(value) ?: value
         }
         if (result is TypeUpdates || result is AffectedMessages || result is AffectedHistory || result is AffectedFoundMessages) {
             inbox.trySend(Input.Result(result, affectedChannel(function)))
@@ -1331,6 +1331,18 @@ internal fun ptsInfo(update: TypeUpdate): PtsInfo? {
         is UpdateBotSubscriptionExpire -> PtsInfo(qts, update.qts, 1)
         else -> null
     }
+}
+
+/**
+ * the updates a result wraps: a join (`messages.chatInviteJoinResultOk` of `messages.importChatInvite` and
+ * `channels.joinChannel`), an invite (`messages.invitedUsers` of `messages.addChatUser`, `messages.createChat` and
+ * `channels.inviteToChannel`) and a payment (`payments.paymentResult` of `payments.sendPaymentForm` and `payments.sendStarsForm`)
+ */
+internal fun carriedUpdates(value: Any?): TypeUpdates? = when (value) {
+    is ChatInviteJoinResultOk -> value.updates
+    is InvitedUsers -> value.updates
+    is PaymentResult -> value.updates
+    else -> null
 }
 
 /**

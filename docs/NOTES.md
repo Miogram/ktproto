@@ -345,6 +345,10 @@ see [decisions/](decisions/) for ADRs
   `messages.chatInviteJoinResultOk` since layer 229; the cache and `UpdatesManager` read the
   `updates` inside it like any other `Updates` result. `messages.chatInviteJoinResultWebView`
   (a guard bot checks the join first) carries only users, which the cache keeps
+- results that wrap an `Updates` (`carriedUpdates`, journal 0241): `messages.chatInviteJoinResultOk`,
+  `messages.invitedUsers` (`messages.addChatUser`, `messages.createChat`, `channels.inviteToChannel`) and
+  `payments.paymentResult` (`payments.sendPaymentForm`, `payments.sendStarsForm`); the cache and `UpdatesManager`
+  read the updates inside them. `payments.paymentVerificationNeeded` carries none
 - the cache stores its owner's user id. a client that is not loaded yet (before `connect`)
   reports no user, so the saved entries are served until the client says another user is
   logged in; a different user gets nothing and the first result or login event of that user
