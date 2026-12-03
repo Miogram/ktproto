@@ -29,6 +29,8 @@ import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
@@ -37,9 +39,13 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -185,6 +191,70 @@ class TelegramClientTest {
         withTimeout(10_000) { session.state.first { it == SessionState.Closed } }
         assertNull(session.onUnhandled, "the disconnect left the closed session of the new home dc followed")
         client.close()
+    }
+
+    @Test
+    fun aCallHandedTheClientOnAThreadThatRunsNothingHoldsUpNoClose() = test { cluster ->
+        // journal 0236: an app's test closed its client from the main thread, which runs nothing else until the close returns.
+        // a read asked again on that thread waited for the client's lock behind a call on another thread; the lock went to it
+        // as that call let go, it never ran to give it back, and the close waited behind it for good
+        val loading = CompletableDeferred<Unit>()
+        val inLoad = CompletableDeferred<Unit>()
+        val storage = object : SessionStorage by InMemorySessionStorage() {
+            override suspend fun load(): StoredSession? {
+                inLoad.complete(Unit)
+                loading.await()
+                return null
+            }
+        }
+        val client = TelegramClient(config(cluster, storage))
+        // the first call holds the client up while the stored session loads
+        val first = launch(Dispatchers.Default) { runCatching { client.connect() } }
+        inLoad.await()
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { blocked ->
+            // the second waits for it from a thread that blocks next, as the main thread does in a close
+            val gate = CountDownLatch(1)
+            blocked.executor.execute { gate.await() }
+            val second = CoroutineScope(blocked).launch(start = CoroutineStart.UNDISPATCHED) { runCatching { client.connect() } }
+            loading.complete(Unit)
+            val closed = withTimeoutOrNull(10_000) { client.close() } != null
+            gate.countDown()
+            second.join()
+            first.join()
+            client.close()
+            assertTrue(closed, "the close waited for a call whose thread ran nothing")
+        }
+    }
+
+    @Test
+    fun aCloseEndsWhileAnotherSaveOfTheSessionDoesNot() = test { cluster ->
+        // a save that does not end (a busy key store, or one whose turn went to a caller that never runs again) holds up the
+        // saves after it, not the close: the close leaves out the save it would make
+        val saving = CompletableDeferred<Unit>()
+        val inSave = CompletableDeferred<Unit>()
+        val held = AtomicBoolean()
+        val kept = InMemorySessionStorage(keepsTemporaryKeys = true)
+        val storage = object : SessionStorage by kept {
+            override suspend fun save(session: StoredSession) {
+                if (held.get()) {
+                    inSave.complete(Unit)
+                    saving.await()
+                }
+                kept.save(session)
+            }
+        }
+        val client = TelegramClient(config(cluster, storage))
+        client.connect()
+        client.login("9996621234")
+        // the main session's temporary key is not stored, so the close keeps it, a change it saves
+        client.amendSession { it.copy(temporaryKeys = emptyMap()) }
+        held.set(true)
+        val stuck = launch(Dispatchers.Default) { client.setPushSecret(ByteArray(32)) }
+        inSave.await()
+        val closed = withTimeoutOrNull(10_000) { client.close() } != null
+        saving.complete(Unit)
+        stuck.join()
+        assertTrue(closed, "the close waited for a save that did not end")
     }
 
     @Test

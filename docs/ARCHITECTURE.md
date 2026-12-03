@@ -209,6 +209,11 @@ disconnect() before connect() is done --> connect() fails with SessionClosedExce
 close() while offline --> waiting calls fail with SessionClosedException
 ```
 
+the client's own state (the stored session, the open sessions, the per-dc locks) is behind one monitor that no section
+holds across a suspension, so a caller whose thread does not run (a main thread blocked in that very close) cannot hold
+it. `disconnect()` and `close()` take the open sessions under it and tell each session to close without waiting for its
+connection; a session's temporary key is saved on the way if the storage's turn comes within 2 s (journal 0236)
+
 ## secret chats
 
 ```
