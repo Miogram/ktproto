@@ -32,8 +32,6 @@
   --color-key-blue: var(--md-sys-color-primary);
   --color-key-blue-hover: var(--md-sys-color-primary);
   --toc-hover-color: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
-  --color-background-nav: var(--md-sys-color-surface-container);
-  --color-background-nav-dt: var(--md-sys-color-surface-container);
   --color-background-page: var(--md-sys-color-surface);
   --color-background-page-dt: var(--md-sys-color-surface);
   --color-background: var(--md-sys-color-surface);
@@ -44,7 +42,6 @@
   --color-cd-punctuation: var(--md-sys-color-on-surface-variant);
   --color-cd-keyword: var(--md-sys-color-tertiary);
   --color-cd-type: var(--md-sys-color-primary);
-  --color-w100: var(--md-sys-color-on-surface);
   --font-family-default: var(--default-font-family);
   --font-family-mono: var(--default-monospace-font-family);
   --font-h1: 600 40px/48px var(--default-font-family);
@@ -163,3 +160,25 @@ code:not(.block) {
 .token.function { color: var(--md-sys-color-primary); }
 .token.string { color: var(--md-sys-color-on-tertiary-container); }
 .theme-dark .token.string { color: var(--md-sys-color-tertiary-fixed-dim); }
+
+/* dokka colours a module's brief with its nav background (dark in dokka's own theme); here the nav is light */
+.table-row .brief-comment,
+.theme-dark .table-row .brief-comment {
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+code:not(.block),
+.theme-dark code:not(.block) {
+  color: var(--md-sys-color-on-surface);
+}
+
+.toc--skip-link {
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+}
+
+/* the nav icons are white glyphs drawn for dokka's dark bar; on the light bar they turn dark */
+html:not(.theme-dark) .navigation-controls--btn,
+html:not(.theme-dark) .navigation .navigation-controls--search {
+  filter: invert(1) opacity(0.72);
+}
