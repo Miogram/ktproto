@@ -4,7 +4,7 @@ plugins {
 
 android {
     namespace = "cn.ellerotta.ktproto.r8probe"
-    compileSdk = 37
+    compileSdk = providers.gradleProperty("ktproto.compileSdk").map(String::toInt).getOrElse(37)
     defaultConfig {
         applicationId = "cn.ellerotta.ktproto.r8probe"
         minSdk = 31

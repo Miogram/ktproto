@@ -4,7 +4,7 @@ plugins {
 
 android {
     namespace = "cn.ellerotta.ktproto.samples"
-    compileSdk = 37
+    compileSdk = providers.gradleProperty("ktproto.compileSdk").map(String::toInt).getOrElse(37)
     defaultConfig {
         minSdk = 31
     }

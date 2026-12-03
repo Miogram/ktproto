@@ -6,7 +6,7 @@ description = "ktproto for android: device config, keystore encrypted session, u
 
 android {
     namespace = "cn.ellerotta.ktproto.android"
-    compileSdk = 37
+    compileSdk = providers.gradleProperty("ktproto.compileSdk").map(String::toInt).getOrElse(37)
     defaultConfig {
         minSdk = 31
     }

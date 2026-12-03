@@ -86,14 +86,17 @@ to try it without the portal, `./gradlew publishToMavenLocal -PsigningInMemoryKe
 
 ## jitpack
 
-jitpack builds a tag (or a commit) of the public github repository on the first request, with no account and no secrets, following `jitpack.yml` at the root: jdk 17, the android platform, then `./gradlew publishToMavenLocal`. on jitpack (the `JITPACK` environment variable) the build names its artifacts the way jitpack serves a multi-module repository, `com.github.Miogram.ktproto:<module>:<tag>` (from `GROUP`, `ARTIFACT` and `VERSION`), so the poms, the gradle module metadata and the bom point at each other there too; it leaves the javadoc jars empty (the api reference is on this site) to stay within jitpack's time limit, and publishes plain sources when the image has no `python3`.
+jitpack builds a tag (or a commit) of the public github repository on the first request, with no account and no secrets, following `jitpack.yml` at the root: jdk 17, `platforms;android-37.0` through the image's android cli, then `./gradlew publishToMavenLocal` with `-Pktproto.compileSdk` set to the newest platform the image has (37 when the install worked; the aar's minSdk stays 31 either way). on jitpack (the `JITPACK` environment variable) the build names its artifacts the way jitpack serves a multi-module repository, `com.github.Miogram.ktproto:<module>:<tag>` (from `GROUP`, `ARTIFACT` and `VERSION`), so the poms, the gradle module metadata and the bom point at each other there too; it leaves the javadoc jars empty (the api reference is on this site) to stay within jitpack's time limit, and publishes plain sources when the image has no `python3`.
 
 try it locally as jitpack would run it:
 
 ```sh
-JITPACK=true GROUP=com.github.Miogram ARTIFACT=ktproto VERSION=v1.2.3 ./gradlew publishToMavenLocal
+GRADLE_USER_HOME=$(mktemp -d) JITPACK=true GROUP=com.github.Miogram ARTIFACT=ktproto VERSION=v1.2.3 \
+  ./gradlew publishToMavenLocal --no-configuration-cache -Pktproto.compileSdk=36
 ls ~/.m2/repository/com/github/Miogram/ktproto/
 ```
+
+the empty gradle home is the point: jitpack starts without a cache, so it fetches metadata (such as a bom's `.module`) that a warm cache never asks for, and dependency verification fails on any of it missing from `gradle/verification-metadata.xml`.
 
 a release tag shows up at `https://jitpack.io/#Miogram/ktproto`; `https://jitpack.io/com/github/Miogram/ktproto/<tag>/build.log` is the log of its build.
 
