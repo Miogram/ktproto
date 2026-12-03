@@ -511,8 +511,9 @@ public class MtProtoSession(
      * starts over, a current connection is dropped; unanswered requests are sent again
      */
     public fun reconnectNow() {
-        wake.trySend(Unit)
-        val open = synchronized(loopLock) { loopTransports.toList() }
+        // the connections open now, taken before the wake and with adopt shut out: the loop may dial and take the next one
+        // before this goes on, and dropping that one left the session waiting out its backoff (journal 0242)
+        val open = synchronized(loopLock) { loopTransports.toList().also { wake.trySend(Unit) } }
         if (open.isNotEmpty()) log("reconnecting now")
         open.forEach { it.close() }
     }

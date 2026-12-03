@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- session: `reconnectNow` no longer closes the connection its own call dialed: when the connection loop dialed and opened the next connection before `reconnectNow` looked for the open ones (a busy machine), that one was dropped too and the session waited out its backoff instead of connecting; `FakeServerSessionTest.reconnectNowSkipsTheBackoff`, which failed the v0.5.0 release run on that, waits for the session's signals instead of 5 s (journal 0242)
 - client: the updates inside `payments.paymentResult` (`payments.sendPaymentForm`, `payments.sendStarsForm`) and `messages.invitedUsers` (`messages.addChatUser`, `messages.createChat`, `channels.inviteToChannel`) go on to `UpdatesManager` and the peer cache like a join's: a payment's service message, its receipt and the new pts arrive with the answer, not only after the next gap (journal 0241)
 
 ## [0.5.0] - 2026-12-03

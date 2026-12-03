@@ -29,8 +29,10 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +65,7 @@ class FakeServerSessionTest {
         ids: MessageIdGenerator = MessageIdGenerator(),
         handshakeIds: MessageIdGenerator = ids,
         clock: Clock = Clock.System,
+        dispatcher: CoroutineDispatcher = Dispatchers.Default,
         wrap: (suspend () -> MtProtoTransport) -> (suspend () -> MtProtoTransport) = { it },
     ): MtProtoSession {
         val connect = suspend { MtProtoTransport.connect("127.0.0.1", server.port, options, TcpConnection.factory(), random) }
@@ -73,7 +76,7 @@ class FakeServerSessionTest {
             handshake.close()
         }
         val logger = log?.let { list -> ProtocolLogger { synchronized(list) { list += it } } }
-        return MtProtoSession(key.authKey, key.serverSalt, ids, random, wrap(connect), config, logger, clock).also { it.start() }
+        return MtProtoSession(key.authKey, key.serverSalt, ids, random, wrap(connect), config, logger, clock, dispatcher = dispatcher).also { it.start() }
     }
 
     private fun test(block: suspend CoroutineScope.(FakeTelegramServer) -> Unit) = runBlocking {
@@ -455,23 +458,63 @@ class FakeServerSessionTest {
     fun reconnectNowSkipsTheBackoff() = test { server ->
         val down = AtomicBoolean(true)
         val attempts = AtomicInteger()
-        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 60_000, maxReconnectDelayMillis = 60_000)
-        val session = openSession(server, config) { connect ->
+        // a wait ten times the test's own limit: only reconnectNow can bring the next attempt, however slow the machine
+        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 600_000, maxReconnectDelayMillis = 600_000)
+        val log = mutableListOf<String>()
+        val session = openSession(server, config, log = log) { connect ->
             {
                 attempts.incrementAndGet()
                 if (down.get()) throw TransportClosedException("network unreachable")
                 connect()
             }
         }
-        withTimeout(5_000) { session.state.first { it == SessionState.Disconnected } }
-        val call = async { session.invoke(GetNearestDc) }
-        delay(300)
-        assertEquals(1, attempts.get(), "waiting out a 60 s backoff")
+        // the session logs the wait as it starts it
+        while (synchronized(log) { "next connect in 600 s, attempt 2" !in log }) delay(20)
+        val call = async(start = CoroutineStart.UNDISPATCHED) { session.invoke(GetNearestDc) }
+        assertEquals(1, attempts.get())
         down.set(false)
         session.reconnectNow()
-        assertEquals(server.dcId, withTimeout(5_000) { call.await() }.thisDc)
+        // no time limit of its own: the answer comes only once the wait ended
+        assertEquals(server.dcId, call.await().thisDc)
         assertEquals(2, attempts.get())
         session.close()
+    }
+
+    @Test
+    fun reconnectNowLeavesTheConnectionItsWakeDialed() = test { server ->
+        val attempts = AtomicInteger()
+        val next = CompletableDeferred<MtProtoTransport>()
+        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 600_000, maxReconnectDelayMillis = 600_000)
+        val log = mutableListOf<String>()
+        // on Dispatchers.Unconfined the session runs in the thread that wakes it: reconnectNow's wake has the loop dial and
+        // take the next connection before reconnectNow goes on, as when a busy machine held the caller between the two
+        val session = openSession(server, config, log = log, dispatcher = Dispatchers.Unconfined) { _ ->
+            {
+                if (attempts.incrementAndGet() == 1) throw TransportClosedException("network unreachable")
+                next.await()
+            }
+        }
+        while (synchronized(log) { "next connect in 600 s, attempt 2" !in log }) delay(20)
+        val call = async(start = CoroutineStart.UNDISPATCHED) { session.invoke(GetNearestDc) }
+        val raw = TrackedConnection(TcpConnection.factory().connect("127.0.0.1", server.port))
+        next.complete(MtProtoTransport.connect("127.0.0.1", server.port, TransportOptions(), ConnectionFactory { _, _ -> raw }, random))
+        session.reconnectNow()
+        assertEquals(2, attempts.get(), "the wake dialed within reconnectNow")
+        // the session waited without a connection: there was none to drop, and the new one must not be
+        assertFalse(raw.closed, "reconnectNow closed the connection its own wake dialed")
+        assertEquals(server.dcId, call.await().thisDc)
+        assertEquals(2, attempts.get())
+        session.close()
+    }
+
+    // a connection that tells whether it was closed
+    private class TrackedConnection(private val inner: Connection) : Connection by inner {
+        @Volatile var closed = false
+
+        override fun close() {
+            closed = true
+            inner.close()
+        }
     }
 
     @Test
