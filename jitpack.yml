@@ -3,7 +3,6 @@ jdk:
 before_install:
   - git config --global --add safe.directory /build
   - git config --global --add safe.directory "$PWD"
-  - android sdk install "platforms;android-37.0" || sdkmanager "platforms;android-37.0" || true
 install:
   - echo "sdk.dir=$ANDROID_HOME" > local.properties
-  - api=$(ls "$ANDROID_HOME/platforms" 2>/dev/null | sed -n 's/^android-\([0-9][0-9]*\).*/\1/p' | sort -n | tail -n 1); echo "compileSdk ${api:-37}"; ./gradlew publishToMavenLocal --no-configuration-cache --max-workers=2 -Pktproto.compileSdk=${api:-37}
+  - ./gradlew publishToMavenLocal --no-configuration-cache --max-workers=2

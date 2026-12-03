@@ -56,7 +56,8 @@ commit. to redo the last release: `git -C ../ktproto-public reset --hard HEAD~1`
 
 the published sources jars carry the same stripped sources: `stripSourceComments` in every
 `ktproto-*` module (`build-logic/.../publish/StripCommentsTask.kt`) copies the main sources
-(generated ones included) to `build/stripped-sources` and runs `mirror_tool.py strip` on them;
-`sourcesJar` (jvm modules) and `sourceReleaseJar` (`ktproto-android`) take that copy instead of
-the originals. publishing therefore needs `python3`. the mirror ships without `scripts/`, so there
-the jars take the sources as they are, already without comments.
+(generated ones included) to `build/stripped-sources` and strips their kotlin files in the build itself
+(`KotlinComments.kt`, a port of the kotlin part of `mirror_tool.py strip` with the same rules and the
+same check that the code is unchanged); `sourcesJar` (jvm modules) and `sourceReleaseJar`
+(`ktproto-android`) take that copy instead of the originals. publishing needs no python; a change to
+the kotlin rules of one goes into the other.
