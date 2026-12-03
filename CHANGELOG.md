@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-04
+
 ### Changed
 
 - ci: the github workflows download from google's maven central mirror first and retry a build once when a download failed (central's 429 for the runners), never after a test failure or an upload (journal 0243)
