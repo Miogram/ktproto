@@ -572,13 +572,13 @@ class KotlinGenerator(
         fun path(pkg: String, name: String) = pkg.replace('.', '/') + "/" + name + ".kt"
 
         for ((type, constructors) in constructorsByType) {
-            val pkg = pkg("types", typeNamespace(type))
-            // sealed hierarchies must stay in one package; the Telegram schemas always put a type and its
-            // constructors in the same namespace
+            val single = constructors.size == 1
+            // a lone constructor is the type's class and lives in its own namespace (layer 236 has
+            // `walletStakingPrepared = wallet.StakingPrepared`); a sealed hierarchy must stay in one package
+            val pkg = if (single) constructorPackage(constructors.single()) else pkg("types", typeNamespace(type))
             for (c in constructors) {
                 require(constructorPackage(c) == pkg) { "constructor ${c.name} is not in the namespace of $type" }
             }
-            val single = constructors.size == 1
             val sb = StringBuilder()
             sb.header(pkg)
             if (!single) sb.typeInterface(type, constructors)

@@ -104,7 +104,9 @@ runs the JUnit Platform tests of every module. results are written to
   secret fields printed through `tlHidden` and phones through `tlMaskPhone` in `toString`, file
   keys and ivs of secret media hidden while `key:string` stays visible; invite hashes and links,
   payloads, match codes, the beginning of a login word and every name ending in `slug` (journal 0190);
-  a schema line with `*/`, a backtick, quotes or `$` refused by the generator itself (journal 0193)
+  a schema line with `*/`, a backtick, quotes or `$` refused by the generator itself (journal 0193);
+  a lone constructor outside its type's namespace generated in its own package, a sealed type spread over
+  namespaces refused (journal 0238)
 - `VersionSourceTest`: names with and without a commit and the dirty mark, the generated
   `KtprotoVersion` source with and without git
 

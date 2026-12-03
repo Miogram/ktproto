@@ -17,6 +17,18 @@ class KotlinGeneratorTest {
     }
 
     @Test
+    fun aLoneConstructorOutsideItsTypesNamespaceKeepsItsOwnPackage() {
+        val files = generate("walletStaking#1 x:int = wallet.Staking;\n---functions---\nwallet.stake#2 = wallet.Staking;").generate()
+        assertTrue("public class WalletStaking(" in files.getValue("p/types/WalletStaking.kt"))
+        assertTrue("TlFunction<p.types.WalletStaking>" in files.getValue("p/functions/wallet/FunctionsWallet.kt"))
+    }
+
+    @Test
+    fun aSealedTypeSpreadOverNamespacesIsRejected() {
+        assertFailsWith<IllegalArgumentException> { generate("a#1 = ns.T;\nns.b#2 = ns.T;").generate() }
+    }
+
+    @Test
     fun multiConstructorTypeGetsSealedInterfaceWithDecoder() {
         val files = generate("a#1 = T;\nb#2 x:long = T;").generate()
         val code = files.getValue("p/types/TypeT.kt")
