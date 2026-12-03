@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- ci: the github workflows download from google's maven central mirror first and retry a build once when a download failed (central's 429 for the runners), never after a test failure or an upload (journal 0243)
 - ci: the ci and schema workflows run again, in plain shell steps (the organisation allows no third-party actions): checkout with `GITHUB_TOKEN`, the runner's jdk 17, android sdk and python (journal 0240)
 
 ### Fixed

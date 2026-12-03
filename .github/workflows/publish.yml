@@ -44,9 +44,11 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" > /dev/null
           echo "sdk.dir=$ANDROID_HOME" > local.properties
+          mkdir -p ~/.gradle/init.d
+          cp .github/gradle/central-mirror.init.gradle.kts ~/.gradle/init.d/
 
       - name: build and tests
-        run: scripts/check-all.sh --no-integration
+        run: .github/gradle/retry-on-network-error.sh scripts/check-all.sh --no-integration
 
       - name: publish to github packages
         env:
@@ -57,7 +59,7 @@ jobs:
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           [ -n "$ORG_GRADLE_PROJECT_signingInMemoryKey" ] || unset ORG_GRADLE_PROJECT_signingInMemoryKey ORG_GRADLE_PROJECT_signingInMemoryKeyId ORG_GRADLE_PROJECT_signingInMemoryKeyPassword
-          ./gradlew publishAllPublicationsToGithubPackagesRepository
+          .github/gradle/retry-on-network-error.sh ./gradlew publishAllPublicationsToGithubPackagesRepository
 
       - name: publish to maven central
         env:
@@ -73,7 +75,7 @@ jobs:
           if [ -z "$ORG_GRADLE_PROJECT_mavenCentralUsername" ] || [ -z "$ORG_GRADLE_PROJECT_signingInMemoryKey" ]; then
             echo "no MAVEN_CENTRAL_USERNAME or SIGNING_KEY secret: maven central skipped"; exit 0
           fi
-          ./gradlew publishToMavenCentral
+          .github/gradle/retry-on-network-error.sh ./gradlew publishToMavenCentral
 
       - name: github release
         env:

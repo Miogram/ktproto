@@ -32,9 +32,11 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" > /dev/null
           echo "sdk.dir=$ANDROID_HOME" > local.properties
+          mkdir -p ~/.gradle/init.d
+          cp .github/gradle/central-mirror.init.gradle.kts ~/.gradle/init.d/
 
       - name: check
-        run: scripts/check-all.sh --no-integration
+        run: .github/gradle/retry-on-network-error.sh scripts/check-all.sh --no-integration
 
       - name: failed tests
         if: failure()
@@ -68,9 +70,11 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" > /dev/null
           echo "sdk.dir=$ANDROID_HOME" > local.properties
+          mkdir -p ~/.gradle/init.d
+          cp .github/gradle/central-mirror.init.gradle.kts ~/.gradle/init.d/
 
       - name: integration tests against the telegram test servers
         env:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
-        run: ./gradlew :integration-tests:integrationTest
+        run: .github/gradle/retry-on-network-error.sh ./gradlew :integration-tests:integrationTest
