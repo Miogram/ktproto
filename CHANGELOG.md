@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- build: a machine with an empty gradle cache builds `build-logic` on its own again (verification metadata it fetches through the plugin portal: `kotlinx-coroutines-bom` 1.8.0 and bom `.module` files) (journal 0239)
 - build: jitpack builds again: verification metadata for what a build with an empty gradle home fetches (bom `.module` files), `platforms;android-37.0` through the image's android cli, `ktproto.compileSdk` (default 37) set to the newest platform the image has, git trusts the build directory (journal 0235)
 - build: jitpack builds ktproto from any tag or commit as `com.github.Miogram.ktproto:<module>:<tag>` (`jitpack.yml`; poms, module metadata and the bom use jitpack's coordinates there); the installation guide puts jitpack first, github packages second, maven central "not yet" and an included build fourth; the lan forgejo address is no longer in `gradle.properties` (journal 0234)
 - build: ktproto is published as prebuilt maven libraries under the gnu gpl v3.0 only (`LICENSE`): complete poms (licence, developer, scm, issues), sources jars without comments, dokka javadoc jars, gradle module metadata, signing with an in-memory key when one is given, the bom `ktproto-bom`; repositories forgejo (`publishAllPublicationsToForgejoRepository`), github packages, a staging directory and maven central behind `ktproto.public`; the release workflow `.github/workflows/publish.yml` for tags `v*`; `ktproto-testing` is published for apps' tests (journal 0229)
