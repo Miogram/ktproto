@@ -22,42 +22,29 @@ into `build/docs-site`, which needs node and npm)
 
 ## install
 
-the artifacts live under the group `cn.ellerotta.ktproto` in two maven registries that need a
-token to read: the maintainers' forgejo registry (on their own network for now; ask for its
-address, `<forgejo>` below) and `https://maven.pkg.github.com/Miogram/ktproto`. declare one of them for ktproto's group only,
-with the token in `~/.gradle/gradle.properties` (`ktprotoUsername`, `ktprotoPassword`):
+ktproto builds on [jitpack](https://jitpack.io/#Miogram/ktproto) from every tag, no account or token needed; the bom
+`ktproto-bom` gives every module one version:
 
 ```kotlin
 // settings.gradle.kts
 dependencyResolutionManagement {
     repositories {
         exclusiveContent {
-            forRepository {
-                maven("<forgejo>/api/packages/Miogram/maven") {
-                    name = "ktproto"
-                    credentials(PasswordCredentials::class)
-                }
-            }
-            filter { includeGroup("cn.ellerotta.ktproto") }
+            forRepository { maven("https://jitpack.io") }
+            filter { includeGroup("com.github.Miogram.ktproto") }
         }
         google()
         mavenCentral()
     }
 }
-```
 
-then depend on the bom and the modules you use:
-
-```kotlin
+// build.gradle.kts
 dependencies {
-    implementation(platform("cn.ellerotta.ktproto:ktproto-bom:@VERSION@"))
-    implementation("cn.ellerotta.ktproto:ktproto-android") // ktproto-client on the jvm
-    testImplementation("cn.ellerotta.ktproto:ktproto-testing")
+    implementation(platform("com.github.Miogram.ktproto:ktproto-bom:v@VERSION@"))
+    implementation("com.github.Miogram.ktproto:ktproto-android")     // ktproto-client on the jvm
+    testImplementation("com.github.Miogram.ktproto:ktproto-testing")  // fake dcs for your tests
 }
 ```
-
-the installation guide on the documentation site covers the github registry, version catalogs
-and the tokens in detail.
 
 ## modules
 

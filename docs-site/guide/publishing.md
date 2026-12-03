@@ -20,16 +20,17 @@ the version is `version` in `gradle.properties`, the only place it lives. a pom 
 |---|---|---|---|
 | maven local | `publishToMavenLocal` | `~/.m2/repository` | none |
 | staging | `publishAllPublicationsToStagingRepository` | `build/maven-repo` (or `-Pktproto.staging.dir=…`) | none |
-| forgejo | `publishAllPublicationsToForgejoRepository` | `ktproto.forgejo.url` in `gradle.properties` (the registry's `/api/packages/Miogram/maven`; `-Pktproto.forgejo.url=…` overrides it, plain http is allowed for this repository only; without the property there is no forgejo repository) | `forgejoUsername`, `forgejoPassword` (an access token with `write:package`) |
 | github packages | `publishAllPublicationsToGithubPackagesRepository` | `https://maven.pkg.github.com/Miogram/ktproto` | `githubPackagesUsername`, `githubPackagesPassword` (`GITHUB_TOKEN` in a workflow, else a token with `write:packages`) |
 | maven central | `publishToMavenCentral` | the central portal, only with `ktproto.public=true` | `mavenCentralUsername`, `mavenCentralPassword` (a portal user token) |
 
 a property can come from `~/.gradle/gradle.properties`, from `-P` on the command line or from the environment as `ORG_GRADLE_PROJECT_<name>`:
 
 ```sh
-ORG_GRADLE_PROJECT_forgejoUsername=… ORG_GRADLE_PROJECT_forgejoPassword=… \
-  ./gradlew publishAllPublicationsToForgejoRepository
+ORG_GRADLE_PROJECT_githubPackagesUsername=… ORG_GRADLE_PROJECT_githubPackagesPassword=… \
+  ./gradlew publishAllPublicationsToGithubPackagesRepository
 ```
+
+a maintainer's own registry is one property away: `ktproto.forgejo.url` (in `~/.gradle/gradle.properties` or `ORG_GRADLE_PROJECT_ktproto.forgejo.url`, never in the repository) adds the repository `forgejo`, `publishAllPublicationsToForgejoRepository` with `forgejoUsername` and `forgejoPassword`; plain http is allowed for it alone
 
 the staging repository is a plain directory in maven layout: copy it next to a project that should build with prebuilt artifacts and point a `maven(uri("…"))` repository at it.
 
@@ -65,9 +66,9 @@ a release, step by step:
 
 ## maven central
 
-central takes only open source with a licence, sources, javadoc and signatures. the build already produces all of it; what is left is the account and the namespace.
+not yet. central takes only open source with a licence, sources, javadoc and signatures; the build already produces all of it, what is left is the account and the namespace.
 
-1. **make the repository public** and keep the `LICENSE` (gnu gpl v3.0) at its root
+1. keep the `LICENSE` (gnu gpl v3.0) at the root of the repository
 2. **sign in at [central.sonatype.com](https://central.sonatype.com)** and register a namespace. central verifies that the publisher owns it, and the group of every artifact must start with it:
 
    | namespace | how central verifies it | group |
@@ -85,20 +86,16 @@ to try it without the portal, `./gradlew publishToMavenLocal -PsigningInMemoryKe
 
 ## jitpack
 
-jitpack builds a tag of a public github repository on the first request, with no account and no secrets. it does not see a private repository (without a paid plan), so ktproto keeps no `jitpack.yml` while the repository is private. once it is public, commit this `jitpack.yml` at the root:
+jitpack builds a tag (or a commit) of the public github repository on the first request, with no account and no secrets, following `jitpack.yml` at the root: jdk 17, the android platform, then `./gradlew publishToMavenLocal`. on jitpack (the `JITPACK` environment variable) the build names its artifacts the way jitpack serves a multi-module repository, `com.github.Miogram.ktproto:<module>:<tag>` (from `GROUP`, `ARTIFACT` and `VERSION`), so the poms, the gradle module metadata and the bom point at each other there too; it leaves the javadoc jars empty (the api reference is on this site) to stay within jitpack's time limit, and publishes plain sources when the image has no `python3`.
 
-```yaml
-jdk:
-  - openjdk17
-before_install:
-  - yes | sdkmanager --licenses > /dev/null || true
-  - sdkmanager "platforms;android-37"
-install:
-  - echo "sdk.dir=$ANDROID_HOME" > local.properties
-  - ./gradlew publishToMavenLocal -Pgroup=com.github.Miogram.ktproto -x test
+try it locally as jitpack would run it:
+
+```sh
+JITPACK=true GROUP=com.github.Miogram ARTIFACT=ktproto VERSION=v1.2.3 ./gradlew publishToMavenLocal
+ls ~/.m2/repository/com/github/Miogram/ktproto/
 ```
 
-apps then resolve `com.github.Miogram.ktproto:<module>:<tag>`, or every module at once as `com.github.Miogram:ktproto:<tag>`, from `maven("https://jitpack.io")`.
+a release tag shows up at `https://jitpack.io/#Miogram/ktproto`; `https://jitpack.io/com/github/Miogram/ktproto/<tag>/build.log` is the log of its build.
 
 ## the documentation site
 

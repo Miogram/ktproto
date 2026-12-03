@@ -4,21 +4,21 @@ this page takes a jvm or android app from an empty build to a logged in account:
 
 ## add the dependency
 
-ktproto is not on maven central. add its repository with your token first, as [installation](/guide/installation) shows, then the bom and one module:
+add jitpack for ktproto's group as [installation](/guide/installation#jitpack) shows (no account or token; github packages and an included build work too), then the bom and one module:
 
 ::: code-group
 
 ```kotlin [android]
 dependencies {
-    implementation(platform("cn.ellerotta.ktproto:ktproto-bom:@VERSION@"))
-    implementation("cn.ellerotta.ktproto:ktproto-android")
+    implementation(platform("com.github.Miogram.ktproto:ktproto-bom:v@VERSION@"))
+    implementation("com.github.Miogram.ktproto:ktproto-android")
 }
 ```
 
 ```kotlin [jvm]
 dependencies {
-    implementation(platform("cn.ellerotta.ktproto:ktproto-bom:@VERSION@"))
-    implementation("cn.ellerotta.ktproto:ktproto-client")
+    implementation(platform("com.github.Miogram.ktproto:ktproto-bom:v@VERSION@"))
+    implementation("com.github.Miogram.ktproto:ktproto-client")
 }
 ```
 

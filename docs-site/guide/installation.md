@@ -25,29 +25,26 @@ every module ships its classes, a sources jar, a javadoc jar with the [api refer
 
 ## repositories
 
-the source repository is private for now, so the artifacts live in two registries that need a token to read. pick one; the forgejo registry is on the maintainers' own network for now, so ask them for its address (below: `<forgejo>`).
+ktproto is open source on [github](https://github.com/Miogram/ktproto). there are four ways to get it, from the simplest:
 
-| registry | url | token |
+| | coordinates | account or token |
 |---|---|---|
-| forgejo | `<forgejo>/api/packages/Miogram/maven` | a forgejo access token with the `read:package` scope |
-| github packages | `https://maven.pkg.github.com/Miogram/ktproto` | a github personal access token (classic) with `read:packages`, from an account with access to the repository |
+| [jitpack](#jitpack) | `com.github.Miogram.ktproto:<module>:v@VERSION@` | none |
+| [github packages](#github-packages) | `cn.ellerotta.ktproto:<module>:@VERSION@` | a github token with `read:packages` |
+| maven central | not yet | |
+| [from source](#from-source) | `cn.ellerotta.ktproto:<module>` from an included build | none |
 
-declare the repository in `settings.gradle.kts`, only for ktproto's group, so nothing else is looked up there and no other repository can serve a `cn.ellerotta.ktproto` artifact:
+### jitpack
 
-::: code-group
+[jitpack](https://jitpack.io/#Miogram/ktproto) builds a tag (or a commit) of the github repository the first time someone asks for it and serves the result, so there is nothing to sign up for. it publishes ktproto under its own group, `com.github.Miogram.ktproto`, with the tag as the version. declare it for that group only, so nothing else is looked up there:
 
-```kotlin [forgejo]
+```kotlin
+// settings.gradle.kts
 dependencyResolutionManagement {
     repositories {
         exclusiveContent {
-            forRepository {
-                maven("<forgejo>/api/packages/Miogram/maven") {
-                    name = "ktproto"
-                    isAllowInsecureProtocol = true   // only while the registry is served over plain http
-                    credentials(PasswordCredentials::class)
-                }
-            }
-            filter { includeGroup("cn.ellerotta.ktproto") }
+            forRepository { maven("https://jitpack.io") }
+            filter { includeGroup("com.github.Miogram.ktproto") }
         }
         google()
         mavenCentral()
@@ -55,7 +52,14 @@ dependencyResolutionManagement {
 }
 ```
 
-```kotlin [github packages]
+the first request for a new tag waits while jitpack builds it (a few minutes; the [build log](https://jitpack.io/#Miogram/ktproto) shows the progress), later ones come from its cache. a commit hash works as the version too, for something not tagged yet.
+
+### github packages
+
+every release is also on github packages. github asks for a token there even for public packages: a personal access token (classic) with the `read:packages` scope, from any github account.
+
+```kotlin
+// settings.gradle.kts
 dependencyResolutionManagement {
     repositories {
         exclusiveContent {
@@ -73,46 +77,57 @@ dependencyResolutionManagement {
 }
 ```
 
-:::
-
-`credentials(PasswordCredentials::class)` makes gradle read the properties `ktprotoUsername` and `ktprotoPassword` (the repository's `name` plus `Username` and `Password`). keep them out of the project, in `~/.gradle/gradle.properties`:
+`credentials(PasswordCredentials::class)` makes gradle read the properties `ktprotoUsername` (your github user) and `ktprotoPassword` (the token): the repository's `name` plus `Username` and `Password`. keep them out of the project, in `~/.gradle/gradle.properties`:
 
 ```properties
-ktprotoUsername=your-user
+ktprotoUsername=your-github-user
 ktprotoPassword=your-token
 ```
 
-or, on ci, as environment variables: `ORG_GRADLE_PROJECT_ktprotoUsername` and `ORG_GRADLE_PROJECT_ktprotoPassword`. a build that resolves ktproto without them fails with a message that names the missing property.
+or, on ci, as environment variables: `ORG_GRADLE_PROJECT_ktprotoUsername` and `ORG_GRADLE_PROJECT_ktprotoPassword` (in a github actions workflow, `github.actor` and `GITHUB_TOKEN` with `packages: read`). a build that resolves ktproto without them fails with a message that names the missing property.
 
 ::: warning never commit a token
-a token in `gradle.properties` of the project, in `settings.gradle.kts` or in a ci log gives everyone who reads it access to the registry. the user's `~/.gradle/gradle.properties` and ci secrets are the places for it
+a token in the project's `gradle.properties`, in `settings.gradle.kts` or in a ci log is readable by everyone who reads them. the user's `~/.gradle/gradle.properties` and ci secrets are the places for it
 :::
+
+### from source
+
+with the source checked out next to the app, an included build replaces the artifacts and changes to ktproto show up in the app at once:
+
+```kotlin
+// settings.gradle.kts of the app
+includeBuild("../ktproto")
+```
+
+the `cn.ellerotta.ktproto` coordinates then resolve to the projects of the included build, with or without a version. `./gradlew publishToMavenLocal` in ktproto puts every artifact into `~/.m2` instead; add `mavenLocal()` in an `exclusiveContent` block for `cn.ellerotta.ktproto` to use them.
 
 ## dependencies
 
+the bom gives every module the same version, so the modules themselves need none. the group and the version depend on the repository:
+
 ::: code-group
 
-```kotlin [build.gradle.kts]
+```kotlin [jitpack]
+dependencies {
+    implementation(platform("com.github.Miogram.ktproto:ktproto-bom:v@VERSION@"))
+    implementation("com.github.Miogram.ktproto:ktproto-android")   // ktproto-client on the jvm
+    testImplementation("com.github.Miogram.ktproto:ktproto-testing")
+}
+```
+
+```kotlin [github packages, from source]
 dependencies {
     implementation(platform("cn.ellerotta.ktproto:ktproto-bom:@VERSION@"))
-    implementation("cn.ellerotta.ktproto:ktproto-android")
+    implementation("cn.ellerotta.ktproto:ktproto-android")         // ktproto-client on the jvm
     testImplementation("cn.ellerotta.ktproto:ktproto-testing")
 }
 ```
 
-```kotlin [jvm]
+```groovy [build.gradle (jitpack)]
 dependencies {
-    implementation(platform("cn.ellerotta.ktproto:ktproto-bom:@VERSION@"))
-    implementation("cn.ellerotta.ktproto:ktproto-client")
-    testImplementation("cn.ellerotta.ktproto:ktproto-testing")
-}
-```
-
-```groovy [build.gradle]
-dependencies {
-    implementation platform("cn.ellerotta.ktproto:ktproto-bom:@VERSION@")
-    implementation "cn.ellerotta.ktproto:ktproto-android"
-    testImplementation "cn.ellerotta.ktproto:ktproto-testing"
+    implementation platform("com.github.Miogram.ktproto:ktproto-bom:v@VERSION@")
+    implementation "com.github.Miogram.ktproto:ktproto-android"
+    testImplementation "com.github.Miogram.ktproto:ktproto-testing"
 }
 ```
 
@@ -120,7 +135,21 @@ dependencies {
 
 ### version catalog
 
-```toml
+::: code-group
+
+```toml [jitpack]
+# gradle/libs.versions.toml
+[versions]
+ktproto = "v@VERSION@"
+
+[libraries]
+ktproto-bom = { module = "com.github.Miogram.ktproto:ktproto-bom", version.ref = "ktproto" }
+ktproto-android = { module = "com.github.Miogram.ktproto:ktproto-android" }
+ktproto-client = { module = "com.github.Miogram.ktproto:ktproto-client" }
+ktproto-testing = { module = "com.github.Miogram.ktproto:ktproto-testing" }
+```
+
+```toml [github packages, from source]
 # gradle/libs.versions.toml
 [versions]
 ktproto = "@VERSION@"
@@ -131,6 +160,8 @@ ktproto-android = { module = "cn.ellerotta.ktproto:ktproto-android" }
 ktproto-client = { module = "cn.ellerotta.ktproto:ktproto-client" }
 ktproto-testing = { module = "cn.ellerotta.ktproto:ktproto-testing" }
 ```
+
+:::
 
 ```kotlin
 dependencies {
@@ -145,21 +176,3 @@ the libraries without a version take theirs from the bom. a test source set need
 ## at runtime
 
 `KtprotoVersion.NAME` (in `ktproto-core`) is the version with the commit it was built from, for example `@VERSION@-1a2b3c4`, and `cn.ellerotta.ktproto.api.LAYER` the tl layer (@LAYER@). log both with a bug report.
-
-## building from source
-
-with the source checked out next to the app, an included build replaces the artifacts and changes to ktproto show up in the app at once:
-
-```kotlin
-// settings.gradle.kts of the app
-includeBuild("../ktproto")
-```
-
-the same coordinates then resolve to the projects of the included build. `./gradlew publishToMavenLocal` in ktproto puts every artifact into `~/.m2`; add `mavenLocal()` in an `exclusiveContent` block like above to use them.
-
-## if the repository goes public
-
-two more ways open up, without tokens. neither works while the repository is private.
-
-- **maven central**: the artifacts would come from `mavenCentral()` with no repository block at all. the poms, sources, javadoc jars and signatures are already what central asks for; [publishing](/guide/publishing#maven-central) has the steps. the group may change then, so check this page for the coordinates.
-- **jitpack**: builds a git tag on request. with `maven("https://jitpack.io")` in the repositories (limited to `com.github.Miogram` by an `exclusiveContent` filter), the modules resolve as `com.github.Miogram.ktproto:ktproto-client:v@VERSION@`, or all of them at once as `com.github.Miogram:ktproto:v@VERSION@`.

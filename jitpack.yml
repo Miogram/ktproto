@@ -1,0 +1,8 @@
+jdk:
+  - openjdk17
+before_install:
+  - yes | sdkmanager --licenses > /dev/null || true
+  - sdkmanager "platforms;android-37"
+install:
+  - echo "sdk.dir=$ANDROID_HOME" > local.properties
+  - ./gradlew publishToMavenLocal --no-configuration-cache --max-workers=2

@@ -77,24 +77,16 @@ scripts/check-all.sh            # everything: coverage, r8 proof, integration te
 
 ## install
 
-the artifacts are on the forgejo maven registry `http://10.0.1.206:3000/api/packages/Miogram/maven` (the lan, plain
-http) and on github packages `https://maven.pkg.github.com/Miogram/ktproto`; both need a read token while the repository is private
-(`ktprotoUsername` and `ktprotoPassword` in `~/.gradle/gradle.properties`). the bom `ktproto-bom` gives every
-module one version:
+ktproto builds on [jitpack](https://jitpack.io/#Miogram/ktproto) from every tag, no account or token needed; the bom
+`ktproto-bom` gives every module one version:
 
 ```kotlin
 // settings.gradle.kts
 dependencyResolutionManagement {
     repositories {
         exclusiveContent {
-            forRepository {
-                maven("http://10.0.1.206:3000/api/packages/Miogram/maven") {
-                    name = "ktproto"
-                    isAllowInsecureProtocol = true
-                    credentials(PasswordCredentials::class)
-                }
-            }
-            filter { includeGroup("cn.ellerotta.ktproto") }
+            forRepository { maven("https://jitpack.io") }
+            filter { includeGroup("com.github.Miogram.ktproto") }
         }
         google()
         mavenCentral()
@@ -103,16 +95,18 @@ dependencyResolutionManagement {
 
 // build.gradle.kts
 dependencies {
-    implementation(platform("cn.ellerotta.ktproto:ktproto-bom:0.4.7"))
-    implementation("cn.ellerotta.ktproto:ktproto-android")     // ktproto-client on the jvm
-    testImplementation("cn.ellerotta.ktproto:ktproto-testing")  // fake dcs for your tests
+    implementation(platform("com.github.Miogram.ktproto:ktproto-bom:v0.4.7"))
+    implementation("com.github.Miogram.ktproto:ktproto-android")     // ktproto-client on the jvm
+    testImplementation("com.github.Miogram.ktproto:ktproto-testing")  // fake dcs for your tests
 }
 ```
 
+the same artifacts are on github packages as `cn.ellerotta.ktproto:<module>:0.4.7` (github asks for a token with
+`read:packages` there even for public packages); maven central: not yet.
+
 every module ships a sources jar (without comments), a javadoc jar (dokka html), a pom with licence and scm, and
 gradle module metadata; `ktproto-android` is the release aar. the guide `docs-site/guide/installation.md` has the
-version catalog, the github packages variant and what changes once the repository is public (maven central,
-jitpack); `docs-site/guide/publishing.md` how a release is published.
+version catalog and the github packages variant; `docs-site/guide/publishing.md` how a release is published.
 
 `./gradlew publishToMavenLocal` puts every artifact into `~/.m2`, and `scripts/check-published.sh` builds
 `samples/maven-consumer` against the published artifacts only (through the bom, with `mavenLocal()` filtered to

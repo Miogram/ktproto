@@ -154,8 +154,9 @@ extension. see `docs/ARCHITECTURE.md`
 4. commit from a clean tree, so a build of that commit reports `x.y.z-<commit>` without `-dirty`
 5. the owner tags `vx.y.z` and pushes the tag: `.github/workflows/publish.yml` builds, tests, publishes to github
    packages (and maven central once `ktproto.public=true`) and makes the github release from the changelog section.
-   forgejo by hand: `./gradlew publishAllPublicationsToForgejoRepository` with `forgejoUsername` and
-   `forgejoPassword`. agents never tag or push (see `docs-site/guide/publishing.md`)
+   jitpack builds the tag on its first request (`jitpack.yml`). forgejo by hand: `ktproto.forgejo.url` (the lan
+   registry, only in `~/.gradle/gradle.properties`), then `./gradlew publishAllPublicationsToForgejoRepository` with
+   `forgejoUsername` and `forgejoPassword`. agents never tag or push (see `docs-site/guide/publishing.md`)
 6. the public copy of the repository is `scripts/publish-mirror.sh` (`scripts/README-mirror.md`): no docs, journals,
    scripts or comments; anything public must not cite `docs/`, journals or audits
 
@@ -263,10 +264,10 @@ commit) before starting the next
    fallback, file reference refresh, cdn redirects with hash checks). left: the cdn path is only
    tested against `FakeCluster`; check it on the test dcs with a dc 2 account (see
    https://core.telegram.org/cdn#testing-cdn-redirects) once the real login test runs
-6. **publish: done** (journal 0033 for maven local, journal 0229 for the registries): licence gpl-3.0-only, poms
-   for maven central, signing with an in-memory key, the bom, forgejo and github packages, the release workflow.
-   left: the repository is private, so maven central and jitpack wait until the owner makes it public
-   (`ktproto.public=true`, `docs-site/guide/publishing.md`)
+6. **publish: done** (journal 0033 for maven local, journal 0229 for the registries, journal 0234 for jitpack):
+   licence gpl-3.0-only, poms for maven central, signing with an in-memory key, the bom, jitpack, github packages,
+   the release workflow. the repository is public since 3 december 2026. left: maven central (namespace, secrets,
+   `ktproto.public=true`, `docs-site/guide/publishing.md`)
 7. **branch coverage**: lines are about 93 %, branches about 72 %. raise branch coverage in
    `ktproto-session` and `ktproto-client` error paths (bad_msg_notification codes, migrations,
    flood waits). raise the kover bound only after the numbers are there

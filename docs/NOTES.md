@@ -258,8 +258,10 @@ see [decisions/](decisions/) for ADRs
 - `ClientConfig.appVersion` is the app's version in `initConnection`, not the library's: the
   default is `unknown`, `androidClientConfig` passes the package's `versionName`
 - licence: gpl-3.0-only (the owner's decision of 2 december 2026, journal 0229), the text in `LICENSE` and in
-  every pom. the repository stays private for now, so the artifacts go to the forgejo registry and github
-  packages, both read with a token; maven central and jitpack wait for the repository to be public
+  every pom. the repository is public since 3 december 2026 (journal 0234): jitpack builds every tag as
+  `com.github.Miogram.ktproto:<module>:<tag>` (the `JITPACK` environment variable switches the coordinates), github
+  packages has `cn.ellerotta.ktproto` with a read token, maven central is not set up. the lan forgejo registry is
+  configured only from `~/.gradle/gradle.properties` (`ktproto.forgejo.url`), never in the repository
 
 ## updates
 

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- build: jitpack builds ktproto from any tag or commit as `com.github.Miogram.ktproto:<module>:<tag>` (`jitpack.yml`; poms, module metadata and the bom use jitpack's coordinates there); the installation guide puts jitpack first, github packages second, maven central "not yet" and an included build fourth; the lan forgejo address is no longer in `gradle.properties` (journal 0234)
 - build: ktproto is published as prebuilt maven libraries under the gnu gpl v3.0 only (`LICENSE`): complete poms (licence, developer, scm, issues), sources jars without comments, dokka javadoc jars, gradle module metadata, signing with an in-memory key when one is given, the bom `ktproto-bom`; repositories forgejo (`publishAllPublicationsToForgejoRepository`), github packages, a staging directory and maven central behind `ktproto.public`; the release workflow `.github/workflows/publish.yml` for tags `v*`; `ktproto-testing` is published for apps' tests (journal 0229)
 - build: `scripts/publish-mirror.sh` makes the public copy of the repository: no docs, journals, scripts or comments, the licence and a public readme, one commit per release in `../ktproto-public`, never pushed (journal 0229)
 - docs: the security review of 18 november 2026 in `docs/11-18-sec-review.md`: no high, 3 medium and 27 low findings, each with a box for its fix (journal 0160)

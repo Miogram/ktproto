@@ -1,3 +1,5 @@
+import cn.ellerotta.ktproto.build.publish.Jitpack
+
 plugins {
     id("com.vanniktech.maven.publish.base")
 }
@@ -12,7 +14,11 @@ val public = providers.gradleProperty("ktproto.public").map(String::toBoolean).o
 val signingKey = providers.gradleProperty("signingInMemoryKey")
 
 mavenPublishing {
-    coordinates(group.toString(), project.name, version.toString())
+    if (Jitpack.active(project)) {
+        coordinates(Jitpack.group(project), project.name, Jitpack.version(project))
+    } else {
+        coordinates(group.toString(), project.name, version.toString())
+    }
     pomFromGradleProperties()
     pom {
         name.set(project.name)

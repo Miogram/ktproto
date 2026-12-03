@@ -1,5 +1,5 @@
+import cn.ellerotta.ktproto.build.publish.Jitpack
 import cn.ellerotta.ktproto.build.publish.StrippedSources
-import com.vanniktech.maven.publish.JavadocJar
 import com.vanniktech.maven.publish.KotlinJvm
 import com.vanniktech.maven.publish.MavenPublishBaseExtension
 import com.vanniktech.maven.publish.SourcesJar
@@ -21,7 +21,7 @@ if (project.name.startsWith("ktproto-")) {
     apply(plugin = "ktproto.dokka")
     apply(plugin = "ktproto.publishing")
     extensions.configure<MavenPublishBaseExtension> {
-        configure(KotlinJvm(JavadocJar.Dokka("dokkaGeneratePublicationHtml"), SourcesJar.Sources()))
+        configure(KotlinJvm(Jitpack.javadocJar(project), SourcesJar.Sources()))
     }
     StrippedSources.jvm(project)
     apply(plugin = "ru.vyarus.animalsniffer")

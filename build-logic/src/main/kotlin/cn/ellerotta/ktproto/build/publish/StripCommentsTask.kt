@@ -91,9 +91,16 @@ object StrippedSources {
     }
 }
 
-/** null in the public mirror, whose sources have no comments and which ships without the tool */
+/**
+ * null in the public mirror, whose sources have no comments and which ships without the tool, and where `python3`
+ * is not on the path (a build image without it publishes the sources as they are)
+ */
 private fun Project.mirrorTool(): RegularFile? =
-    rootProject.layout.projectDirectory.file("scripts/mirror_tool.py").takeIf { it.asFile.isFile }
+    rootProject.layout.projectDirectory.file("scripts/mirror_tool.py").takeIf { it.asFile.isFile && hasPython() }
+
+private fun Project.hasPython(): Boolean =
+    providers.environmentVariable("PATH").orNull.orEmpty().split(File.pathSeparator)
+        .any { it.isNotEmpty() && File(it, "python3").canExecute() }
 
 private fun Project.strippedDirectory(): File = layout.buildDirectory.dir("stripped-sources").get().asFile
 

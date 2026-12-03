@@ -39,27 +39,27 @@ features:
 
 ## add it to a project
 
-ktproto is published as maven artifacts under `cn.ellerotta.ktproto`, with a bom so every module has one version. the registries need a token to read while the repository is private: [installation](/guide/installation) shows the repository block.
+ktproto is open source and builds on [jitpack](https://jitpack.io/#Miogram/ktproto) from every tag, with a bom so every module has one version: add `maven("https://jitpack.io")` for the group `com.github.Miogram.ktproto` as [installation](/guide/installation#repositories) shows, no account or token needed.
 
 ::: code-group
 
 ```kotlin [build.gradle.kts]
 dependencies {
-    implementation(platform("cn.ellerotta.ktproto:ktproto-bom:@VERSION@"))
-    implementation("cn.ellerotta.ktproto:ktproto-android")   // or ktproto-client on the jvm
-    testImplementation("cn.ellerotta.ktproto:ktproto-testing")
+    implementation(platform("com.github.Miogram.ktproto:ktproto-bom:v@VERSION@"))
+    implementation("com.github.Miogram.ktproto:ktproto-android")   // or ktproto-client on the jvm
+    testImplementation("com.github.Miogram.ktproto:ktproto-testing")
 }
 ```
 
 ```toml [libs.versions.toml]
 [versions]
-ktproto = "@VERSION@"
+ktproto = "v@VERSION@"
 
 [libraries]
-ktproto-bom = { module = "cn.ellerotta.ktproto:ktproto-bom", version.ref = "ktproto" }
-ktproto-android = { module = "cn.ellerotta.ktproto:ktproto-android" }
-ktproto-client = { module = "cn.ellerotta.ktproto:ktproto-client" }
-ktproto-testing = { module = "cn.ellerotta.ktproto:ktproto-testing" }
+ktproto-bom = { module = "com.github.Miogram.ktproto:ktproto-bom", version.ref = "ktproto" }
+ktproto-android = { module = "com.github.Miogram.ktproto:ktproto-android" }
+ktproto-client = { module = "com.github.Miogram.ktproto:ktproto-client" }
+ktproto-testing = { module = "com.github.Miogram.ktproto:ktproto-testing" }
 ```
 
 :::
