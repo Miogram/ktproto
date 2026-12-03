@@ -95,13 +95,13 @@ dependencyResolutionManagement {
 
 // build.gradle.kts
 dependencies {
-    implementation(platform("com.github.Miogram.ktproto:ktproto-bom:v0.4.7"))
+    implementation(platform("com.github.Miogram.ktproto:ktproto-bom:v0.5.0"))
     implementation("com.github.Miogram.ktproto:ktproto-android")     // ktproto-client on the jvm
     testImplementation("com.github.Miogram.ktproto:ktproto-testing")  // fake dcs for your tests
 }
 ```
 
-the same artifacts are on github packages as `cn.ellerotta.ktproto:<module>:0.4.7` (github asks for a token with
+the same artifacts are on github packages as `cn.ellerotta.ktproto:<module>:0.5.0` (github asks for a token with
 `read:packages` there even for public packages); maven central: not yet.
 
 every module ships a sources jar (without comments), a javadoc jar (dokka html), a pom with licence and scm, and
@@ -118,7 +118,7 @@ includeBuild("../ktproto")
 
 // app/build.gradle.kts
 dependencies {
-    implementation("cn.ellerotta.ktproto:ktproto-android:0.4.7")
+    implementation("cn.ellerotta.ktproto:ktproto-android:0.5.0")
 }
 ```
 

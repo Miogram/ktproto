@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-03
+
 ### Added
 
 - build: jitpack builds again: verification metadata for what a build with an empty gradle home fetches (bom `.module` files), `platforms;android-37.0` through the image's android cli, `ktproto.compileSdk` (default 37) set to the newest platform the image has, git trusts the build directory (journal 0235)
