@@ -171,6 +171,16 @@ public class TelegramClient(public val config: ClientConfig) {
 
     private val stateFlow = MutableStateFlow(ClientState.Disconnected)
 
+    // Closed is for good: no connect, disconnect or home session's state after close() takes the client out of it, so every
+    // check of it holds (journal 0237); false for a closed client
+    private fun moveTo(state: ClientState): Boolean {
+        while (true) {
+            val current = stateFlow.value
+            if (current == ClientState.Closed) return false
+            if (stateFlow.compareAndSet(current, state)) return true
+        }
+    }
+
     // set by disconnect() until the next connect(); calls wait meanwhile instead of opening connections
     private val offline = MutableStateFlow(false)
 
@@ -342,12 +352,14 @@ public class TelegramClient(public val config: ClientConfig) {
      * are stored apart from it, and telegram's apps do not wait for `help.getConfig` either. without
      * one, and on a connect while connected, it fetches `help.getConfig`. a bound temporary key of an
      * earlier session goes on without a key exchange while it is valid. a [disconnect] before it is
-     * done makes it fail with [SessionClosedException]
+     * done makes it fail with [SessionClosedException], and so does a [close] before or during it
      */
     public suspend fun connect(): Config {
+        // a closed client stays closed: nothing of it changes, opens or is claimed (journal 0237)
+        if (stateFlow.value == ClientState.Closed) throw SessionClosedException(CLIENT_CLOSED)
         val resuming = offline.value || fetchConfig == null
         offline.value = false
-        stateFlow.value = ClientState.Connecting
+        if (!moveTo(ClientState.Connecting)) throw SessionClosedException(CLIENT_CLOSED)
         ensureLoaded()
         // a connect while connected asks for a fresh config
         val cached = if (resuming) lastConfig ?: storedConfig() else null
@@ -1081,13 +1093,14 @@ public class TelegramClient(public val config: ClientConfig) {
         homeJob = scope.launch {
             launch { dcSession.session.unhandled.collect { updatesFlow.tryEmit(it) } }
             dcSession.session.state.collect { s ->
-                if (stateFlow.value == ClientState.Closed) return@collect
-                stateFlow.value = when (s) {
-                    SessionState.Connected -> ClientState.Ready
-                    SessionState.Connecting -> ClientState.Connecting
-                    SessionState.Disconnected -> ClientState.Disconnected
-                    SessionState.Closed -> ClientState.Disconnected
-                }
+                moveTo(
+                    when (s) {
+                        SessionState.Connected -> ClientState.Ready
+                        SessionState.Connecting -> ClientState.Connecting
+                        SessionState.Disconnected -> ClientState.Disconnected
+                        SessionState.Closed -> ClientState.Disconnected
+                    },
+                )
             }
         }
     }
@@ -1277,7 +1290,7 @@ public class TelegramClient(public val config: ClientConfig) {
         all.forEach { it.close() }
         extensions.values.forEach { it.close() }
         extensions.clear()
-        if (stateFlow.value != ClientState.Closed) stateFlow.value = ClientState.Disconnected
+        moveTo(ClientState.Disconnected)
         log("disconnected")
     }
 

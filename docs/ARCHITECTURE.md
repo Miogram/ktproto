@@ -207,6 +207,7 @@ connect(): online --> help.getConfig on a new home session --> UpdatesGap --> up
    config timer: at each `expires` --> help.getConfig (stopped by disconnect)
 disconnect() before connect() is done --> connect() fails with SessionClosedException, it never waits
 close() while offline --> waiting calls fail with SessionClosedException
+connect() after close(), also while a close goes on --> SessionClosedException; the state stays Closed, nothing dials or claims a main session
 ```
 
 the client's own state (the stored session, the open sessions, the per-dc locks) is behind one monitor that no section

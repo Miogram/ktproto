@@ -117,6 +117,31 @@ class ParallelSessionsTest {
     }
 
     @Test
+    fun aConnectOnAClosedClientOpensNothingAndLeavesTheLoginToTheNextClient() = runBlocking {
+        // journal 0237: an app closed a client it had taken offline while a read it asked again during the close connected that
+        // client; the connect made the closed client connecting again, opened a main session on it and kept the login's claim
+        FakeCluster().use { cluster ->
+            withTimeout(90_000) {
+                val storage = InMemorySessionStorage()
+                val first = TelegramClient(config(cluster, storage))
+                first.connect()
+                first.login()
+                first.disconnect()
+                first.close()
+                val accepted = cluster.connectionsAccepted()
+                val closed = assertFailsWith<SessionClosedException> { first.connect() }
+                assertEquals("the client was closed", closed.message)
+                assertEquals(ClientState.Closed, first.state.value)
+                assertEquals(accepted, cluster.connectionsAccepted(), "the closed client connected again")
+                // no main session of the login is left claimed in the process
+                val second = TelegramClient(config(cluster, storage))
+                second.invoke(GetUsers(listOf(InputUserSelf)))
+                second.close()
+            }
+        }
+    }
+
+    @Test
     fun aClientWithoutUpdatesNeverBecomesTheUpdatesTargetNorCatchesUp() = runBlocking {
         FakeCluster().use { cluster ->
             withTimeout(90_000) {

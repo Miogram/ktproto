@@ -125,4 +125,5 @@ animalsnifferMain of every jvm module passed
 - found while reading the code, not tested and not changed here: `connect()` does not refuse a closed client. it sets
   the state to connecting, after which the closed check in `sessionFor` passes and a session can open on the closed
   client, its main session claimed for the process (the way of journal 0228, by `connect()` instead of a call). miogram
-  can get there: its reads asked again during its close call `connect()` of the closing client when it is offline
+  can get there: its reads asked again during its close call `connect()` of the closing client when it is offline.
+  fixed in journal 0237
