@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- ci: the ci and schema workflows run again, in plain shell steps (the organisation allows no third-party actions): checkout with `GITHUB_TOKEN`, the runner's jdk 17, android sdk and python (journal 0240)
+
 ## [0.5.0] - 2026-12-03
 
 ### Added

@@ -1,3 +1,5 @@
+# weekly: fails when the pinned tl schema source changed or core.telegram.org publishes a newer layer. the organisation
+# allows only local actions, so every step is plain shell on the runner's own git and python 3.
 name: schema
 
 on:
@@ -12,13 +14,19 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: "3.12"
+      - name: checkout
+        run: |
+          git init -q .
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          git log --oneline -1
+          python3 --version
       - name: download the schemas from the configured source
-        run: scripts/update-schema.py --source-file schema/source.txt
+        run: python3 scripts/update-schema.py --source-file schema/source.txt
       - name: fail when the source changed
         run: |
           if ! git diff --quiet -- schema/; then
@@ -31,7 +39,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           ours=$(sed -n 's|^// LAYER \([0-9]*\)$|\1|p' schema/api.tl)
-          official=$(scripts/update-schema.py --official-layer)
+          official=$(python3 scripts/update-schema.py --official-layer)
           echo "schema/api.tl: layer $ours, core.telegram.org: layer $official"
           if [ "$official" -gt "$ours" ]; then
             echo "::error::core.telegram.org publishes layer $official, newer than $ours (see AGENTS.md, recipe 'update the tl schema')"
