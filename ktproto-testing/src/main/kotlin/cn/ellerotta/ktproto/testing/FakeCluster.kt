@@ -101,7 +101,7 @@ public class FakeCluster(
     /** offsets of the `upload.getFile` calls that returned data, in the order they were answered */
     public val downloadedOffsets: MutableList<Long> = java.util.concurrent.CopyOnWriteArrayList()
 
-    /** limits of the `upload.getFile` calls that returned data, in the order they were answered */
+    /** limits of the `upload.getFile` calls that returned data, in the order they were answered, each at the index of its offset in [downloadedOffsets] */
     public val downloadedLimits: MutableList<Int> = java.util.concurrent.CopyOnWriteArrayList()
 
     /** the session_ids that `upload.getFile` calls of the fake document came from */
@@ -400,8 +400,11 @@ public class FakeCluster(
                 if (call.cdnSupported && cdn != null) return@on FakeAnswer.Result(cdn.redirect())
                 val start = minOf(call.offset, fileBytes.size.toLong()).toInt()
                 val end = minOf(start + call.limit, fileBytes.size)
-                downloadedOffsets += call.offset
-                downloadedLimits += call.limit
+                // together, so two connections answering at once cannot pair one call's offset with the other's limit
+                synchronized(downloadedOffsets) {
+                    downloadedOffsets += call.offset
+                    downloadedLimits += call.limit
+                }
                 FakeAnswer.Result(File(type = FilePartial, mtime = 0, bytes = fileBytes.copyOfRange(start, end)))
             } finally {
                 activeDownloads.decrementAndGet()

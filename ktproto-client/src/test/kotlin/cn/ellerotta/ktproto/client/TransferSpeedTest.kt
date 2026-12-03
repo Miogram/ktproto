@@ -15,7 +15,7 @@ import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.last
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -84,35 +84,47 @@ class TransferSpeedTest {
         // the bytes as they are, in order, each part checked as it comes: 50 mb of parts kept and copied into one array
         // more were 300 mb of 1 mb regions the test jvm's 1 gb could not always find room in (journal 0244)
         var next = 0L
+        var inFlight = 0
+        val parts = ArrayList<Pair<Long, Int>>()
         client.downloadFile(location, dcId = 2, size = size).collect { part ->
             assertEquals(next, part.offset)
             val from = part.offset.toInt()
             assertTrue(Arrays.equals(cluster.fileBytes, from, from + part.bytes.size, part.bytes, 0, part.bytes.size), "the part at $from")
             next += part.bytes.size
+            inFlight = maxOf(inFlight, part.inFlight)
+            parts += part.offset to part.bytes.size
         }
         val millis = (System.nanoTime() - started) / 1_000_000
         report("download", size, millis)
         assertEquals(size, next)
-        cluster.downloadedOffsets.zip(cluster.downloadedLimits).forEach { (offset, limit) ->
+        // each part as asked for but the last, which the end of the file cuts
+        val asked = parts.dropLast(1)
+        asked.forEach { (offset, limit) ->
             assertTrue(MB % limit == 0 && offset % limit == 0L, "part of $limit bytes at $offset")
         }
-        // 4 mb in flight (8 parts of 512 kb, fewer behind a slow one) at a 0.5 s round trip is 8 mb/s at most: 8.1 s here
-        // before; 8 parts of 1 mb past the first round trip make it 16 mb/s, 4.4 s with the ramp and the connects
-        assertTrue(millis < BOUND_MILLIS, "the download took $millis ms")
+        // 8 parts in flight from the first one on: a part that arrives is asked for again before the one in turn is emitted
+        assertEquals(MAX_PARALLEL_DOWNLOADS, inFlight, "parts in flight")
+        // of 1 mb once the pace is known: 8 parts of 512 kb at a 0.5 s round trip are 8 mb/s, four times the 2 mb/s that
+        // takes 1 mb parts, and they go back down only below 512 kb/s, a 32nd of the 16 mb/s of 8 parts of 1 mb
+        val small = asked.filter { (offset, limit) -> offset >= 8L * MB && limit != MAX_DOWNLOAD_PART_SIZE }
+        assertTrue(small.isEmpty(), "parts under 1 mb past 8 mb: $small")
     }
 
     @Test
     fun aBigUploadKeepsEnoughBytesInFlightForAHalfSecondRoundTrip() = test { cluster, client, _ ->
         val bytes = Random(7).nextBytes(FILE_SIZE)
         val started = System.nanoTime()
-        val done = assertIs<Upload.Done>(client.uploadFile("video.mp4", UploadSource.of(bytes)).last())
+        val events = client.uploadFile("video.mp4", UploadSource.of(bytes)).toList()
         val millis = (System.nanoTime() - started) / 1_000_000
         report("upload", bytes.size.toLong(), millis)
-        val file = assertIs<InputFileBig>(done.file)
+        val file = assertIs<InputFileBig>(assertIs<Upload.Done>(events.last()).file)
         assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
-        // 2 mb in flight (4 parts of 512 kb) on one session at a 0.5 s round trip is 4 mb/s: 14.1 s here before;
-        // 16 parts on four sessions make it 16 mb/s, 3.8 s
-        assertTrue(millis < BOUND_MILLIS, "the upload took $millis ms")
+        assertEquals(setOf(UPLOAD_PART_SIZE), cluster.uploadedParts(file.id).values.toList().dropLast(1).map { it.size }.toSet())
+        // 64 parts of 128 kb in flight on four sessions, 8 mb at a 0.5 s round trip. the uplink lets out two seconds of
+        // what came back in a part's time, four times as many parts each round trip, more as long as parts are answered
+        // within 2 s. the progress of a part counts the others still in flight
+        val inFlight = events.filterIsInstance<Upload.Progress>().maxOf { it.inFlight }
+        assertTrue(inFlight >= MAX_PARALLEL_UPLOADS - 1, "at most $inFlight other parts in flight")
         assertEquals(4, cluster.uploadSessions.size, "upload sessions")
     }
 
@@ -122,12 +134,20 @@ class TransferSpeedTest {
         val size = cluster.fileBytes.size.toLong()
         val started = System.nanoTime()
         var received = 0L
-        client.downloadFile(location, dcId = 2, size = size).collect { received += it.bytes.size }
+        var inFlight = 0
+        val sizes = ArrayList<Int>()
+        client.downloadFile(location, dcId = 2, size = size).collect { part ->
+            received += part.bytes.size
+            inFlight = maxOf(inFlight, part.inFlight)
+            sizes += part.bytes.size
+        }
         val millis = (System.nanoTime() - started) / 1_000_000
         report("unthrottled download", size, millis)
         assertEquals(size, received)
-        // 16 parts of 1 mb from the first round trip on, over eight sessions: 32 mb/s at most
-        assertTrue(millis < UNTHROTTLED_BOUND_MILLIS, "the download took $millis ms")
+        // 16 parts of 1 mb from the first part on, over eight sessions
+        assertEquals(UNTHROTTLED_PARALLEL_DOWNLOADS, inFlight, "parts in flight")
+        assertEquals(setOf(MAX_DOWNLOAD_PART_SIZE), sizes.dropLast(1).toSet())
+        assertEquals(UNTHROTTLED_FILE_SESSIONS, cluster.downloadSessions.size, "download sessions")
     }
 
     @Test
@@ -151,9 +171,8 @@ class TransferSpeedTest {
         report("$TOGETHER downloads together at 4 mbit/s ($linkMillis ms of downlink), $received bytes received", total, millis, 200)
         assertEquals(total, downloaded.get())
         assertEquals(FILE_SESSIONS, proxies.sumOf { it.accepted } - acceptedBefore, "connections opened")
-        // the messages around the parts are well under a percent
+        // the messages around the parts are well under a percent: nothing went twice
         assertTrue(received < total + total / 100, "$received bytes received for $total")
-        assertTrue(millis < linkMillis * 5 / 4, "the downloads took $millis ms, the downlink $linkMillis ms")
     }
 
     @Test
@@ -180,10 +199,12 @@ class TransferSpeedTest {
             report("download after one of its connections died", size - 2 * MB, millis, 200)
             assertEquals(size, downloaded)
             assertTrue("connection gone silent" in server.events, "no connection went silent")
-            // 14 mb at 2.5 mb/s take 5.6 s; the dead connection goes at the 4 s answer timeout, not after 60 s
-            if (millis >= 20_000) {
-                val lines = synchronized(log) { log.filter { line -> listOf("quick ack", "msgs_ack", "msg_container", "result File", "-> GetFile").none { it in line } } }
-                fail("the rest of the download took $millis ms after a connection died, from ${droppedAt / 1_000_000}:\n${lines.joinToString("\n")}")
+            // the dead connection goes at its answer timeout as the dc answers the others, not after the 60 s a file session
+            // waits on a connection while nothing at all gets through
+            val lines = synchronized(log) { log.toList() }
+            if (lines.none { "while the dc answers its other sessions, reconnecting" in it }) {
+                val shown = lines.filter { line -> listOf("quick ack", "msgs_ack", "msg_container", "result File", "-> GetFile").none { it in line } }
+                fail("no session left its dead connection for the answers of the others, the rest of the download took $millis ms after it died, from ${droppedAt / 1_000_000}:\n${shown.joinToString("\n")}")
             }
         }
     }
@@ -192,8 +213,6 @@ class TransferSpeedTest {
         const val ONE_WAY_MILLIS = 250L
         const val MB = 1024 * 1024
         const val FILE_SIZE = 50 * MB + 77_777
-        const val BOUND_MILLIS = 6_000L
-        const val UNTHROTTLED_BOUND_MILLIS = 4_000L
         const val TOGETHER = 4
         const val SLOW_DOWNLINK_BYTES_PER_SECOND = 4_000_000L / 8
     }

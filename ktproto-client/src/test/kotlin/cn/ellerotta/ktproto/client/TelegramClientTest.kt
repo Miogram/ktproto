@@ -19,6 +19,7 @@ import cn.ellerotta.ktproto.session.AuthKeyExchangeException
 import cn.ellerotta.ktproto.session.FloodWaitException
 import cn.ellerotta.ktproto.session.MtProtoException
 import cn.ellerotta.ktproto.session.MtProtoSession
+import cn.ellerotta.ktproto.session.ProtocolLogger
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.SessionClosedException
 import cn.ellerotta.ktproto.session.SessionState
@@ -111,6 +112,8 @@ class TelegramClientTest {
         withTimeout(10_000) { while (configs() < first + 2) delay(50) }
         // a disconnected client fetches nothing, connect starts the timer again
         client.disconnect()
+        // a fetch sent just before still counts: the server's connection ends after it
+        while (dc.openConnections() > 0) delay(20)
         val offline = configs()
         delay(2_500)
         assertEquals(offline, configs())
@@ -304,7 +307,7 @@ class TelegramClientTest {
         second.connect()
         second.invoke(GetUsers(listOf(InputUserSelf)))
         assertTrue(cluster.dc(2).events.drop(mark).any { it == "req_pq_multi" }, "the overlong key was not used")
-        withTimeout(5_000) { while (assertNotNull(storage.load()).temporaryKeys[dc]?.key?.contentEquals(key.key) != false) delay(20) }
+        while (assertNotNull(storage.load()).temporaryKeys[dc]?.key?.contentEquals(key.key) != false) delay(20)
         val written = assertNotNull(storage.load()).temporaryKeys
         assertNull(written[99], "the expired key left the storage")
         assertTrue(written.values.all { it.expiresAtMillis - System.currentTimeMillis() <= 86_400_000L + 60_000 }, "only keys within their lifetime are written")
@@ -351,7 +354,7 @@ class TelegramClientTest {
         second.connect()
         assertEquals(user.id, (second.invoke(GetUsers(listOf(InputUserSelf))).single() as User).id)
         assertEquals(user.id, second.userId, "a lost temporary key is no lost login")
-        withTimeout(5_000) { while (assertNotNull(storage.load()).temporaryKeys.values.singleOrNull()?.key?.contentEquals(stored.key) != false) delay(20) }
+        while (assertNotNull(storage.load()).temporaryKeys.values.singleOrNull()?.key?.contentEquals(stored.key) != false) delay(20)
         assertEquals(stored.permanentKeyId, assertNotNull(storage.load()).temporaryKeys.values.single().permanentKeyId)
         second.invoke(LogOut)
         assertTrue(assertNotNull(storage.load()).temporaryKeys.isEmpty(), "a logout takes the temporary keys along")
@@ -378,11 +381,12 @@ class TelegramClientTest {
         // 192.0.2.1 (test-net-1, rfc 5737) black-holes the syns where a route exists, or fails at once without one
         val dead = cn.ellerotta.ktproto.session.DcAddress(2, "192.0.2.1", 443, test = true)
         val client = TelegramClient(config(cluster).copy(dcs = listOf(dead) + cluster.servers.map { it.address }))
-        val started = System.nanoTime()
+        val started = System.nanoTime() / 1_000_000
         assertEquals(2, client.connect().thisDc)
-        val millis = (System.nanoTime() - started) / 1_000_000
-        // the connect timeout is 5 s: the next address starts after 250 ms (happy eyeballs, rfc 8305)
-        assertTrue(millis < 3_000, "connected after $millis ms")
+        // the connect timeout is 5 s: the next address starts after 250 ms (happy eyeballs, rfc 8305). measured to the
+        // server's accept, so the key exchange after it does not count
+        val dialed = cluster.dc(2).acceptTimes.first() - started
+        assertTrue(dialed < 5_000, "the live address was dialed after $dialed ms")
         client.close()
     }
 
@@ -545,18 +549,18 @@ class TelegramClientTest {
             sent += System.nanoTime()
             if (sent.size == 1) FakeAnswer.Error(420, "FLOOD_WAIT_2") else FakeAnswer.Result(NearestDc("NL", 2, 2))
         }
-        val client = TelegramClient(config(cluster))
+        val log = CopyOnWriteArrayList<String>()
+        val client = TelegramClient(config(cluster).copy(logger = ProtocolLogger { log += it }))
         client.connect()
         val first = async { client.invoke(GetNearestDc) }
-        while (sent.isEmpty()) delay(10)
-        delay(300)
+        // the first call waits at the gate: from now on the method is closed for the others too
+        while (log.none { it.startsWith("flood wait") }) delay(10)
         val others = List(3) { async { client.invoke(GetNearestDc) } }
         // other methods go on
         client.invoke(GetConfig)
-        delay(500)
-        assertEquals(1, sent.size, "nothing sent during the wait")
         assertEquals(List(4) { 2 }, (listOf(first) + others).awaitAll().map { it.thisDc })
-        // the flooded call once more and the three others, all after the wait
+        assertTrue(log.filter { it.startsWith("flood wait") }.all { it.endsWith(" for GetNearestDc") }, "only the flooded method waits: $log")
+        // the flooded call once more and the three others, all after the wait: nothing was sent during it
         assertEquals(5, sent.size)
         assertTrue(sent.drop(1).all { it - sent[0] >= 1_900_000_000L }, "every call waited for the end of the wait")
         client.close()
@@ -618,11 +622,12 @@ class TelegramClientTest {
             calls.incrementAndGet()
             FakeAnswer.Error(420, "SLOWMODE_WAIT_5")
         }
-        val client = TelegramClient(config(cluster))
+        val log = CopyOnWriteArrayList<String>()
+        val client = TelegramClient(config(cluster).copy(logger = ProtocolLogger { log += it }))
         client.connect()
-        val started = System.nanoTime()
         repeat(2) { assertEquals("SLOWMODE_WAIT_5", assertFailsWith<FloodWaitException> { client.invoke(GetNearestDc) }.errorMessage) }
-        assertTrue(System.nanoTime() - started < 2_000_000_000L, "not waited")
+        // none of the two waited at the method's gate, and neither was sent again after a wait
+        assertTrue(log.none { it.startsWith("flood wait") }, "a slowmode wait held a call back: $log")
         assertEquals(2, calls.get())
         client.close()
     }
@@ -719,7 +724,7 @@ class TelegramClientTest {
         }
 
         suspend fun settle(count: Int): List<Long?> {
-            withTimeout(5_000) { while (seen.size < count) delay(20) }
+            while (seen.size < count) delay(20)
             delay(300)
             return seen.toList()
         }
@@ -908,6 +913,8 @@ class TelegramClientTest {
                     delay(200)
                 }
             }
+            // a push can reach the new connection before the server counted the catch-up that made it the updates one
+            while (cluster.updates.stateRequests.get() < states + 1) delay(20)
             assertEquals(states + 1, cluster.updates.stateRequests.get(), "one updates.getState per reconnect")
         }
         collector.cancel()

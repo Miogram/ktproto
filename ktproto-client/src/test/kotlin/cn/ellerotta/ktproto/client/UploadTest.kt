@@ -153,8 +153,10 @@ class UploadTest {
             assertNotNull(events, "the photo was not up after $millis ms, ${media.upBytes} bytes went up: ${cluster.uploadPartCalls}")
             val file = assertIs<InputFile>(assertIs<Upload.Done>(events.last()).file)
             assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
-            // the stall and the bytes at 12 kb/s take 56 s; the rest is the way back after it
-            assertTrue(millis < 80_000, "took $millis ms")
+            // the stall and the bytes at 12 kb/s take 56 s, the proxy's wall clock; the way back after the stall took 3 s
+            // (journal 0224), 9 s before it and 108 s in the tester's log: 24 s for it are eight times what it takes
+            val floor = 36_000 + bytes.size * 1_000L / 12_000
+            assertTrue(millis < floor + 24_000, "took $millis ms, ${millis - floor} ms past the stall and the bytes")
         }
     }
 

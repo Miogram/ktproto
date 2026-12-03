@@ -144,7 +144,7 @@ class PerfectForwardSecrecyTest {
         val second = TelegramClient(config(cluster, storage))
         val reset = async(start = CoroutineStart.UNDISPATCHED) { second.events.first { it is ClientEvent.AuthKeyReset } }
         second.connect()
-        assertEquals(ClientEvent.AuthKeyReset(2), withTimeout(5_000) { reset.await() })
+        assertEquals(ClientEvent.AuthKeyReset(2), reset.await())
         assertTrue(cluster.dc(2).events.contains("bind rejected: unknown permanent key"))
         assertNull(second.userId, "a new permanent key on the home dc means a new login")
         // connect returned with the stored config once the connection was up: the next call makes the new key

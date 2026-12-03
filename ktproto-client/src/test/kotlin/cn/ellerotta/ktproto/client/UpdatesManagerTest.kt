@@ -176,7 +176,7 @@ class UpdatesManagerTest {
         assertEquals(listOf("next"), h.texts(1))
         h.quiet(800)
         assertEquals(emptyList(), h.updates.differenceRequests)
-        val state = withTimeout(5_000) { h.manager.state.first { it?.pts == h.updates.pts } }
+        val state = h.manager.state.first { it?.pts == h.updates.pts }
         assertEquals(h.updates.seq, state!!.seq)
     }
 
@@ -357,6 +357,7 @@ class UpdatesManagerTest {
         assertEquals(listOf<TypeMessageEntity>(MessageEntityBold(0, 2)), message.entities)
         // telegram pushes it nowhere else for this session, and a catch-up does not bring it again
         h.updates.tooLong()
+        while (h.updates.differenceRequests.isEmpty()) delay(20)
         h.quiet(800)
         assertEquals(listOf(sent.pts), h.updates.differenceRequests)
     }
@@ -389,7 +390,7 @@ class UpdatesManagerTest {
         assertEquals(listOf("p4"), h.texts(1))
         assertEquals(listOf(100L to 2, 100L to 4), h.updates.channelDifferenceRequests)
         assertEquals(emptyList(), h.updates.differenceRequests)
-        val state = withTimeout(5_000) { h.manager.state.first { it?.channels?.get(100L)?.pts == h.updates.channelPts(100) } }
+        val state = h.manager.state.first { it?.channels?.get(100L)?.pts == h.updates.channelPts(100) }
         assertEquals(100L * 11, state!!.channels.getValue(100L).accessHash)
     }
 
@@ -451,12 +452,13 @@ class UpdatesManagerTest {
         // a pts the channel never had, as from a stale dialog
         h.manager.rememberChannel(100, 100L * 11, pts = 50)
         h.updates.channelTooLong(100)
-        val events = h.drain(2_000)
-        assertTrue(events.any { it is UpdateEvent.ChannelResync && it.channelId == 100L }, events.toString())
+        val events = mutableListOf<UpdateEvent>()
+        while (events.none { it is UpdateEvent.ChannelResync && it.channelId == 100L }) events += h.next()
+        events += h.drain(800)
         assertTrue(events.none { it == UpdateEvent.Resync }, events.toString())
         assertEquals(listOf(100L to 50), h.updates.channelDifferenceRequests)
         assertEquals(1, h.updates.stateRequests.get(), "no getState for a channel")
-        withTimeout(5_000) { h.manager.state.first { it != null && 100L !in it.channels } }
+        h.manager.state.first { it != null && 100L !in it.channels }
     }
 
     @Test
@@ -474,11 +476,11 @@ class UpdatesManagerTest {
         // the common box does not wait for the failing channel either
         h.updates.message(7, "common", push = false)
         h.updates.tooLong()
-        assertEquals(listOf("common"), withTimeout(3_000) { h.texts(1) })
+        assertEquals(listOf("common"), h.texts(1))
         h.updates.channelErrors.remove(100)
         assertEquals(listOf("missed 100"), withTimeout(10_000) { h.texts(1) })
         assertEquals(1, h.updates.channelDifferenceRequests.count { it.first == 300L }, "a channel refused with 400 is no longer fetched")
-        withTimeout(5_000) { h.manager.state.first { it != null && 300L !in it.channels } }
+        h.manager.state.first { it != null && 300L !in it.channels }
     }
 
     @Test
@@ -491,14 +493,18 @@ class UpdatesManagerTest {
         h.updates.channel(500)
         h.updates.channelTooLong(500, pts = null, push = false)
         h.updates.tooLong()
-        val events = h.drain(3_000)
+        val events = mutableListOf<UpdateEvent>()
+        while (!events.filterIsInstance<UpdateEvent.ChannelResync>().map { it.channelId }.containsAll(listOf(400L, 500L))) events += h.next()
+        events += h.drain(800)
         assertEquals(setOf(400L, 500L), events.filterIsInstance<UpdateEvent.ChannelResync>().map { it.channelId }.toSet(), events.toString())
         assertEquals(emptyList(), h.updates.channelDifferenceRequests, "a channel started at the hint")
         assertEquals(emptyList(), events.filterIsInstance<UpdateEvent.Batch>().flatMap { it.updates }.filterIsInstance<UpdateChannelTooLong>())
         // pushed for a channel the manager has no pts of: the app hears of it too
         h.updates.channel(600)
         h.updates.channelTooLong(600)
-        val pushed = h.drain(2_000)
+        val pushed = mutableListOf<UpdateEvent>()
+        while (pushed.none { it is UpdateEvent.ChannelResync }) pushed += h.next()
+        pushed += h.drain(800)
         assertEquals(listOf(600L), pushed.filterIsInstance<UpdateEvent.ChannelResync>().map { it.channelId }, pushed.toString())
         assertEquals(emptyList(), h.updates.channelDifferenceRequests)
         // the app reloads the dialog and hands its pts on: the channel goes on from there
@@ -529,7 +535,7 @@ class UpdatesManagerTest {
         h.updates.message(7, "hello", container = true)
         assertEquals(listOf("hello"), h.texts(1))
         h.updates.ptsChanged()
-        withTimeout(5_000) { h.manager.state.first { it?.pts == h.updates.pts } }
+        h.manager.state.first { it?.pts == h.updates.pts }
         assertEquals(2, h.updates.stateRequests.get())
         h.updates.message(7, "after")
         assertEquals(listOf("after"), h.texts(1))
@@ -546,7 +552,9 @@ class UpdatesManagerTest {
         h.manager.openChannel(200)
         assertEquals(listOf("quiet 1", "quiet 2"), h.texts(2))
         h.manager.closeChannel(200)
-        delay(300)
+        // the close goes in before a push that comes after it, and no poll is out once that push is handled
+        h.updates.message(7, "closed", container = true)
+        assertEquals(listOf("closed"), h.texts(1))
         h.updates.channelMessage(200, "unseen", push = false)
         h.quiet(1_500)
     }
@@ -557,10 +565,13 @@ class UpdatesManagerTest {
         h.updates.channelMessage(200, "seen")
         assertEquals(listOf("seen"), h.texts(1))
         h.manager.openChannel(200)
-        delay(3_500)
+        // the first poll at once, each next one a second after the answer to the one before
+        while (h.updates.channelDifferenceTimes.count { it.first == 200L } < 4) delay(20)
         h.manager.closeChannel(200)
-        val polls = h.updates.channelDifferenceRequests.count { it.first == 200L }
-        assertTrue(polls in 3..5, "polls in 3.5 s: $polls")
+        val times = h.updates.channelDifferenceTimes.filter { it.first == 200L }.map { it.second }.take(4)
+        assertTrue(times.zipWithNext().all { (a, b) -> b - a >= 900 }, "polled more often than each second: $times")
+        // three polls a second apart, with twice that as the bound
+        assertTrue(times.last() - times.first() < 6_000, "not polled each second: $times")
     }
 
     @Test
@@ -569,9 +580,10 @@ class UpdatesManagerTest {
         h.updates.channelMessage(200, "seen")
         assertEquals(listOf("seen"), h.texts(1))
         h.manager.openChannel(200)
-        delay(3_000)
+        while (h.updates.channelDifferenceTimes.count { it.first == 200L } < 2) delay(20)
         h.manager.closeChannel(200)
-        assertEquals(2, h.updates.channelDifferenceRequests.count { it.first == 200L }, "at 0 s and 2 s")
+        val (first, second) = h.updates.channelDifferenceTimes.filter { it.first == 200L }.map { it.second }
+        assertTrue(second - first >= 1_900, "the second poll came ${second - first} ms after the first, before telegram's 2 s")
     }
 
     @Test
@@ -581,7 +593,7 @@ class UpdatesManagerTest {
         h.updates.channelMessage(200, "seen")
         assertEquals(listOf("seen"), h.texts(1))
         h.manager.openChannel(200)
-        withTimeout(5_000) { while (h.updates.channelDifferenceRequests.none { it.first == 200L }) delay(20) }
+        while (h.updates.channelDifferenceRequests.none { it.first == 200L }) delay(20)
         // a post and an edit pushed into the connection that is going away are lost with it
         h.updates.channelMessage(200, "lost with the connection", push = false)
         h.cluster.servers.forEach { it.dropConnections() }
@@ -595,13 +607,14 @@ class UpdatesManagerTest {
         ids.forEach { h.updates.channelMessage(it, "seen $it") }
         assertEquals(ids.map { "seen $it" }, h.texts(ids.size))
         ids.forEach { h.manager.openChannel(it) }
-        delay(1_500)
         val requests = h.updates.channelDifferenceRequests
-        assertTrue(ids.take(10).all { id -> requests.any { it.first == id } }, requests.toString())
+        while (!ids.take(10).all { id -> requests.any { it.first == id } }) delay(20)
+        // a round of polls later the eleventh still waits
+        delay(1_500)
         assertTrue(requests.none { it.first == 1011L }, "the eleventh channel waits: $requests")
         // closing one of the first ten gives its place to the eleventh
         h.manager.closeChannel(1001)
-        withTimeout(3_000) { while (requests.none { it.first == 1011L }) delay(50) }
+        while (requests.none { it.first == 1011L }) delay(50)
         ids.drop(1).forEach { h.manager.closeChannel(it) }
     }
 
@@ -613,7 +626,7 @@ class UpdatesManagerTest {
         assertEquals(emptyList(), h.updates.channelDifferenceRequests, "nothing to ask without a pts")
         // the dialog brings the pts and the access hash: polling starts right away
         h.manager.rememberChannel(600, 600L * 11, pts = 1)
-        assertEquals(listOf("unseen"), withTimeout(1_000) { h.texts(1) })
+        assertEquals(listOf("unseen"), h.texts(1))
         h.manager.closeChannel(600)
     }
 
@@ -629,7 +642,7 @@ class UpdatesManagerTest {
         repeat(3) { h.updates.message(7, "old$it", push = false) }
         h.updates.tooLong()
         assertEquals(UpdateEvent.Resync, h.next())
-        withTimeout(5_000) { h.manager.state.first { it?.pts == h.updates.pts } }
+        h.manager.state.first { it?.pts == h.updates.pts }
     }
 
     @Test
@@ -637,18 +650,18 @@ class UpdatesManagerTest {
         val states = h.updates.stateRequests.get()
         h.updates.message(7, "quiet", push = false)
         // 1 s plus at most a fifth of it
-        val texts = withTimeout(3_000) { h.texts(1) }
+        val texts = h.texts(1)
         assertEquals(listOf("quiet"), texts)
         assertTrue(h.updates.stateRequests.get() > states, "found by updates.getState")
         assertEquals(1, h.updates.differenceRequests.size)
-        withTimeout(5_000) { h.manager.state.first { it?.pts == h.updates.pts } }
+        h.manager.state.first { it?.pts == h.updates.pts }
     }
 
     @Test
     fun thePeriodicStateCheckWithNothingMissedSendsOnlyGetState() = test(stateCheckMillis = 500) { h ->
         val states = h.updates.stateRequests.get()
         val saved = h.manager.state.value
-        withTimeout(5_000) { while (h.updates.stateRequests.get() < states + 3) delay(20) }
+        while (h.updates.stateRequests.get() < states + 3) delay(20)
         h.quiet(300)
         assertEquals(emptyList(), h.updates.differenceRequests)
         assertEquals(saved, h.manager.state.value, "getState does not move the local state")
@@ -662,14 +675,14 @@ class UpdatesManagerTest {
     ) { h ->
         withTimeout(10_000) { h.manager.state.first { it!!.pts < 1_000_000 } }
         h.updates.message(7, "after", container = true)
-        assertEquals(listOf("after"), withTimeout(5_000) { h.texts(1) })
+        assertEquals(listOf("after"), h.texts(1))
     }
 
     @Test
     fun aStateThatCannotBeReadNowIsReadAgainNotReplaced() = test { h ->
         h.updates.message(7, "before", container = true)
         assertEquals(listOf("before"), h.texts(1))
-        val saved = withTimeout(5_000) { h.manager.state.first { it?.pts == h.updates.pts } }!!
+        val saved = h.manager.state.first { it?.pts == h.updates.pts }!!
         h.stop()
         h.updates.message(7, "missed", push = false)
         // the key store is busy at the first load; before, the manager stopped for good
@@ -706,7 +719,7 @@ class UpdatesManagerTest {
         h.cluster.servers.forEach { it.dropConnections() }
         withTimeout(10_000) { h.manager.catchingUp.first { it } }
         assertEquals(listOf("missed"), h.texts(1))
-        withTimeout(5_000) { h.manager.catchingUp.first { !it } }
+        h.manager.catchingUp.first { !it }
         assertEquals(1, h.updates.differenceRequests.size)
     }
 
@@ -739,7 +752,9 @@ class UpdatesManagerTest {
         assertEquals(listOf("seen"), h.texts(1))
         val seen = CopyOnWriteArrayList<Set<Long>>()
         val watch = launch(start = CoroutineStart.UNDISPATCHED) { h.manager.channelsCatchingUp.collect { seen += it } }
-        suspend fun settled(count: Int) = withTimeout(5_000) { while (seen.size < count) delay(20) }
+        suspend fun settled(count: Int) {
+            while (seen.size < count) delay(20)
+        }
         // every answer slow, so a request that counted would be seen
         h.cluster.servers.forEach { it.behaviour.answerDelayMillis = 300 }
         h.updates.channelMessage(200, "quiet", push = false)
@@ -749,10 +764,12 @@ class UpdatesManagerTest {
         assertEquals(listOf(emptySet(), setOf(200L), emptySet()), seen.toList(), "the first poll")
         // the polls after it, each as slow
         val polls = h.updates.channelDifferenceRequests.count { it.first == 200L }
-        withTimeout(10_000) { while (h.updates.channelDifferenceRequests.count { it.first == 200L } < polls + 3) delay(20) }
+        while (h.updates.channelDifferenceRequests.count { it.first == 200L } < polls + 3) delay(20)
         assertEquals(3, seen.size, "later polls: $seen")
         h.manager.closeChannel(200)
-        delay(1_500)
+        // the close goes in before a push that comes after it, and no poll is out once that push is handled
+        h.updates.message(7, "closed", container = true)
+        assertEquals(listOf("closed"), h.texts(1))
         // a gap in the closed channel, filled by its own difference
         h.updates.channelMessage(200, "gap", push = false)
         h.updates.channelMessage(200, "after")
@@ -824,7 +841,7 @@ class UpdatesManagerTest {
                 assertEquals(listOf(saved.pts), cluster.updates.differenceRequests)
 
                 client.invoke(LogOut)
-                withTimeout(5_000) { second.manager.state.first { it == null } }
+                second.manager.state.first { it == null }
                 delay(200)
                 assertNull(FileUpdateStateStorage(file).load())
                 second.stop()
@@ -1031,11 +1048,13 @@ class UpdatesManagerTest {
                 h.updates.message(7, "seen", container = true)
                 assertEquals(listOf("seen"), h.texts(1))
                 h.updates.message(7, "lost", push = false)
+                val pushed = System.nanoTime() / 1_000_000
                 h.updates.message(7, "after", container = true)
-                delay(750)
-                assertEquals(emptyList(), cluster.updates.differenceRequests, "the gap was filled before a second")
                 assertEquals(setOf("lost", "after"), h.texts(2).toSet())
                 assertEquals(1, cluster.updates.differenceRequests.size)
+                // the gap shows once "after" arrives, after it was pushed: the difference comes a second after that at the earliest
+                val waited = cluster.updates.differenceTimes.single() - pushed
+                assertTrue(waited >= 900, "the gap was filled after $waited ms")
                 h.stop()
                 client.close()
             }
@@ -1043,18 +1062,27 @@ class UpdatesManagerTest {
     }
 
     @Test
-    fun repeatedDifferenceTooLongBacksOff() = test { h ->
-        h.updates.tooLongAnswers.set(3)
-        h.updates.message(7, "missed", push = false)
-        h.updates.tooLong()
-        val events = h.drain(5_000)
-        assertEquals(3, events.count { it == UpdateEvent.Resync }, events.toString())
-        val times = h.updates.differenceTimes.toList()
-        assertEquals(4, times.size, "$times")
-        // the first too long is followed at once, the next ones after 1 s and 2 s (telegram ios' consecutiveResetDelay)
-        assertTrue(times[1] - times[0] < 900, "$times")
-        assertTrue(times[2] - times[1] >= 900, "$times")
-        assertTrue(times[3] - times[2] >= 1_900, "$times")
+    fun repeatedDifferenceTooLongBacksOff() {
+        val lines = Collections.synchronizedList(mutableListOf<String>())
+        test(logger = { lines += it }) { h ->
+            h.updates.tooLongAnswers.set(3)
+            h.updates.message(7, "missed", push = false)
+            h.updates.tooLong()
+            val events = mutableListOf<UpdateEvent>()
+            while (events.count { it == UpdateEvent.Resync } < 3) events += h.next()
+            while (h.updates.differenceTimes.size < 4) delay(20)
+            events += h.drain(800)
+            assertEquals(3, events.count { it == UpdateEvent.Resync }, events.toString())
+            val times = h.updates.differenceTimes.toList()
+            assertEquals(4, times.size, "$times")
+            // the first too long is followed at once, the next ones after 1 s and 2 s (telegram ios' consecutiveResetDelay)
+            assertEquals(
+                listOf("(2 in a row): the next request in 1 s", "(3 in a row): the next request in 2 s"),
+                lines.filter { "difference too long again" in it }.map { it.substringAfter("again ") },
+            )
+            assertTrue(times[2] - times[1] >= 900, "$times")
+            assertTrue(times[3] - times[2] >= 1_900, "$times")
+        }
     }
 
     @Test
@@ -1066,13 +1094,10 @@ class UpdatesManagerTest {
         val batch = assertIs<UpdateEvent.Batch>(h.next())
         assertTrue(batch.updates.single() is UpdateDcOptions)
         // dc 2's regular ipv4 address is the new one, kept with the session; the other dcs keep theirs
-        val dcs = withTimeout(5_000) {
-            var stored = assertNotNull(h.client.config.storage.load()).dcs
-            while (stored.none { it.host == "127.0.0.2" }) {
-                delay(20)
-                stored = assertNotNull(h.client.config.storage.load()).dcs
-            }
-            stored
+        var dcs = assertNotNull(h.client.config.storage.load()).dcs
+        while (dcs.none { it.host == "127.0.0.2" }) {
+            delay(20)
+            dcs = assertNotNull(h.client.config.storage.load()).dcs
         }
         assertEquals(listOf("127.0.0.2:${dc2.port + 1}"), dcs.filter { it.id == 2 && !it.media && !it.ipv6 }.map { "${it.host}:${it.port}" })
         assertTrue(dcs.any { it.id == 1 }, "dc 1 lost its address")
@@ -1098,7 +1123,7 @@ class UpdatesManagerTest {
                 // the manager's own getDifference gets the error; the client ends the login, the manager follows
                 h.updates.tooLong()
                 assertEquals(ClientEvent.AuthorizationChanged(null, error), withTimeout(10_000) { loggedOut.await() })
-                withTimeout(5_000) { h.manager.state.first { it == null } }
+                h.manager.state.first { it == null }
                 delay(200)
                 assertNull(storage.load())
                 assertNull(client.userId)

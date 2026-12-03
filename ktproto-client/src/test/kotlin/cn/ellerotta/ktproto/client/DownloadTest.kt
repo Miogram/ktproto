@@ -30,6 +30,7 @@ import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.onEach
@@ -102,8 +103,15 @@ class DownloadTest {
 
     @Test
     fun parallelPartsAreEmittedInFileOrder() = test { cluster, client ->
-        // the first part fails once, so later parts finish before it
+        // the first part fails once, so later parts finish before it: it waits on the server until another part was
+        // answered, so its retry comes after them however fast the other sessions are
         cluster.failDownloadOffsetsOnce += 0L
+        val first = CompletableDeferred<Unit>()
+        cluster.heldDownloadOffsets[0L] = first
+        launch {
+            while (cluster.downloadedOffsets.isEmpty()) delay(10)
+            first.complete(Unit)
+        }
         val size = cluster.fileBytes.size.toLong()
         val parts = client.downloadFile(location, dcId = 2, size = size, parallel = 4).toList()
         assertContentEquals(cluster.fileBytes, parts.joined())
@@ -143,18 +151,22 @@ class DownloadTest {
     @Test
     fun fileMigrationMidDownloadMovesTheWorkers() = test(homeDc = 1) { cluster, client ->
         val size = cluster.fileBytes.size.toLong()
-        var moved = false
+        // the parts after the first wait on dc 2 until the file moved: they meet FILE_MIGRATE_1 however late the first part
+        // reaches the collector
+        val held = (DOWNLOAD_PART_SIZE.toLong() until size step DOWNLOAD_PART_SIZE.toLong()).associateWith { CompletableDeferred<Unit>() }
+        cluster.heldDownloadOffsets += held
         val parts = client.downloadFile(location, dcId = 2, size = size)
             .onEach {
-                if (!moved) {
-                    moved = true
+                if (it.offset == 0L) {
                     cluster.fileDcId = 1
+                    held.values.forEach { part -> part.complete(Unit) }
                 }
             }
             .toList()
         assertContentEquals(cluster.fileBytes, parts.joined())
-        // the parts started after the move were answered FILE_MIGRATE_1 by dc 2 and fetched from dc 1
-        assertTrue((cluster.dc(1).executions[GetFile.CONSTRUCTOR_ID] ?: 0) > 0)
+        // every part after the first came from dc 1, those out on dc 2 after its FILE_MIGRATE_1
+        val fromDc1 = cluster.dc(1).executions[GetFile.CONSTRUCTOR_ID] ?: 0
+        assertTrue(fromDc1 >= parts.size - 1, "upload.getFile on dc 1: $fromDc1 for ${parts.size} parts")
     }
 
     @Test
@@ -228,7 +240,7 @@ class DownloadTest {
         val parts = AtomicInteger()
         // each collector holds its download open after the first part
         val downloads = List(3) { launch { client.downloadFile(location, dcId = 2, size = size).collect { parts.incrementAndGet(); gate.await() } } }
-        withTimeout(10_000) { while (parts.get() < 2) delay(20) }
+        while (parts.get() < 2) delay(20)
         delay(500)
         assertEquals(2, parts.get(), "the third file waits for a slot")
         gate.complete(Unit)
@@ -243,7 +255,7 @@ class DownloadTest {
         val size = cluster.fileBytes.size.toLong()
         val gate = CompletableDeferred<Unit>()
         val firsts = ConcurrentLinkedQueue<String>()
-        fun download(name: String, priority: DownloadPriority, hold: Boolean = false) = launch {
+        fun download(name: String, priority: DownloadPriority, hold: Boolean = false) = launch(start = CoroutineStart.UNDISPATCHED) {
             var first = true
             client.downloadFile(location, dcId = 2, size = size, priority = priority).collect {
                 if (first) firsts += name
@@ -252,9 +264,9 @@ class DownloadTest {
             }
         }
         val running = download("running", DownloadPriority.Normal, hold = true)
-        withTimeout(10_000) { while (firsts.isEmpty()) delay(20) }
+        while (firsts.isEmpty()) delay(20)
+        // started undispatched, a download is in the queue once download() returns
         val waiting = download("waiting", DownloadPriority.Normal)
-        delay(200)
         // a thumbnail takes the slot at once, ahead of the waiting file, while the running one asks for no new part
         download("thumb", DownloadPriority.High).join()
         assertEquals(listOf("running", "thumb"), firsts.toList())
@@ -314,7 +326,7 @@ class DownloadTest {
         val opened = dc.events.count { it == "media connection" }
         assertTrue(opened >= 4, "media connections: $opened")
         // half a second without calls closes the download sessions; the main session stays
-        withTimeout(5_000) { while (dc.openMediaConnections() > 0) delay(50) }
+        while (dc.openMediaConnections() > 0) delay(50)
         assertEquals(1, dc.openConnections())
         assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size).toList().joined())
         assertTrue(dc.events.count { it == "media connection" } >= opened + 4, "the next download dialed again")
@@ -397,8 +409,7 @@ class DownloadTest {
         client.connect()
         val accepted = dc.connectionsAccepted()
         val media = dc.events.count { it == "media connection" }
-        val bytes = withTimeoutOrNull(20_000) { client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).toList().joined() }
-        assertNotNull(bytes, "no download in 20 s: the file sessions dial the dead media address only")
+        val bytes = client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).toList().joined()
         assertContentEquals(cluster.fileBytes, bytes)
         assertEquals(media, dc.events.count { it == "media connection" })
         assertTrue(dc.connectionsAccepted() > accepted, "the file sessions did not go over the regular address")
@@ -412,21 +423,25 @@ class DownloadTest {
             LatencyProxy(dc.mediaPort, 20).use { media ->
                 dc.dcOptions = listOf(dc.option, DcOption(mediaOnly = true, id = 2, ipAddress = "127.0.0.1", port = media.port))
                 client.connect()
-                // each part takes a while on the server, so most of them are still to come when the first one is out
-                cluster.downloadPartDelayMillis = 200
+                val size = cluster.fileBytes.size.toLong()
+                // the parts after the first wait on the server until the media path died, so the rest of the download needs the
+                // regular address however late the first part reaches the collector
+                val held = (DOWNLOAD_PART_SIZE.toLong() until size step DOWNLOAD_PART_SIZE.toLong()).associateWith { CompletableDeferred<Unit>() }
+                cluster.heldDownloadOffsets += held
                 val accepted = dc.connectionsAccepted()
                 val mediaBefore = dc.events.count { it == "media connection" }
                 var keys: Map<Int, StoredTemporaryKey>? = null
                 // after the first part the media ip goes dead: the path ends its connections and every one after them
-                val parts = client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).onEach { part ->
+                val bytes = client.downloadFile(location, dcId = 2, size = size).onEach { part ->
                     if (part.offset == 0L) {
+                        // the media key is stored once its session reported it, which may come after the first part
+                        while (storage.load()?.temporaryKeys?.containsKey(-10002) != true) delay(10)
                         keys = storage.load()?.temporaryKeys
                         media.refuse = true
                         media.dropLinks()
+                        held.values.forEach { it.complete(Unit) }
                     }
-                }
-                val bytes = withTimeoutOrNull(20_000) { parts.toList().joined() }
-                assertNotNull(bytes, "the download stalled after the media address went dead")
+                }.toList().joined()
                 assertContentEquals(cluster.fileBytes, bytes)
                 val mediaConnections = dc.events.count { it == "media connection" } - mediaBefore
                 assertTrue(dc.connectionsAccepted() - accepted > mediaConnections, "the rest of the download did not go over the regular address")
@@ -454,10 +469,9 @@ class DownloadTest {
                 media.refuse = true
                 dc.dcOptions = listOf(dc.option, DcOption(mediaOnly = true, id = 2, ipAddress = "127.0.0.1", port = media.port))
                 client.connect()
-                assertNotNull(withTimeoutOrNull(5_000) { while (storage.load()?.temporaryKeys?.get(10002) == null) delay(10) }, "the main session's key was not stored")
+                while (storage.load()?.temporaryKeys?.get(10002) == null) delay(10)
                 val exchanges = dc.events.count { it == "req_pq_multi" }
-                val bytes = withTimeoutOrNull(20_000) { client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).toList().joined() }
-                assertNotNull(bytes, "no download in 20 s")
+                val bytes = client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).toList().joined()
                 assertContentEquals(cluster.fileBytes, bytes)
                 assertTrue(media.accepted >= 2, "the media address was not tried first")
                 assertEquals(exchanges, dc.events.count { it == "req_pq_multi" }, "a file session made a temporary key for the regular address")
@@ -481,10 +495,9 @@ class DownloadTest {
                     val open = media.openLinks
                     media.refuseNext.set(open)
                     media.dropLinks()
-                    withTimeoutOrNull(5_000) { while (media.refuseNext.get() > 0) delay(2) }
-                    media.refuseNext.set(0)
+                    while (media.refuseNext.get() > 0) delay(2)
                     // a connection the path ends within a round trip reads nothing either: the next drop waits for the answers
-                    withTimeoutOrNull(5_000) { while (media.openLinks < open || media.quietLinks > 0) delay(2) }
+                    while (media.openLinks < open || media.quietLinks > 0) delay(2)
                 }
             }.toList()
             assertContentEquals(cluster.fileBytes, parts.joined())
@@ -517,7 +530,7 @@ class DownloadTest {
         client.connect()
         assertEquals(listOf(dead), client.dcs.filter { it.id == 2 }.map { it.port })
         dc.dropConnections()
-        withTimeout(20_000) { client.invoke(GetConfig) }
+        client.invoke(GetConfig)
     }
 
     @Test
@@ -596,10 +609,12 @@ class DownloadTest {
     @Test
     fun aBigRedirectedFileComesFromTheCdnInLargeCheckedParts() = test(fileSize = BIG_FILE) { cluster, client ->
         val cdn = cluster.enableCdn()
+        // 1 mb parts from the first one on, so large parts do not wait for the pace to judge the link fast enough
+        client.setTransferOptions(TransferOptions(unthrottled = true))
         val size = cluster.fileBytes.size.toLong()
         val parts = client.downloadFile(location, dcId = 2, size = size).toList()
         assertContentEquals(cluster.fileBytes, parts.assembled())
-        // all of it from the cdn, 1 mb parts among them, each checked against the master's 128 kb hashes
+        // all of it from the cdn in 1 mb parts, each checked against the master's 128 kb hashes
         assertTrue(cluster.downloadedOffsets.isEmpty())
         assertTrue(cdn.servedOffsets.size < ((size + DOWNLOAD_PART_SIZE - 1) / DOWNLOAD_PART_SIZE).toInt(), "cdn parts: ${cdn.servedOffsets.size}")
         assertTrue(cdn.servedOffsets.sorted().zipWithNext().any { (a, b) -> b - a == MAX_DOWNLOAD_PART_SIZE.toLong() }, "no 1 mb part")
@@ -610,9 +625,10 @@ class DownloadTest {
         val cdn = cluster.enableCdn()
         val size = cluster.fileBytes.size.toLong()
         assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size).toList().joined())
-        assertEquals(4, cdn.server.openConnections())
-        // half a second without calls closes the cdn session too
-        withTimeout(5_000) { while (cdn.server.openConnections() > 0) delay(50) }
+        // one session per lane; one whose parts were done may already be idle and closed, so the open ones are no measure
+        assertEquals(4, cdn.server.events.count { it == "new_session_created" })
+        // half a second without calls closes the cdn sessions too
+        while (cdn.server.openConnections() > 0) delay(50)
         // the next download connects again on the key it made before
         cdn.servedOffsets.clear()
         assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size).toList().joined())
@@ -695,12 +711,16 @@ class DownloadTest {
     @Test
     fun anExpiredCdnTokenMovesTheDownloadToTheMasterDc() = test { cluster, client ->
         val cdn = cluster.enableCdn()
-        var expired = false
-        val parts = client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong())
+        val size = cluster.fileBytes.size.toLong()
+        // the parts after the first wait on the cdn until the token expired: they meet FILE_TOKEN_INVALID however late the
+        // first part reaches the collector
+        val held = (DOWNLOAD_PART_SIZE.toLong() until size step DOWNLOAD_PART_SIZE.toLong()).associateWith { CompletableDeferred<Unit>() }
+        cdn.heldOffsets += held
+        val parts = client.downloadFile(location, dcId = 2, size = size)
             .onEach {
-                if (!expired) {
-                    expired = true
+                if (it.offset == 0L) {
                     cdn.expireFileToken()
+                    held.values.forEach { part -> part.complete(Unit) }
                 }
             }
             .toList()
@@ -711,14 +731,18 @@ class DownloadTest {
     @Test
     fun aCdnThatNeverAnswersMovesTheDownloadToTheMasterDc() = test { cluster, client ->
         val cdn = cluster.enableCdn()
-        // the handshake works, upload.getCdnFile is never answered
+        val size = cluster.fileBytes.size.toLong()
+        // a first download makes the cdn's key and sessions, so the deadline below covers the unanswered calls alone
+        assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size).toList().joined())
+        val asked = cdn.server.executions[GetCdnFile.CONSTRUCTOR_ID] ?: 0
+        cdn.servedOffsets.clear()
+        // from now on upload.getCdnFile is never answered
         cdn.server.rpc.on(GetCdnFile.CONSTRUCTOR_ID) { awaitCancellation() }
         client.cdnConnections().callTimeoutMillis = 2_000
-        val size = cluster.fileBytes.size.toLong()
         // without a deadline the download waited for the cdn for good
-        val parts = withTimeout(20_000) { client.downloadFile(location, dcId = 2, size = size).toList() }
+        val parts = client.downloadFile(location, dcId = 2, size = size).toList()
         assertContentEquals(cluster.fileBytes, parts.joined())
-        assertTrue((cdn.server.executions[GetCdnFile.CONSTRUCTOR_ID] ?: 0) > 0)
+        assertTrue((cdn.server.executions[GetCdnFile.CONSTRUCTOR_ID] ?: 0) > asked)
         assertTrue(cdn.servedOffsets.isEmpty())
         assertEquals(((size + DOWNLOAD_PART_SIZE - 1) / DOWNLOAD_PART_SIZE).toInt(), cluster.downloadedOffsets.distinct().size)
     }
@@ -750,8 +774,13 @@ class DownloadTest {
 
     @Test
     fun aBigFileComesInLargePartsOverFourSessionsAtOnce() = test(fileSize = BIG_FILE) { cluster, client ->
-        // each part takes a while on the server, as on telegram's file servers: the parts in flight overlap
-        cluster.downloadPartDelayMillis = 150
+        // the first part of each download session waits on the server until all four are being answered at once
+        val firstOfEach = List(4) { it.toLong() * DOWNLOAD_PART_SIZE }.associateWith { CompletableDeferred<Unit>() }
+        cluster.heldDownloadOffsets += firstOfEach
+        launch {
+            while (cluster.maxActiveDownloads.get() < 4) delay(10)
+            firstOfEach.values.forEach { it.complete(Unit) }
+        }
         val size = cluster.fileBytes.size.toLong()
         val parts = client.downloadFile(location, dcId = 2, size = size).toList()
         assertContentEquals(cluster.fileBytes, parts.assembled())
@@ -781,17 +810,25 @@ class DownloadTest {
         cluster.downloadPartErrors[6 * mb] = ConcurrentLinkedQueue(listOf(FakeAnswer.Error(-503, "Timeout"), FakeAnswer.Error(420, "FLOOD_WAIT_1")))
         cluster.downloadPartErrors[9 * mb] = ConcurrentLinkedQueue(listOf(FakeAnswer.Error(500, "INTERNAL")))
         val size = cluster.fileBytes.size.toLong()
-        var dropped = false
+        // the connections break while the 3 mb part waits on the server, and the file reference expires while the 9 mb part
+        // does, so both meet the download in the middle however fast the parts before them came
+        val atThree = CompletableDeferred<Unit>()
+        val atNine = CompletableDeferred<Unit>()
+        cluster.heldDownloadOffsets[3 * mb] = atThree
+        cluster.heldDownloadOffsets[9 * mb] = atNine
+        launch {
+            while (3 * mb in cluster.heldDownloadOffsets) delay(10)
+            cluster.dc(2).dropConnections()
+            atThree.complete(Unit)
+        }
+        launch {
+            while (9 * mb in cluster.heldDownloadOffsets) delay(10)
+            cluster.expireFileReference()
+            atNine.complete(Unit)
+        }
         val parts = client.downloadFile(location, dcId = 2, size = size, refresh = {
             InputDocumentFileLocation(FakeCluster.FILE_ID, 1, cluster.fileReference, "")
-        }).onEach { part ->
-            // the connections break in the middle of the download, and later the file reference expires
-            if (!dropped && part.offset >= 2 * mb) {
-                dropped = true
-                cluster.dc(2).dropConnections()
-            }
-            if (part.offset == 8 * mb) cluster.expireFileReference()
-        }.toList()
+        }).toList()
         assertContentEquals(cluster.fileBytes, parts.assembled())
         assertTrue(cluster.failDownloadOffsetsOnce.isEmpty())
         assertTrue(cluster.downloadPartErrors.values.all { it.isEmpty() })
@@ -799,16 +836,16 @@ class DownloadTest {
 
     @Test
     fun aSlowPartDoesNotHoldUpThePartsAfterIt() = test(fileSize = BIG_FILE) { cluster, client ->
-        // the first part takes 1.5 s more on its connection, like a part caught in a stalled tcp stream
-        cluster.slowDownloadOffsets[0L] = 1_500
+        // the first part waits on the server, like a part caught in a stalled tcp stream
+        val first = CompletableDeferred<Unit>()
+        cluster.heldDownloadOffsets[0L] = first
         val size = cluster.fileBytes.size.toLong()
-        var answeredBeforeTheFirst = -1
-        val parts = client.downloadFile(location, dcId = 2, size = size).onEach {
-            if (answeredBeforeTheFirst < 0) answeredBeforeTheFirst = cluster.downloadedOffsets.size - 1
-        }.toList()
-        assertContentEquals(cluster.fileBytes, parts.assembled())
-        // the other parts went on past the slow one, on the other sessions, instead of waiting with 7 of 8 parts done
-        assertTrue(answeredBeforeTheFirst > MAX_PARALLEL_DOWNLOADS, "parts answered before the slow first one: $answeredBeforeTheFirst")
+        val download = async { client.downloadFile(location, dcId = 2, size = size).toList() }
+        // the other parts go on past the stalled one, on the other sessions, instead of waiting with 7 of 8 parts done
+        val passed = withTimeoutOrNull(30_000) { while (cluster.downloadedOffsets.count { it != 0L } <= MAX_PARALLEL_DOWNLOADS) delay(10) }
+        first.complete(Unit)
+        assertNotNull(passed, "parts answered past the stalled first one: ${cluster.downloadedOffsets.size}")
+        assertContentEquals(cluster.fileBytes, download.await().assembled())
     }
 
     @Test
@@ -869,6 +906,13 @@ class DownloadTest {
     fun anUnthrottledDownloadAsksForOneMbPartsFromTheFirstOverEightSessions() = test(fileSize = HUGE_FILE) { cluster, client ->
         client.setTransferOptions(TransferOptions(unthrottled = true))
         cluster.downloadPartDelayMillis = 300
+        // the first part of each of the eight sessions waits on the server until all eight are being answered at once
+        val firstOfEach = List(UNTHROTTLED_FILE_SESSIONS) { it.toLong() * MAX_DOWNLOAD_PART_SIZE }.associateWith { CompletableDeferred<Unit>() }
+        cluster.heldDownloadOffsets += firstOfEach
+        launch {
+            while (cluster.maxActiveDownloads.get() < UNTHROTTLED_FILE_SESSIONS) delay(10)
+            firstOfEach.values.forEach { it.complete(Unit) }
+        }
         val size = cluster.fileBytes.size.toLong()
         // the caller's parallel does not hold an unthrottled download back
         val parts = client.downloadFile(location, dcId = 2, size = size, parallel = 2).toList()

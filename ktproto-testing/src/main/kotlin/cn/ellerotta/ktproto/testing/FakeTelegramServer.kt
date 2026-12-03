@@ -193,6 +193,9 @@ public class FakeTelegramServer(
     /** client connections accepted so far, closed ones included, so a test sees a connection that opened and closed again */
     public fun connectionsAccepted(): Int = accepted.get()
 
+    /** when each client connection was accepted (`System.nanoTime` in ms), media ones included, in order */
+    public val acceptTimes: MutableList<Long> = CopyOnWriteArrayList()
+
     /** client connections open now over a media address */
     public fun openMediaConnections(): Int = connections.count { it.media }
 
@@ -366,6 +369,7 @@ public class FakeTelegramServer(
                 } catch (_: SocketException) {
                     break
                 }
+                acceptTimes += System.nanoTime() / 1_000_000
                 if (media) events += "media connection"
                 launch { handle(socket, media) }
             }

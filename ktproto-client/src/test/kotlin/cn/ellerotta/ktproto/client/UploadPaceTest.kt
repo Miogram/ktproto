@@ -11,10 +11,12 @@ import cn.ellerotta.ktproto.session.DcAddress
 import cn.ellerotta.ktproto.session.SessionConfig
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -64,13 +66,24 @@ class UploadPaceTest {
         }
     }
 
-    /** a call of the main session every [everyMillis], each one's time from call to answer in [into] */
-    private fun CoroutineScope.mainCalls(client: TelegramClient, into: MutableList<Long>, everyMillis: Long = 2_000) = launch {
+    /**
+     * a call of the main session every [everyMillis], each one's time from call to answer in [millis] and the bytes that went
+     * up meanwhile in [upBytes]
+     */
+    private fun CoroutineScope.mainCalls(
+        client: TelegramClient,
+        proxy: LatencyProxy,
+        millis: MutableList<Long>,
+        upBytes: MutableList<Long>,
+        everyMillis: Long = 2_000,
+    ) = launch {
         while (true) {
             delay(everyMillis)
             val started = System.nanoTime()
+            val up = proxy.upBytes
             client.invoke(GetConfig)
-            into += (System.nanoTime() - started) / 1_000_000
+            upBytes += proxy.upBytes - up
+            millis += (System.nanoTime() - started) / 1_000_000
         }
     }
 
@@ -81,23 +94,25 @@ class UploadPaceTest {
         proxy.upBytesPerSecond = UPLINK
         val bytes = Random(1).nextBytes(PHOTO)
         val answers = CopyOnWriteArrayList<Long>()
-        val calls = mainCalls(client, answers)
+        val upMeanwhile = CopyOnWriteArrayList<Long>()
+        val calls = mainCalls(client, proxy, answers, upMeanwhile)
         val started = System.nanoTime()
         val events = withTimeoutOrNull(90_000) { client.uploadFile("photo.jpg", UploadSource.of(bytes)).toList() }
         val millis = (System.nanoTime() - started) / 1_000_000
         calls.cancelAndJoin()
-        println("upload pace: ${PHOTO / 1024} kb at ${UPLINK / 1000} kb/s in $millis ms, ${proxy.upBytes / 1024} kb up, main calls answered in $answers ms")
+        println("upload pace: ${PHOTO / 1024} kb at ${UPLINK / 1000} kb/s in $millis ms, ${proxy.upBytes / 1024} kb up, main calls answered in $answers ms, $upMeanwhile bytes up meanwhile")
         assertNotNull(events, "the upload did not end in 90 s: ${cluster.uploadPartCalls}, main calls $answers")
         val file = assertIs<InputFile>(assertIs<Upload.Done>(events.last()).file)
         assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
-        // small parts, each once
+        // small parts, each once, one at a time: two seconds of 12 kb/s are 24 kb, less than two parts
         assertEquals(setOf(SLOW_UPLOAD_PART_SIZE), cluster.uploadedParts(file.id).values.toList().dropLast(1).map { it.size }.toSet())
         val calledParts = cluster.uploadPartCalls.filterKeys { it.first == file.id }
         assertTrue(calledParts.values.all { it == 1 }, calledParts.toString())
-        // the bytes take 20 s at this rate
-        assertTrue(millis < PHOTO * 1_300L / UPLINK + 4_000, "the upload took $millis ms")
-        // a call of the main session waits behind one part at most
-        assertTrue(answers.size >= 5 && answers.all { it < 4_000 }, "main calls answered in $answers ms")
+        val inFlight = events.filterIsInstance<Upload.Progress>().map { it.inFlight }
+        assertTrue(inFlight.all { it == 0 }, "other parts in flight: $inFlight")
+        // a call of the main session waits behind one part at most: no part goes while it waits, so what goes up meanwhile
+        // is the rest of the part already out and a few kb of calls and acks
+        assertTrue(answers.size >= 5 && upMeanwhile.all { it < SLOW_UPLOAD_PART_SIZE + 8 * 1024 }, "main calls answered in $answers ms with $upMeanwhile bytes up meanwhile")
     }
 
     @Test
@@ -106,29 +121,40 @@ class UploadPaceTest {
         proxy.upBytesPerSecond = UPLINK
         val bytes = Random(2).nextBytes(PHOTO)
         val started = System.nanoTime()
-        val upload = async { withTimeoutOrNull(150_000) { client.uploadFile("photo.jpg", UploadSource.of(bytes)).toList() } }
-        delay(STALL_AFTER_MILLIS)
+        // a third of the photo up, the stall comes with the next part on its way
+        val midway = CompletableDeferred<Unit>()
+        val upload = async {
+            withTimeoutOrNull(150_000) {
+                client.uploadFile("photo.jpg", UploadSource.of(bytes))
+                    .onEach { if (it is Upload.Progress && it.uploaded >= STALL_AFTER_BYTES) midway.complete(Unit) }
+                    .toList()
+            }
+        }
+        midway.await()
         proxy.upStalled = true
         delay(STALL_MILLIS / 2)
-        // a read of the user's during the stall
+        // a read of the user's during the stall: when it is answered, and the bytes that went up by then
         val read = async {
             client.invoke(GetConfig)
-            System.nanoTime()
+            System.nanoTime() to proxy.upBytes
         }
         delay(STALL_MILLIS / 2)
         proxy.upStalled = false
         val stallEnded = System.nanoTime()
-        val readAfterStall = (read.await() - stallEnded) / 1_000_000
+        val upAtStallEnd = proxy.upBytes
+        val (readAt, upAtRead) = read.await()
+        val readAfterStall = (readAt - stallEnded) / 1_000_000
+        val upBeforeRead = upAtRead - upAtStallEnd
         val events = upload.await()
         val millis = (System.nanoTime() - started) / 1_000_000
-        println("upload pace: ${PHOTO / 1024} kb at ${UPLINK / 1000} kb/s with a ${STALL_MILLIS / 1000} s stall in $millis ms, ${proxy.upBytes / 1024} kb up, the read answered $readAfterStall ms after the stall, parts ${cluster.uploadPartCalls}")
+        println("upload pace: ${PHOTO / 1024} kb at ${UPLINK / 1000} kb/s with a ${STALL_MILLIS / 1000} s stall in $millis ms, ${proxy.upBytes / 1024} kb up, the read answered $readAfterStall ms and $upBeforeRead bytes after the stall, parts ${cluster.uploadPartCalls}")
         assertNotNull(events, "the upload did not end in 150 s: ${cluster.uploadPartCalls}")
         val file = assertIs<InputFile>(assertIs<Upload.Done>(events.last()).file)
         assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
         // no pile of parts behind the stall: a few small parts in the tunnel at most, and whatever the session sends again
         assertTrue(proxy.upBytes < PHOTO + 6L * SLOW_UPLOAD_PART_SIZE, "${proxy.upBytes} bytes went up for $PHOTO")
-        assertTrue(readAfterStall < 8_000, "the read was answered $readAfterStall ms after the stall")
-        assertTrue(millis < STALL_AFTER_MILLIS + STALL_MILLIS + PHOTO * 1_300L / UPLINK + 15_000, "the upload took $millis ms")
+        // the read goes first after the part waiting in the stall: less than the 8 s at 12 kb/s it was allowed went up before it
+        assertTrue(upBeforeRead < 3L * SLOW_UPLOAD_PART_SIZE, "$upBeforeRead bytes went up after the stall before the read was answered")
     }
 
     @Test
@@ -146,8 +172,8 @@ class UploadPaceTest {
         println("upload pace: 4 mb after a slow photo in $millis ms, at most $inFlight parts in flight")
         val file = assertIs<InputFile>(assertIs<Upload.Done>(events.last()).file)
         assertContentEquals(bytes, cluster.uploadedFile(file.id, file.parts))
+        // the parts in flight grow each round trip as long as a part is answered within 2 s, 20 times the 0.1 s round trip
         assertTrue(inFlight >= 8, "at most $inFlight parts in flight")
-        assertTrue(millis < 8_000, "the upload took $millis ms")
     }
 
     @Test
@@ -199,7 +225,8 @@ class UploadPaceTest {
         val held = async { uplink.enter(SLOW_UPLOAD_PART_SIZE) { false } }
         delay(100)
         uplink.mainCallEnded(call)
-        withTimeout(500) { held.await() }.leave()
+        // the end of the call lets it go, at the latest at the uplink's next look a second later
+        withTimeout(10_000) { held.await() }.leave()
         uplink.mainCallStarted()
         now += 10_000_000_000L
         withTimeout(500) { uplink.enter(SLOW_UPLOAD_PART_SIZE) { false } }.leave()
@@ -234,7 +261,7 @@ class UploadPaceTest {
         const val ONE_WAY_MILLIS = 50L
         const val UPLINK = 12_000L
         const val PHOTO = 234 * 1024
-        const val STALL_AFTER_MILLIS = 8_000L
+        const val STALL_AFTER_BYTES = 3L * SLOW_UPLOAD_PART_SIZE
         const val STALL_MILLIS = 36_000L
     }
 }

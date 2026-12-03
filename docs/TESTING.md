@@ -403,21 +403,24 @@ simulated peer
   `UpdatesGap` and refuses an `UpdatesManager`; behind a `LatencyProxy` per address (ipv4
   accepting and closing at once, like a vpn without a route) the main session is on ipv6 and the file sessions of a
   download on the ipv6 media address; ipv6 closed and ipv4 working, the main session moves and the next download's file
-  sessions are on the ipv4 media address; a watcher sampling the proxies never sees ipv4 and ipv6 connections open
-  together for 150 ms or more. with the ipv6 addresses on closed ports (a vpn without an ipv6 route): a main session
+  sessions are on the ipv4 media address; no file session ever dials the media address of the other ip version
+  (`LatencyProxy.accepted`), and the ones on ipv6 close as the main connection opens over ipv4, before anything goes out
+  on it (the client's log), their links ending after it. with the ipv6 addresses on closed ports (a vpn without an ipv6 route): a main session
   whose connection ended silently dials the ipv6 address first and connects over ipv4, and the file sessions on the
   ipv4 media address stay open (`LatencyProxy.accepted` unchanged, `dropLinks`); through a `FakeSocks5Proxy` whose
   ipv4 connects take 600 ms (`connectDelayMillis`), so the ipv6 address is started and fails before ipv4 connects, a
   download still comes over the ipv4 media address. while every connection to dc 2's regular address is taken and lets
   nothing through (`LatencyProxy.blackholeNew`, a 1 s answer timeout) a download's file sessions never dial the media
-  address (`accepted` stays 0 for 3 s, "a file session of dc 2 waits for it before dialing"); once the main session
+  address (once "a file session of dc 2 waits for it before dialing" is logged, `accepted` stays 0 for 3 s); once the main session
   gets an answer again the call and the download complete (journal 0216)
 - `ReconnectTimingTest` over `LatencyProxy` (a tcp proxy adding 50 ms each way, its connects
   local, `blackhole` lets nothing through without closing) with the default `SessionConfig`,
-  printing `reconnect timing:` lines into the test's system out: a resume after `disconnect`
-  catches up a missed message in under 4 round trips, a dropped connection in under 800 ms, a
-  network change (`reconnectNow` over black-holed connections) in under 800 ms, and a call on a
-  black-holed connection is answered within the 15 s answer timeout plus 2 s
+  printing `reconnect timing:` lines into the test's system out and asserting the way back each took, not its time: a
+  resume after `disconnect` catches up a missed message with one `updates.getDifference` and no other call, key
+  exchange, binding or `bad_server_salt` before it; a dropped connection and a network change (`reconnectNow` over
+  black-holed connections, "reconnecting now") dial again without a back-off (no "next connect in"); a call on a
+  black-holed connection ends its wait at the answer timeout ("no pong" or "nothing received"), not at the idle rule
+  ("no data for")
 
 - `FloodGateTest` with a fake clock: a flood wait closes its method only, the rest counts down
   to open, the longer wait wins, `FLOOD_WAIT_0` closes for a second, `SLOWMODE_WAIT_X` and
@@ -427,7 +430,8 @@ simulated peer
   `TypeMessage.Undecodable` of id 2, the session log naming `0xbadc0de`; a pushed `updates` with
   such a message in `updateNewMessage` reaches `updates()` with that update as
   `TypeUpdate.Undecodable` and the next one intact
-- `TelegramClientTest` against `FakeCluster` (two fake dcs over tcp): connect and config, an
+- `TelegramClientTest` against `FakeCluster` (two fake dcs over tcp): connect and config, a dead first address
+  (192.0.2.1) leaving the next one dialed before its 5 s connect timeout ran out (`FakeTelegramServer.acceptTimes`), an
   expiring config (`configSeconds = 1`) fetched again without any call, nothing while
   disconnected, again after the next `connect`, a lifetime of a second to a day whatever `expires`
   says (journal 0191), one
@@ -436,10 +440,10 @@ simulated peer
   sessions (`sessionOpened`) leaving the closed session neither watched nor followed (journal 0221), and one just after
   a phone migration found dc 1's main session (`newHomeFound`) leaving that closed session not followed (journal 0222),
   phone migration and login, cross-dc file download with exported
-  authorization, flood waits (a `FLOOD_WAIT_2` holding back three more calls of the method, sent
-  only after it while another method goes on; a 600 s wait failing the next call without sending
-  it; waits over the threshold in total; `SLOWMODE_WAIT_X` to the caller at once, nothing held
-  back), restore from a session file, log out, a session ended elsewhere
+  authorization, flood waits (a `FLOOD_WAIT_2` holding back three more calls of the method made while the first waits
+  at the gate, all sent 1.9 s or more after it, while another method goes on without a gate wait in the log; a 600 s
+  wait failing the next call without sending it; waits over the threshold in total; `SLOWMODE_WAIT_X` to the caller at
+  once, no call held back at the gate), restore from a session file, log out, a session ended elsewhere
   (`FakeCluster.revokeAuthorization`: one `AuthorizationChanged(null)`, user gone from the stored
   session, the keys of both dcs dropped, the other dc no longer answering for the old account,
   login again on a new key; with `AUTH_KEY_UNREGISTERED` the home key stays), `auth.logOut`
@@ -524,19 +528,22 @@ simulated peer
   since 0224 a file session waits on a connection that worked while its part is out, so often none)
 - `UploadPaceTest` (journal 0227): every session of dc 2, the main one too, through a `LatencyProxy` whose uplink is one
   queue, first in first out, like a phone vpn's tunnel (`oneUplink`; `upStalled` holds it): a 234 kb photo at 12 kb/s in
-  32 kb parts, each stored once, within 1.3 times the time of its bytes, while a `help.getConfig` every 2 s is answered
-  within 4 s; the same photo with a 36 s stall in the middle: done, under 6 small parts more up than the file, a read made
-  during the stall answered within 8 s after it; after a slow photo with the uplink fast again a 4 mb file within 8 s with
+  32 kb parts, each stored once and one at a time (`Upload.Progress.inFlight` 0), while a `help.getConfig` every 2 s is
+  answered with less than a part and 8 kb up meanwhile; the same photo with a 36 s stall that starts once a third of it
+  is up: done, under 6 small parts more up than the file, a read made during the stall answered with less than 3 parts
+  up after the stall's end; after a slow photo with the uplink fast again a 4 mb file with
   8 or more parts in flight; a 1.5 mb file at 20 kb/s starting in 128 kb parts starts over after two of them in 32 kb
   parts under a new file id (`Upload.Progress` 0 bytes, part -1). on `Uplink` with a test clock: one 32 kb part at a time
-  at 12 kb/s, none while a main call waits and the held one going once it is answered, no hold past 10 s of its wait; a
+  at 12 kb/s, none while a main call waits and the held one going after it is answered, no hold past 10 s of its wait; a
   part answered in 100 ms after one held 40 s letting 640 kb out, one at a time while struggling
 - `DownloadTest` against `FakeCluster`, which enforces the offset and limit rules of
   `upload.getFile` like the server: `FLOOD_PREMIUM_WAIT_1` on two parts announced once per
   download (`FakeCluster.downloadPartErrors` answers queued errors per offset), a multi-mb file of odd size in 4 parallel parts emitted in
-  order while the first part is retried, a part answering `-503 Timeout` four times in a row asked
+  order while the first part, failing once and held on the server until another part was answered, is retried, a part
+  answering `-503 Timeout` four times in a row asked
   for again until it comes with every other part fetched once (journal 0144), resume at an unaligned offset and without a size, the
-  file moving to another dc mid download, 8 parallel parts on a fresh dc with one export and one
+  file moving to another dc mid download (the later parts held on dc 2 until it moved, then all from dc 1), 8 parallel
+  parts on a fresh dc with one export and one
   import; the media address used by downloads only, an idle download session closed after
   `fileSessionIdleMillis = 500` (`openMediaConnections`) while the main one stays, and opened
   again by the next download, a media address moved under an open
@@ -546,8 +553,9 @@ simulated peer
   unreachable media address passed over for the next media one, an ipv4 address falling back to the ipv6 one, a closed first
   ipv4 address falling back to the second one, `tcpo_only` options dropped and duplicates
   removed, the address order; a media address that refuses every connect, or behind a `LatencyProxy` closes every
-  connection before a byte comes back (`refuse`), downloads within 20 s over the regular address, and one that goes dead
-  after the first part of a download (200 ms per part) finishes it there on the regular key the main session bound, the
+  connection before a byte comes back (`refuse`), downloads over the regular address, and one that goes dead
+  after the first part of a download (the later parts held on the server until then) finishes it there on the regular
+  key the main session bound, the
   stored regular and media keys unchanged, and a fall back from a media address behind `refuse` makes no `req_pq_multi`
   and binds no key beside the main session's (journal 0226); a media address whose connections end twice during a
   download, the next one of each session closed at
@@ -556,42 +564,46 @@ simulated peer
   working refresh; against the fake cdn dc of `FakeCluster.enableCdn()` (its own rsa key,
   aes-256-ctr parts, master dc hashes and reuploads): a redirected download with and without a
   size, cdn turned off, a reupload, a tampered part rejected and fetched from the master dc, an
-  expired file token, an idle cdn session closed and the next download reconnecting on the same
-  key (one `req_pq_multi`), a cdn that never answers `upload.getCdnFile` left for the master dc
+  expired file token (the later parts held on the cdn until then, `FakeCdn.heldOffsets`), an idle cdn session closed (one
+  per lane, four `new_session_created`) and the next download reconnecting on the same
+  key (one `req_pq_multi`), a cdn that stops answering `upload.getCdnFile` after a first download made its key and
+  sessions left for the master dc
   after the call deadline (2 s in the test, journal 0147); with two small slots a third file
   waits until the first two are collected, the queues kept per dc and size, a new limit counting
   from the next download that starts or ends; with one slot a `DownloadPriority.High` file gets
   its first part while a normal one is held open and before a normal one waiting, and
   `DownloadQueue` hands slots to high files first, the newest first, the last normal ones that ran
-  waiting (journal 0157). a 12 mb file of odd size whose parts take 150 ms each on the server
-  (`FakeCluster.downloadPartDelayMillis`) comes byte for byte, in 128 kb parts first and 512 kb
+  waiting (journal 0157). a 12 mb file of odd size comes byte for byte, in 128 kb parts first and 512 kb
   and 1 mb parts at offsets of their size once they arrive fast enough, the parts tiling the file once, from four
-  sessions (`FakeCluster.downloadSessions`) answered at the same time (`maxActiveDownloads`); the
-  same file with a 500, a -503 then `FLOOD_WAIT_1`, a dropped connection and an expired file
-  reference on the way still assembles byte for byte; `DownloadPace` on a fake clock asks for 512 kb
+  sessions (`FakeCluster.downloadSessions`) whose first parts wait on the server until all four are answered at once
+  (`maxActiveDownloads`); the same file with a 500, a -503 then `FLOOD_WAIT_1`, the connections dropped while the 3 mb
+  part waits on the server and the file reference expired while the 9 mb part does, still assembles byte for byte;
+  `DownloadPace` on a fake clock asks for 512 kb
   parts at 1.25 mb/s, 1 mb parts at 2.5 mb/s, 512 kb again at 427 kb/s and 128 kb at 128 kb/s, and
   a big file's pace judged from its first part (1 mb in flight answered in 400 ms: 1 mb parts; in
-  10 s: 128 kb; a small file waits for half a second of parts) (journals 0152, 0196); a first part 1.5 s
-  slow on its connection (`FakeCluster.slowDownloadOffsets`) leaves more than 8 later parts answered
-  before it, and the same big file through the cdn comes in checked parts of up to 1 mb (journal 0196); the whole file
+  10 s: 128 kb; a small file waits for half a second of parts) (journals 0152, 0196); a first part held on the server
+  leaves more than 8 later parts answered before it, and the same big file unthrottled through the cdn comes in 1 mb
+  parts checked against the master's 128 kb hashes (journal 0196); the whole file
   missing on the cdn costs one reupload for all parts in flight (`FakeCdn.reupload` brings the
   whole file back), a 513 byte `request_token` (`FakeCdn.requestTokenSize`) is refused and the
   part comes from the master dc, and a master dc part longer than its limit or short before the
   known size fails the download (journal 0152)
 - `TransferSpeedTest` (journal 0196): a 50 mb file down and up through `LatencyProxy` at 250 ms
   each way, half a second per part as on the owner's phone: byte for byte, every part within the
-  `upload.getFile` rules, each way under 6 s (8.1 s down and 14.1 s up before; 4.4 s and 3.8 s
-  after), the upload over four sessions (`FakeCluster.uploadSessions`); unthrottled
-  (`TransferOptions`, journal 0215) the download is under 4 s (2.4 s, 4.7 s throttled in the same run)
+  `upload.getFile` rules, the download with all 8 parts in flight (`FilePart.inFlight`) and 1 mb parts from 8 mb on,
+  the upload in 128 kb parts with 63 or more others in flight (`Upload.Progress.inFlight`) over four sessions
+  (`FakeCluster.uploadSessions`); unthrottled (`TransferOptions`, journal 0215) the download keeps 16 parts in flight,
+  1 mb each, over eight sessions. the times are printed (4.4 s down and 3.8 s up, 8.1 s and 14.1 s before journal 0196)
 - unthrottled transfers (journal 0215): `DownloadTest` asks a 30 mb file with `parallel = 2` in 1 mb parts only, from the
-  first request, over eight download sessions with more than 8 parts in flight; resumed at 1.5 mb one 512 kb part then
+  first request, over eight download sessions whose first parts wait on the server until all eight are answered at
+  once, with more than 8 parts in flight; resumed at 1.5 mb one 512 kb part then
   1 mb ones (the fake server refuses a range across a 1 mb boundary); without a size 1 mb parts one at a time; switched
   back, 128 kb parts first again; an unthrottled `DownloadPace` stays at 1 mb on a slow arrival. `UploadTest` sends 21
   parts of 512 kb (only the last shorter) over eight upload sessions with `parallel = 1`
 - `ProxyTest` over `FakeSocks5Proxy`: a proxy in the config, `useProxy` on and off while
   connected, `pingProxy` through a working and a closed proxy, and through a socks5 and an `ee`
-  tarpit: `TransportClosedException` within its 1 s timeout, not after the tarpit's 10 s
-  (journal 0147)
+  tarpit that holds the connection until the ping returns: `TransportClosedException` from its 1 s timeout, so a ping
+  whose timeout could not fire would never return (journal 0147)
 - `UpdatesManagerTest` against `FakeCluster.updates`: an answer's updates before a push behind it while its caller's dispatcher is held (journal 0219), live updates once and in order (short,
   container, a repeated push dropped by pts and seq), a short message from a user never seen
   fetched by `updates.getDifference` with the user and the next one applied as it is,
@@ -614,8 +626,9 @@ simulated peer
   `ChannelResync` each and no channel difference from the hint, the channel going on from the pts
   `rememberChannel` then gives (`channelTooLong(push = false)`, journal 0202), channel pts with
   `updates.getChannelDifference` after a gap and `updateChannelTooLong`, slices and
-  `differenceTooLong` (`Resync`), polling an open channel and stopping after `closeChannel`, every
-  second without a `timeout` and after the `timeout` the fake returns (`channelDifferenceTimeout`),
+  `differenceTooLong` (`Resync`), polling an open channel and stopping after `closeChannel` (a push after the close
+  shows it was handled with no poll out), polls a second or more apart without a `timeout` (three in under 6 s,
+  `FakeUpdates.channelDifferenceTimes`) and the `timeout` the fake returns apart with one (`channelDifferenceTimeout`),
   `disconnect` closing every connection with a call made meanwhile waiting and nothing fetched until
   `connect`, which fetches the missed message with `updates.getDifference` and answers the call,
   only the first 10 open channels with the eleventh starting when one closes, an open channel
@@ -648,8 +661,10 @@ simulated peer
   `ptsTotalLimit(true)` and a later gap's difference without one (`FakeUpdates.differenceTotalLimits`, journal 0203); after
   a cold start a short message from user 7, kept by the `PeerCache` file of the run before, is applied without
   `updates.getDifference`, and one mentioning user 9 by name (`FakeUpdates.message(entities = …)`) is fetched with one
-  (journal 0204); with the default gap wait no difference within 750 ms of a gap, then one that fills it (journal 0205);
-  three `differenceTooLong` in a row (`FakeUpdates.tooLongAnswers`) give three `Resync`, the second request at once and the
+  (journal 0204); with the default gap wait the difference that fills a gap comes a second or more after the push that
+  showed the gap (`differenceTimes`, journal 0205);
+  three `differenceTooLong` in a row (`FakeUpdates.tooLongAnswers`) give three `Resync`, the second request at once (no
+  back-off in the log) and the
   next ones 1 s and 2 s later (`FakeUpdates.differenceTimes`, journal 0206); a pushed `updateDcOptions` reaches the app and
   its address replaces dc 2's regular ipv4 address in the stored session, dc 1 keeping its own (journal 0207)
 - `PeerCacheTest` against `FakeCluster.updates`, whose `messages.getDialogs` and
@@ -708,7 +723,7 @@ simulated peer
   and fake server (`sendDelayMillis`, `requestAnswerChatId`, `forgeRequest`): 33 messages held
   after a gap nobody fills abort the chat with at most 32 ever stored, a gap over 1000 aborts at
   once; ten resend requests for 40 kept messages answered once while the server takes 100 ms per
-  send and another chat goes on both ways within 3 s; 520 messages the peer never confirms leave
+  send and another chat goes on both ways while those resends are still going out; 520 messages the peer never confirms leave
   at most 500 kept; a `requestEncryption` answer naming a ready chat refused with the chat
   unchanged; a message whose `onEvent` never returned comes again after a restart, one whose
   `onEvent` threw comes with the next message; a 300 byte `g_a` and a 17th waiting request dropped

@@ -63,7 +63,7 @@ class PasswordTest {
                 assertEquals(user.id, client.userId)
                 assertEquals(user.id, (client.invoke(GetUsers(listOf(InputUserSelf))).single() as User).id)
                 // the 401 SESSION_PASSWORD_NEEDED of the sign in is a step of the login, not a logout
-                withTimeout(5_000) { while (changes.isEmpty()) delay(20) }
+                while (changes.isEmpty()) delay(20)
                 delay(300)
                 assertEquals(listOf<Long?>(user.id), changes.toList())
                 watcher.cancel()

@@ -60,7 +60,7 @@ a handler replaces the built-in one for that method, so a test can also turn any
 
 <<< @/../docs-samples/src/test/kotlin/cn/ellerotta/ktproto/samples/TestingGuideTest.kt#testing-push{kotlin}
 
-there are more of these: `channelMessage`, `groupMessage`, `editMessage`, `deleteMessages`, `channelTooLong`, `tooLong` (a `differenceTooLong`, so the app sees `Resync`), and `push(updates)` to send any `Updates` object as it is, duplicates and odd orders included. `user(id)` and `channel(id)` give the users and channels the fake hands out, with the access hashes it accepts.
+there are more of these: `channelMessage`, `groupMessage`, `editMessage`, `deleteMessages`, `channelTooLong`, `tooLong` (a `differenceTooLong`, so the app sees `Resync`), and `push(updates)` to send any `Updates` object as it is, duplicates and odd orders included. `user(id)` and `channel(id)` give the users and channels the fake hands out, with the access hashes it accepts. what the client asked for is counted too: `stateRequests`, `differenceRequests` and `channelDifferenceRequests`, with when each came in `differenceTimes` and `channelDifferenceTimes`.
 
 ## two-step verification
 
@@ -88,7 +88,8 @@ the stored document downloads with `InputDocumentFileLocation(FakeCluster.FILE_I
 | `heldDownloadOffsets` | a part waits on the server until its deferred completes, e.g. until the test let the reference expire |
 | `expireFileReference()` | downloads with the old reference get `FILE_REFERENCE_EXPIRED`; the new one is `fileReference` |
 | `enableCdn()` | popular file redirects to a fake cdn dc |
+| `heldOffsets` of the `FakeCdn` from `enableCdn()` | a cdn part waits until its deferred completes, then goes on with the file token of that moment |
 
 ## more knobs
 
-each `FakeTelegramServer` (from `cluster.dc(id)`) can also move its media address, shift its clock, flood the key exchange, and counts what it saw (`executions`, `connectionsAccepted()`, `events`) for assertions. `cluster.revokeAuthorization(userId)` ends a login from "another device". the [api reference](/api/ktproto-testing/index.html) lists all of them.
+each `FakeTelegramServer` (from `cluster.dc(id)`) can also move its media address, shift its clock, flood the key exchange, and counts what it saw (`executions`, `connectionsAccepted()` with each accept's time in `acceptTimes`, `events`) for assertions. `cluster.revokeAuthorization(userId)` ends a login from "another device". the [api reference](/api/ktproto-testing/index.html) lists all of them.

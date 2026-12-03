@@ -18,11 +18,9 @@ import cn.ellerotta.ktproto.testing.FakeSocks5Proxy
 import cn.ellerotta.ktproto.transport.TransportOptions
 import cn.ellerotta.ktproto.transport.TransportProxy
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -31,7 +29,6 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -196,29 +193,16 @@ class ParallelSessionsTest {
                         DcAddress(2, "127.0.0.1", regular4.port, test = true),
                         DcAddress(2, "127.0.0.1", regular6.port, test = true, ipv6 = true),
                     )
-                    // how long connections over both ip versions have been open together, from a watcher sampling them
-                    val mixedSince = AtomicLong(0)
-                    val longestMixed = AtomicLong(0)
-                    val watcher = launch(Dispatchers.Default) {
-                        while (isActive) {
-                            val now = System.nanoTime() / 1_000_000
-                            if (regular4.openLinks + media4.openLinks > 0 && regular6.openLinks + media6.openLinks > 0) {
-                                mixedSince.compareAndSet(0, now)
-                                longestMixed.updateAndGet { maxOf(it, now - mixedSince.get()) }
-                            } else {
-                                mixedSince.set(0)
-                            }
-                            delay(2)
-                        }
-                    }
-                    val client = TelegramClient(config(cluster, InMemorySessionStorage(), builtIn))
+                    val log = CopyOnWriteArrayList<String>()
+                    val client = TelegramClient(config(cluster, InMemorySessionStorage(), builtIn).copy(logger = ProtocolLogger { log += it }))
                     // ipv4 accepts the connect and closes it, like a vpn without a route behind it: the main session goes over ipv6
                     client.connect()
                     client.login()
                     val size = cluster.fileBytes.size.toLong()
                     assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size).toList().fold(ByteArray(0)) { a, p -> a + p.bytes })
                     assertTrue(media6.openLinks > 0, "the file sessions are on the ipv6 media address")
-                    assertEquals(0, media4.openLinks)
+                    assertEquals(0, media4.accepted, "a file session dialed the ipv4 media address")
+                    val ipv6Files = media6.accepted
 
                     // ipv6 goes away and ipv4 works: the main session moves, and the file sessions with it
                     regular4.refuse = false
@@ -227,10 +211,10 @@ class ParallelSessionsTest {
                     assertTrue(regular4.openLinks > 0, "the main session is on ipv4 now")
                     assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size).toList().fold(ByteArray(0)) { a, p -> a + p.bytes })
                     assertTrue(media4.openLinks > 0, "the file sessions followed to the ipv4 media address")
-                    assertEquals(0, media6.openLinks)
-                    watcher.cancel()
-                    // a few milliseconds while a closed socket reaches the proxy are no parallel use
-                    assertTrue(longestMixed.get() < MIXED_TOLERANCE_MILLIS, "connections over ipv4 and ipv6 were open together for ${longestMixed.get()} ms")
+                    // the file sessions on ipv6 closed as the main connection opened over ipv4, before anything went out on it
+                    assertTrue(log.any { it.startsWith("the main session of dc 2 connected over ipv4: closing ") }, log.toString())
+                    assertEquals(ipv6Files, media6.accepted, "a file session dialed the ipv6 media address after the move")
+                    while (media6.openLinks > 0) delay(10)
                     client.close()
                 }
             } finally {
@@ -342,9 +326,9 @@ class ParallelSessionsTest {
                     val call = async { client.invoke(GetUsers(listOf(InputUserSelf))) }
                     withTimeout(10_000) { while (log.none { it.startsWith("nothing received") }) delay(10) }
                     val download = async { client.download(cluster) }
+                    while (log.none { "a file session of dc 2 waits for it before dialing" in it }) delay(10)
                     delay(3_000)
                     assertEquals(0, media4.accepted, "a file session dialed while the main session got no answer")
-                    assertTrue(log.any { "a file session of dc 2 waits for it before dialing" in it }, log.toString())
                     assertTrue(download.isActive)
 
                     // the main session gets through again, and the file sessions with it
@@ -373,8 +357,4 @@ class ParallelSessionsTest {
     )
 
     private fun closedPort(): Int = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { it.localPort }
-
-    private companion object {
-        const val MIXED_TOLERANCE_MILLIS = 150L
-    }
 }

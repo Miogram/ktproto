@@ -65,8 +65,10 @@ class SecretChatsLimitsTest {
         // alice did not ask for the chat: her out_seq_no are even, the texts follow the layer notification (0)
         repeat(10) { peer.sendAction(a, DecryptedMessageActionResend(2, 80)) }
         peer.sendText(b, "meanwhile")
-        assertEquals("meanwhile", withTimeout(3_000) { alice.await<SecretChatEvent.NewMessage> { it.chatId == b } }.message.message)
-        withTimeout(3_000) { alice.chats.sendText(b, "still here") }
+        assertEquals("meanwhile", alice.await<SecretChatEvent.NewMessage> { it.chatId == b }.message.message)
+        alice.chats.sendText(b, "still here")
+        // the resends of chat a take the server 100 ms each, 4 s in all: chat b went on while they were going out
+        assertTrue(resent() < sent.size, "chat b waited for the resends of chat a: ${resent()} of ${sent.size} sent again")
         withTimeout(20_000) { while (resent() < sent.size) delay(50) }
         delay(1_000)
         assertEquals(sent.size, resent())

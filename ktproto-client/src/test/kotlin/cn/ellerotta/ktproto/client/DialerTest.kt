@@ -240,7 +240,8 @@ class DialerTest {
             }, {})
             session = MtProtoSession(AuthKey(random.bytes(256)), 0L, MessageIdGenerator(), random, dialer::dial, SessionConfig(fetchFutureSalts = false))
             session.start()
-            val ended = withTimeoutOrNull(5_000) {
+            // the test's only guard against a hang, not a bound: the server sees the close within milliseconds
+            val ended = withTimeoutOrNull(60_000) {
                 while (server.connectionsAccepted() == 0 || server.openConnections() > 0) delay(10)
             }
             assertNotNull(ended, "the connection that opened as the session closed stays open (${server.openConnections()} open)")

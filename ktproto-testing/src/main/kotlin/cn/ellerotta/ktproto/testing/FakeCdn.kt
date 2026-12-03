@@ -9,6 +9,7 @@ import cn.ellerotta.ktproto.api.types.upload.FileCdnRedirect
 import cn.ellerotta.ktproto.crypto.AesCtr
 import cn.ellerotta.ktproto.crypto.sha256
 import cn.ellerotta.ktproto.tl.TlWriter
+import kotlinx.coroutines.CompletableDeferred
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -53,6 +54,9 @@ public class FakeCdn internal constructor(private val file: ByteArray) : AutoClo
     /** offsets of the parts the cdn served */
     public val servedOffsets: MutableList<Long> = CopyOnWriteArrayList()
 
+    /** part offsets whose next `upload.getCdnFile` waits on the cdn until its deferred completes, then goes on with the file token of that moment */
+    public val heldOffsets: MutableMap<Long, CompletableDeferred<Unit>> = ConcurrentHashMap()
+
     /** how many `upload.reuploadCdnFile` calls the master dcs accepted */
     public val reuploads: AtomicInteger = AtomicInteger()
 
@@ -62,6 +66,7 @@ public class FakeCdn internal constructor(private val file: ByteArray) : AutoClo
         server.dcOptions = listOf(DcOption(cdn = true, id = DC_ID, ipAddress = "127.0.0.1", port = server.port))
         server.rpc.on(GetCdnFile.CONSTRUCTOR_ID) { request ->
             val call = GetCdnFile.decode(request)
+            heldOffsets.remove(call.offset)?.await()
             if (!call.fileToken.contentEquals(fileToken)) return@on FakeAnswer.Error(400, "FILE_TOKEN_INVALID")
             fileRangeError(call.offset, call.limit, precise = false)?.let { return@on FakeAnswer.Error(400, it) }
             val start = minOf(call.offset, file.size.toLong()).toInt()

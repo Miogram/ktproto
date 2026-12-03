@@ -146,6 +146,9 @@ public class FakeUpdates internal constructor(
     /** every `updates.getChannelDifference` request as `channel id to pts`, in order */
     public val channelDifferenceRequests: MutableList<Pair<Long, Int>> = CopyOnWriteArrayList()
 
+    /** when each `updates.getChannelDifference` request came as `channel id to System.nanoTime in ms`, in order */
+    public val channelDifferenceTimes: MutableList<Pair<Long, Long>> = CopyOnWriteArrayList()
+
     /** invite link hashes `messages.importChatInvite` accepts, with the channel each joins */
     public val invites: MutableMap<String, Long> = ConcurrentHashMap()
 
@@ -527,6 +530,7 @@ public class FakeUpdates internal constructor(
         val channel = channels[input.channelId]?.takeIf { it.accessHash == input.accessHash }
             ?: return FakeAnswer.Error(400, "CHANNEL_INVALID")
         channelDifferenceRequests += channel.id to request.pts
+        channelDifferenceTimes += channel.id to System.nanoTime() / 1_000_000
         channelErrors[channel.id]?.let { return it }
         // a pts the channel never reached
         if (request.pts > channel.pts) return FakeAnswer.Error(400, "PERSISTENT_TIMESTAMP_INVALID")
