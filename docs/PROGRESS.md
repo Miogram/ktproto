@@ -392,3 +392,14 @@ tree shaking: ok, secret chat schema classes kept by r8: 0, release dex 343,524 
 coverage TOTAL lines 93.5% (4906/5248) branches 72.8% (3288/4517)
 tests TOTAL 408 skipped 0 failed 0
 ```
+
+## M19. layer 236 (journal 0238)
+
+```
+./gradlew :build-logic:test build --continue
+BUILD SUCCESSFUL in 12m 41s
+tl-generation (api.tl, layer 236): constructors generated: 1788 of 1791, functions 908 of 908, skipped: none
+build-logic 36/0, docs-samples 17/0, ktproto-android 9/0, ktproto-api 24/0, ktproto-client 331/0, ktproto-core 36/0,
+ktproto-crypto 45/0, ktproto-mtproto 10/0, ktproto-secret 7/0, ktproto-session 113/0, ktproto-testing 12/0,
+ktproto-transport 33/0, TOTAL tests 673 skipped 0 failed 0
+```

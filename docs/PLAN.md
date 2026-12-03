@@ -172,24 +172,24 @@ after the matching tests pass and the result is recorded in [PROGRESS.md](PROGRE
       compiled and tested in `docs-samples` (journal 0229)
 - [ ] serve it at its own host (dns, nginx; `docs-site/guide/publishing.md`)
 
-## M19. layer 233 (not started, waiting for the go-ahead)
+## M19. layer 236 (journal 0238)
 
-telegram's apps use layer 233 ([TGScheme 451a9dc](https://github.com/TGScheme/Schema/commit/451a9dc76e027013e77a46822355f159550ac739));
-ktproto stays on 229 for now, which is safe: the server answers in the layer a client announces.
-compared with 229: 138 new entries, 17 changed, none removed. everything about the wallet and
+telegram's apps use layer 236 ([TGScheme 9168125](https://github.com/TGScheme/Schema/commit/9168125f7aeca780fbdee76437c538ee4b2a07a8)).
+compared with 229: 212 new entries, 39 changed, none removed. everything about the wallet and
 ton (wallet cards, nfts, ton connect, mnemonic key parts, gram transfers, the ton address
-entity, onramp) is out of scope and will not be adopted
+entity, onramp, toncenter) is only generated and will not get helpers
 
-- [ ] pin the 233 schema (`scripts/update-schema.py --url …`, `schema/source.txt`) and regenerate
-- [ ] changed constructors the app reads: `channel` (forum_sidebar, in_news, pinned_msg_id),
-      `user` (bot_forum_sidebar), `userFull` / `channelFull` (share_theme), `messageReplyHeader` /
-      `inputReplyToMessage` (quote_rich), `username` (deletable, expired), `config` (fpnv_allowed)
-- [ ] `botVerification` / `botVerifierSettings`: the description becomes `TextWithEntities`
-      instead of a string, the one change that breaks callers
-- [ ] changed functions: `channels.toggleForum` (sidebar), `payments.getStarGiftWithdrawalUrl`
-      (tmp_password instead of the srp check), `bots.checkUsername`, `bots.setCustomVerification`,
-      `messages.acceptUrlAuth` (its ton connect field stays unused), `auth.initFirebasePnvLogin`
-- [ ] new, worth a look later: widgets (bot, inline and message widgets), share themes,
-      no-paid-messages tokens, `messages.transcribeAudioFile`, star gift deposit / withdraw /
-      display / delete, `bots.addUsername` / `removeUsername`, `auth.cancelWebTokenAuthorization`,
-      `updateEditForumTopic`
+- [x] pin the 236 schema (`scripts/update-schema.py --url …`, `schema/source.txt`) and regenerate;
+      the generator places a lone constructor of another namespace's type in its own package
+      (`walletStakingPrepared = wallet.StakingPrepared`)
+- [x] `UpdatesManager` sequences the new pts update `updateMessageWidgetData` in the common box
+- [x] `botVerification` / `botVerifierSettings`: the description is a `TextWithEntities`
+      instead of a string, the one change that breaks callers; `channels.toggleForum` needs
+      `sidebar`; true flags put first in `channels.joinChannel` (`for_news`) and
+      `pageBlockBlockquoteBlocks` (`collapsed`) and the new `topics` of `messages.dialogs`,
+      `messages.peerDialogs` and the differences break positional calls
+- [ ] new, worth a look later: widgets (bot, inline, message and profile widgets with their
+      queries and public data), share themes, no-paid-messages tokens, `messages.transcribeAudioFile`,
+      star gift deposit / withdraw / display / delete and the merged resale market, currency rates,
+      the news feed, `bots.addUsername` / `removeUsername`, `auth.cancelWebTokenAuthorization`,
+      `updateEditForumTopic`, topics in dialogs and differences

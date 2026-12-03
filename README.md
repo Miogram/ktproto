@@ -1,19 +1,17 @@
 # ktproto
 
 [![licence: gpl-3.0-only](https://img.shields.io/badge/licence-GPL--3.0--only-475d92)](LICENSE)
-[![tl layer 229](https://img.shields.io/badge/tl%20layer-229-535e78)](https://core.telegram.org/schema)
+[![tl layer 236](https://img.shields.io/badge/tl%20layer-236-535e78)](https://core.telegram.org/schema)
 [![android minSdk 31](https://img.shields.io/badge/android-minSdk%2031-535e78)](ktproto-android)
 [![jvm 17](https://img.shields.io/badge/jvm-17-535e78)](#install)
 
 a pure kotlin implementation of telegram's [mtproto 2.0](https://core.telegram.org/mtproto)
 for android (minSdk 31), built to be tree-shakeable
 
-- tl runtime and a code generator for the current schema (layer 229, 1663 constructors and 821
+- tl runtime and a code generator for the current schema (layer 236, 1788 constructors and 908
   methods), with no constructor registry and no reflection, so r8 keeps only what an app calls;
   a message or update of a newer layer costs only itself (`TypeMessage.Undecodable`) when the
   rest of the result still decodes, not the whole history page or update batch
-  (layer 233 is out; the update is planned in [docs/PLAN.md](docs/PLAN.md) M19, without the
-  wallet and ton parts)
 - auth key exchange with every check of the security guidelines, perfect forward secrecy with
   temporary keys bound by `auth.bindTempAuthKey` (on by default)
 - mtproto 2.0 encryption, msg_id and seq_no rules, salts, acks, containers, gzip_packed,

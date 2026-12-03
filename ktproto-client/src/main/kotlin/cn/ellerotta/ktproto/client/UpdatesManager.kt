@@ -69,6 +69,7 @@ import cn.ellerotta.ktproto.api.types.UpdateEditMessage
 import cn.ellerotta.ktproto.api.types.UpdateFolderPeers
 import cn.ellerotta.ktproto.api.types.UpdateManagedBot
 import cn.ellerotta.ktproto.api.types.UpdateMessagePollVote
+import cn.ellerotta.ktproto.api.types.UpdateMessageWidgetData
 import cn.ellerotta.ktproto.api.types.UpdateNewChannelMessage
 import cn.ellerotta.ktproto.api.types.UpdateNewEncryptedMessage
 import cn.ellerotta.ktproto.api.types.UpdateNewMessage
@@ -1306,6 +1307,8 @@ internal fun ptsInfo(update: TypeUpdate): PtsInfo? {
         is UpdateEditMessage -> PtsInfo(common, update.pts, update.ptsCount)
         is UpdateFolderPeers -> PtsInfo(common, update.pts, update.ptsCount)
         is UpdatePinnedMessages -> PtsInfo(common, update.pts, update.ptsCount)
+        // the common box whatever its peer, a channel's widget too
+        is UpdateMessageWidgetData -> PtsInfo(common, update.pts, update.ptsCount)
         is UpdateNewChannelMessage -> channelOf(update.message)?.let { PtsInfo(it, update.pts, update.ptsCount) }
         is UpdateEditChannelMessage -> channelOf(update.message)?.let { PtsInfo(it, update.pts, update.ptsCount) }
         is UpdateDeleteChannelMessages -> PtsInfo(update.channelId, update.pts, update.ptsCount)

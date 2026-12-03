@@ -1,2 +1,2 @@
 # pinned api schema url for a layer not yet on core.telegram.org; delete this file once it is there
-https://raw.githubusercontent.com/TGScheme/Schema/fc7c7cc0d15461fa70263a4f539a6037a15231d5/main_api.tl
+https://raw.githubusercontent.com/TGScheme/Schema/9168125f7aeca780fbdee76437c538ee4b2a07a8/main_api.tl

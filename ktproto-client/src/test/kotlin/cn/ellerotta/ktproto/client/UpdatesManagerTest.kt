@@ -411,7 +411,7 @@ class UpdatesManagerTest {
         h.updates.groupMessage(300, 7, "g1")
         assertEquals(listOf("g1"), h.texts(1))
         // messages.chatInviteJoinResultOk carries the service message of the join, the group's next pts
-        assertTrue(h.client.invoke(JoinChannel(InputChannel(300, 300L * 11))) is ChatInviteJoinResultOk)
+        assertTrue(h.client.invoke(JoinChannel(channel = InputChannel(300, 300L * 11))) is ChatInviteJoinResultOk)
         h.updates.groupMessage(300, 7, "g2")
         assertEquals(listOf("g2"), h.texts(1))
         h.quiet(800)
@@ -1176,7 +1176,7 @@ class UpdatesManagerTest {
             assertEquals(expected, info.box, name)
             checked++
         }
-        assertEquals(32, checked)
+        assertEquals(33, checked)
     }
 
     /**

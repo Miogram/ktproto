@@ -125,11 +125,11 @@ class FakeUpdatesTest {
         FakeCluster().use { cluster ->
             val updates = cluster.updates
             val channel = updates.channel(100)
-            val joined = assertIs<ChatInviteJoinResultOk>(cluster.call(JoinChannel(InputChannel(channel.id, channel.accessHash!!))))
+            val joined = assertIs<ChatInviteJoinResultOk>(cluster.call(JoinChannel(channel = InputChannel(channel.id, channel.accessHash!!))))
             val box = assertIs<Updates>(joined.updates)
             assertEquals(100, assertIs<UpdateChannel>(box.updates.single()).channelId)
             assertEquals(listOf(100L), box.chats.map { (it as cn.ellerotta.ktproto.api.types.Channel).id })
-            assertEquals(FakeAnswer.Error(400, "CHANNEL_INVALID"), cluster.call(JoinChannel(InputChannel(100, 1))))
+            assertEquals(FakeAnswer.Error(400, "CHANNEL_INVALID"), cluster.call(JoinChannel(channel = InputChannel(100, 1))))
 
             updates.invites["abc"] = 100
             assertIs<ChatInviteJoinResultOk>(cluster.call(ImportChatInvite("abc")))

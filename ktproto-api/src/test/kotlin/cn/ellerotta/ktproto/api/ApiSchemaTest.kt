@@ -27,7 +27,7 @@ import kotlin.test.assertTrue
 class ApiSchemaTest {
     @Test
     fun layerComesFromTheSchemaHeader() {
-        assertEquals(229, LAYER)
+        assertEquals(236, LAYER)
     }
 
     @Test
@@ -47,7 +47,7 @@ class ApiSchemaTest {
         )
         val r = TlReader(request.toByteArray())
         assertEquals(0xda9b0d0d.toInt(), r.readInt()) // invokeWithLayer
-        assertEquals(229, r.readInt())
+        assertEquals(236, r.readInt())
         assertEquals(0xc1cd5ea9.toInt(), r.readInt()) // initConnection
         assertEquals(0, r.readInt()) // flags: no proxy, no params
         assertEquals(12345, r.readInt())

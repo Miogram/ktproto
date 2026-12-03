@@ -18,18 +18,31 @@ contains `server_DH_params_ok#d0e8075c`. the generated code therefore represents
 `ServerDHParamsOk` class directly. a failed `req_DH_params` is reported by the server as a
 transport error (-404), which the transport layer surfaces
 
-### layer 229 is not on core.telegram.org
+### layer 236 is not on core.telegram.org
 
 core.telegram.org still serves layer 225 (https://core.telegram.org/api/layers lists 225 as the
-newest) while telegram's apps already speak 229. `schema/api.tl` therefore comes from a pinned
+newest) while telegram's apps already speak 236. `schema/api.tl` therefore comes from a pinned
 commit of the TGScheme schema repository (`schema/source.txt`,
 https://github.com/TGScheme/Schema), a `.tl` file extracted from telegram's client apps.
-`scripts/update-schema.py` drops its comment lines and moves its trailing `// LAYER 229` into the
+`scripts/update-schema.py` drops its comment lines and moves its trailing `// LAYER 236` into the
 header next to the source url. the weekly check compares against the pinned file and fails once
 core.telegram.org publishes a newer layer, and warns when it publishes the pinned one, so the pin
 goes away
 
-the file is a superset of what core.telegram.org lists: besides layer 229 it keeps constructors
+the pin is the newest of TGScheme's two layer 236 commits (9168125, 3 december 2026): the one
+before it (dc8afcd) had lost `bots.checkUsername`, `bots.exportBotToken`,
+`messages.getFutureChatCreatorAfterLeave`, `messages.getVoipModels` and `bots.setBotSettings`,
+which the schema in telegram's apps' sources still has
+
+layer 236 is the first to give a lone constructor a type of another namespace
+(`walletStakingPrepared = wallet.StakingPrepared`, `walletStakingInfo = wallet.StakingInfo`).
+the generator puts a type with one constructor in the constructor's package, since that class is
+the type; a sealed type still needs its constructors in its own namespace
+
+`updateMessageWidgetData` carries a `pts` and `pts_count` and a `peer` that may be a channel;
+`UpdatesManager` puts it in the common box whatever the peer, as telegram's apps do
+
+the file is a superset of what core.telegram.org lists: besides layer 236 it keeps constructors
 and methods the official page dropped long ago or never had (client-only or legacy):
 `userStatusHidden`, `premiumGiftOption`, `messages.webViewResult`, `updateTranscribeAudio`,
 `updateBotSubscriptionExpire` and `updateBotStarsSubscription` (both with a `qts`),

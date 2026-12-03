@@ -442,7 +442,7 @@ public class FakeUpdates internal constructor(
         val privateUsers = newest.keys.mapNotNull { (it as? PeerUser)?.userId }.toSet()
         val senders = newest.values.mapNotNull { (it.fromId as? PeerUser)?.userId }.filter { it !in privateUsers }.toSet()
         val users = privateUsers.map(::user) + senders.map(::minUser)
-        return Dialogs(dialogs, newest.values.toList(), channels.values.map(::channelOf), users)
+        return Dialogs(dialogs = dialogs, messages = newest.values.toList(), chats = channels.values.map(::channelOf), users = users)
     }
 
     /** the messages of a chat, newest first; the peer must carry a valid access hash or message context */
@@ -516,10 +516,16 @@ public class FakeUpdates internal constructor(
                     val tooLong = tooLongChannels.toList()
                     tooLongChannels.clear()
                     val chats = tooLong.mapNotNull { channels[it.channelId] }.map(::channelOf)
-                    Difference(messages, encrypted, others + tooLong + secretUpdates, chats, users, State(pts = pts, qts = qtsNow, date = now(), seq = seq, unreadCount = 0))
+                    Difference(
+                        newMessages = messages, newEncryptedMessages = encrypted, otherUpdates = others + tooLong + secretUpdates, chats = chats, users = users,
+                        state = State(pts = pts, qts = qtsNow, date = now(), seq = seq, unreadCount = 0),
+                    )
                 } else {
                     val intermediate = State(pts = slice.last().pts, qts = qtsNow, date = now(), seq = seq, unreadCount = 0)
-                    DifferenceSlice(messages, encrypted, others + secretUpdates, emptyList(), users, intermediate)
+                    DifferenceSlice(
+                        newMessages = messages, newEncryptedMessages = encrypted, otherUpdates = others + secretUpdates, chats = emptyList(), users = users,
+                        intermediateState = intermediate,
+                    )
                 }
             }
         }

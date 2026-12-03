@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- api: `ktproto-api` is layer 236 (1788 constructors, 908 functions) from a pinned commit of the TGScheme schema repository, and the session sends `invokeWithLayer(236, ...)`: bot, inline, message and profile widgets, star gift sales, offers, deposits and withdrawals, currency rates, no-paid-messages tokens, the news feed, share themes, ai compose styles, audio file transcription, forum topics inside dialogs and differences, the wallet and ton connect. generated types that changed shape: `botVerification.description` and `botVerifierSettings.custom_description` are `TextWithEntities`; `channels.toggleForum` needs `sidebar`; `payments.getStarGiftWithdrawalUrl` takes `tmp_password` instead of `password`; new fields stand first in `channels.joinChannel` (`for_news`), `pageBlockBlockquoteBlocks` (`collapsed`), `bots.checkUsername` (`additional`) and before the old fields in `messages.dialogs`, `messages.dialogsSlice`, `messages.peerDialogs`, `updates.difference`, `updates.differenceSlice` and the channel differences (`topics`), so positional calls of them break (journal 0238)
+- client: `UpdatesManager` sequences `updateMessageWidgetData` in the common pts box (journal 0238)
+- codegen: a type with a single constructor is generated in that constructor's package, so a constructor outside its type's namespace (`walletStakingPrepared = wallet.StakingPrepared`) no longer stops the build (journal 0238)
+
 ## [0.5.1] - 2026-12-04
 
 ### Changed
