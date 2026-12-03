@@ -85,6 +85,7 @@ the stored document downloads with `InputDocumentFileLocation(FakeCluster.FILE_I
 | `failUploadPartsOnce`, `failDownloadOffsetsOnce` | the part fails once with a server error, which the client retries |
 | `uploadPartErrors`, `downloadPartErrors` | queued errors per part, e.g. a 400 that ends the transfer |
 | `downloadPartDelayMillis`, `slowDownloadOffsets` | slow parts |
+| `heldDownloadOffsets` | a part waits on the server until its deferred completes, e.g. until the test let the reference expire |
 | `expireFileReference()` | downloads with the old reference get `FILE_REFERENCE_EXPIRED`; the new one is `fileReference` |
 | `enableCdn()` | popular file redirects to a fake cdn dc |
 

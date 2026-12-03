@@ -16,10 +16,10 @@ import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.last
-import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.util.Arrays
 import java.util.Collections
 import kotlin.random.Random
 import kotlin.test.Test
@@ -81,16 +81,18 @@ class TransferSpeedTest {
     fun aBigDownloadKeepsEnoughBytesInFlightForAHalfSecondRoundTrip() = test(fileSize = FILE_SIZE) { cluster, client, _ ->
         val size = cluster.fileBytes.size.toLong()
         val started = System.nanoTime()
-        val parts = client.downloadFile(location, dcId = 2, size = size).toList()
+        // the bytes as they are, in order, each part checked as it comes: 50 mb of parts kept and copied into one array
+        // more were 300 mb of 1 mb regions the test jvm's 1 gb could not always find room in (journal 0244)
+        var next = 0L
+        client.downloadFile(location, dcId = 2, size = size).collect { part ->
+            assertEquals(next, part.offset)
+            val from = part.offset.toInt()
+            assertTrue(Arrays.equals(cluster.fileBytes, from, from + part.bytes.size, part.bytes, 0, part.bytes.size), "the part at $from")
+            next += part.bytes.size
+        }
         val millis = (System.nanoTime() - started) / 1_000_000
         report("download", size, millis)
-        // the bytes as they are, in order, each part within the rules of upload.getFile
-        val out = java.io.ByteArrayOutputStream()
-        parts.forEach { part ->
-            assertEquals(out.size().toLong(), part.offset)
-            out.write(part.bytes)
-        }
-        assertContentEquals(cluster.fileBytes, out.toByteArray())
+        assertEquals(size, next)
         cluster.downloadedOffsets.zip(cluster.downloadedLimits).forEach { (offset, limit) ->
             assertTrue(MB % limit == 0 && offset % limit == 0L, "part of $limit bytes at $offset")
         }
@@ -119,10 +121,11 @@ class TransferSpeedTest {
         client.setTransferOptions(TransferOptions(unthrottled = true))
         val size = cluster.fileBytes.size.toLong()
         val started = System.nanoTime()
-        val parts = client.downloadFile(location, dcId = 2, size = size).toList()
+        var received = 0L
+        client.downloadFile(location, dcId = 2, size = size).collect { received += it.bytes.size }
         val millis = (System.nanoTime() - started) / 1_000_000
         report("unthrottled download", size, millis)
-        assertEquals(size, parts.sumOf { it.bytes.size.toLong() })
+        assertEquals(size, received)
         // 16 parts of 1 mb from the first round trip on, over eight sessions: 32 mb/s at most
         assertTrue(millis < UNTHROTTLED_BOUND_MILLIS, "the download took $millis ms")
     }

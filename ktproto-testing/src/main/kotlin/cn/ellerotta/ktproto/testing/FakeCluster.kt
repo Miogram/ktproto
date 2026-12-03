@@ -113,6 +113,12 @@ public class FakeCluster(
     /** file offsets whose next `upload.getFile` waits this many milliseconds more, once: a straggler on its connection */
     public val slowDownloadOffsets: MutableMap<Long, Long> = ConcurrentHashMap()
 
+    /**
+     * file offsets whose next `upload.getFile` of the fake document waits on the server until its deferred completes, then
+     * goes on with the file reference of that moment; the calls behind it on its connection wait as well
+     */
+    public val heldDownloadOffsets: MutableMap<Long, CompletableDeferred<Unit>> = ConcurrentHashMap()
+
     private val activeDownloads = AtomicInteger()
 
     /** the most `upload.getFile` calls of the fake document that were being answered at once */
@@ -381,6 +387,7 @@ public class FakeCluster(
             try {
                 if (downloadPartDelayMillis > 0) delay(downloadPartDelayMillis)
                 slowDownloadOffsets.remove(call.offset)?.let { delay(it) }
+                heldDownloadOffsets.remove(call.offset)?.await()
                 if (server.dcId != fileDcId) return@on FakeAnswer.Error(303, "FILE_MIGRATE_$fileDcId")
                 if (!location.fileReference.contentEquals(fileReference)) {
                     val expired = expiredReferences.any { it.contentEquals(location.fileReference) }

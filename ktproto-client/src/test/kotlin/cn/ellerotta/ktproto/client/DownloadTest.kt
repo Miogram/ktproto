@@ -167,20 +167,24 @@ class DownloadTest {
 
     @Test
     fun expiredFileReferencesAreRefreshedOnce() = test { cluster, client ->
+        val size = cluster.fileBytes.size.toLong()
+        // the parts after the first wait on the server until the reference expired: those out with the old one meet
+        // FILE_REFERENCE_EXPIRED however late the first part reaches the collector
+        val held = (DOWNLOAD_PART_SIZE.toLong() until size step DOWNLOAD_PART_SIZE.toLong()).associateWith { CompletableDeferred<Unit>() }
+        cluster.heldDownloadOffsets += held
         var refreshes = 0
-        var expired = false
         val parts = client.downloadFile(
             location,
             dcId = 2,
-            size = cluster.fileBytes.size.toLong(),
+            size = size,
             refresh = {
                 refreshes++
                 InputDocumentFileLocation(FakeCluster.FILE_ID, 1, cluster.fileReference, "")
             },
         ).onEach {
-            if (!expired) {
-                expired = true
+            if (it.offset == 0L) {
                 cluster.expireFileReference()
+                held.values.forEach { part -> part.complete(Unit) }
             }
         }.toList()
         assertContentEquals(cluster.fileBytes, parts.joined())

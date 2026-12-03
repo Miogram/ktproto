@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- testing: a `FakeTelegramServer` keeps at most 16 mb of answers for calls sent again under their msg_id, the oldest dropped first, instead of every answer for its whole life (50 mb in a 50 mb download); `FakeCluster.heldDownloadOffsets` holds a part on the server until its deferred completes. `DownloadTest.expiredFileReferencesAreRefreshedOnce` no longer races its collector and `TransferSpeedTest`'s 50 mb downloads no longer run the test jvm out of heap, which failed the v0.5.0 runs on two-core runners (journal 0244)
 - session: `reconnectNow` no longer closes the connection its own call dialed: when the connection loop dialed and opened the next connection before `reconnectNow` looked for the open ones (a busy machine), that one was dropped too and the session waited out its backoff instead of connecting; `FakeServerSessionTest.reconnectNowSkipsTheBackoff`, which failed the v0.5.0 release run on that, waits for the session's signals instead of 5 s (journal 0242)
 - client: the updates inside `payments.paymentResult` (`payments.sendPaymentForm`, `payments.sendStarsForm`) and `messages.invitedUsers` (`messages.addChatUser`, `messages.createChat`, `channels.inviteToChannel`) go on to `UpdatesManager` and the peer cache like a join's: a payment's service message, its receipt and the new pts arrive with the answer, not only after the next gap (journal 0241)
 

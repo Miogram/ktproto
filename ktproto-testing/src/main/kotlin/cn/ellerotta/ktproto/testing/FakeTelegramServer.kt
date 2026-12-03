@@ -218,7 +218,7 @@ public class FakeTelegramServer(
     /** quick acks sent back to clients ([SessionBehaviour.quickAcks]) */
     public val quickAcksSent: AtomicInteger = AtomicInteger()
 
-    internal val answerCache = ConcurrentHashMap<String, ByteArray>()
+    internal val answerCache = AnswerCache(MAX_CACHED_ANSWER_BYTES)
     internal val salts = ConcurrentHashMap<Long, Long>()
     private val sessions = ConcurrentHashMap<Long, FakeSessionState>()
 
@@ -540,3 +540,30 @@ internal class HandshakeState {
 
 // how long a connection the client closed may stay open here before a call on another one counts as parallel
 private const val PARALLEL_GRACE_MILLIS = 1_000L
+
+// the answers a server keeps for calls sent again under their msg_id, oldest dropped first past this many bytes: a 50 mb
+// download kept every part for the life of the server
+private const val MAX_CACHED_ANSWER_BYTES = 16L * 1024 * 1024
+
+/** answers by session and msg_id, at most [maxBytes] of them, the oldest dropped first */
+internal class AnswerCache(private val maxBytes: Long) {
+    private val answers = LinkedHashMap<String, ByteArray>()
+    private var bytes = 0L
+
+    @Synchronized
+    operator fun get(key: String): ByteArray? = answers[key]
+
+    @Synchronized
+    fun containsKey(key: String): Boolean = answers.containsKey(key)
+
+    @Synchronized
+    operator fun set(key: String, answer: ByteArray) {
+        answers.put(key, answer)?.let { bytes -= it.size }
+        bytes += answer.size
+        val oldest = answers.entries.iterator()
+        while (bytes > maxBytes && answers.size > 1) {
+            bytes -= oldest.next().value.size
+            oldest.remove()
+        }
+    }
+}
