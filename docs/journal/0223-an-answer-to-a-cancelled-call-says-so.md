@@ -9,7 +9,7 @@
 
 ## why
 
-a tester on a very bad mobile link (miogram 0.2.8, its protocol log `/tmp/jele2/protocol-log.txt`) sent a screenshot of 14
+a tester on a very bad mobile link (miogram 0.2.8, its protocol log `/tmp/tester2/protocol-log.txt`) sent a screenshot of 14
 `<- rpc_result for unknown request` within 5 s followed by `rpc_error 420 FLOOD_WAIT_3 for GetFullChannel`. the first reading
 was that answers to calls sent again under new msg_ids after a reconnect were lost. the log says otherwise: each of its 62
 unknown ids is the id of a `->` line of the app's own calls (13 `GetAppConfig`, 8 `Search`, 8 `GetFile`, 4 `GetFullChannel`,

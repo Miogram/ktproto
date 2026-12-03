@@ -30,8 +30,8 @@
 
 ## why
 
-a tester (jelebruh, 0.2.8, a sing-box/hiddify style vpn on beeline lte, `.qa/jele-1201/PLAN.md` §2.1, item P2.2 of its
-plan; log `/tmp/jele2/`): a 234 kb photo took 164.6 s (logcat `upload done batch 3: 234 KB in 164635 ms`). at
+a tester (0.2.8, a sing-box/hiddify style vpn on beeline lte, `.qa/tester-1201/PLAN.md` §2.1, item P2.2 of its
+plan; log `/tmp/tester2/`): a 234 kb photo took 164.6 s (logcat `upload done batch 3: 234 KB in 164635 ms`). at
 19:48:52.837 two upload sessions each wrote a 128 kb part into the vpn, which took them at once; the uplink carried
 10–14 kb/s. his `ReadHistory` at 19:48:53.119 was answered after 40.8 s and a `SaveDraft` after 69.9 s, behind those
 bytes in the tunnel; both upload connections were taken for dead 15 s after the write (`nothing received 15001 ms`) and

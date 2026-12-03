@@ -31,8 +31,8 @@
 
 ## why
 
-a tester (jelebruh, 0.2.7, mobile data on a very bad link) sent a 5 mb video that never got up; he cancelled it after 25
-min (`/Users/ian/miogram/.qa/jele-1130/REPORT.md`, log `/tmp/jele/protocol-log.txt` lines 10335–13930). the upload
+a tester (0.2.7, mobile data on a very bad link) sent a 5 mb video that never got up; he cancelled it after 25
+min (`/Users/ian/miogram/.qa/tester-1130/REPORT.md`, log `/tmp/tester/protocol-log.txt` lines 10335–13930). the upload
 started at 18:48:25 on four upload sessions, ten `SaveFilePart` of 512 kb at once in containers of two (up to 1 mib).
 18:48:40.504, exactly 15 s later: `nothing received 15001 ms after a call, reconnecting`; then `no data for 30001 ms`,
 `send failed: write stalled: 16384 bytes not sent in 30000 ms`, and `re-sending SaveFilePart` × 7 at 18:49:01, 18:55:37,

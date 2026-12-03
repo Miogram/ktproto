@@ -23,7 +23,7 @@
 
 ## why
 
-a tester on a phone vpn over russian mobile data (`/Users/ian/miogram/.qa/jele-1201/PLAN.md` §2.1, P2.1; logs `/tmp/jele2/`):
+a tester on a phone vpn over russian mobile data (`/Users/ian/miogram/.qa/tester-1201/PLAN.md` §2.1, P2.1; logs `/tmp/tester2/`):
 a 234 kb photo took 164.6 s. both upload sessions wrote their 128 kb part into the vpn at once (19:48:52.8), read nothing
 within the answer timeout (15 s, then 43.7 s) and were ended; after two such connections `MediaRoute` took the media
 address for dead (19:49:54.9, "failed 2 times in a row (nothing read)") although the same address answered later and the

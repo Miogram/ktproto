@@ -65,8 +65,8 @@
 
 ## why
 
-a tester on a phone vpn over beeline lte (`/Users/ian/miogram/.qa/jele-1201/PLAN.md`, items p0 and p1; logs `/tmp/jele2/`,
-`/tmp/jele/`): latency of 9 to 70 s under load, 10–14 kb/s up, one 36 s stall in which nothing came at all, and a speed
+a tester on a phone vpn over beeline lte (`/Users/ian/miogram/.qa/tester-1201/PLAN.md`, items p0 and p1; logs `/tmp/tester2/`,
+`/tmp/tester/`): latency of 9 to 70 s under load, 10–14 kb/s up, one 36 s stall in which nothing came at all, and a speed
 test at the time showed 4.45 mbit/s down and 0 up. "if it lags once, it's completely dead"
 
 - one answer of about 10.9 s (the main session's, behind upload parts) set the dc's `AnswerTimes`, and every session
@@ -94,7 +94,7 @@ only that connection's flow is stuck (a vpn flow or tcp backing off), and it cos
   #request-for-message-status-information (re-send with a new msg_id what the other party did not get)
 - https://www.rfc-editor.org/rfc/rfc6298
 - telegram android tgnet (`ConnectionSocket::checkTimeout`, `Connection::onDisconnectedInternal`, `RequestFlagNeedQuickAck`,
-  `connectionToken`), as summarised in `.qa/jele-1201/PLAN.md` section 3
+  `connectionToken`), as summarised in `.qa/tester-1201/PLAN.md` section 3
 
 ## verification
 

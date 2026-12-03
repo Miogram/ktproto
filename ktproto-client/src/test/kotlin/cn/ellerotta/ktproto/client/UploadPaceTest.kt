@@ -31,7 +31,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * uploads over a tester's phone vpn on mobile data (`.qa/jele-1201/PLAN.md`): every write is taken at once and the bytes
+ * uploads over a tester's phone vpn on mobile data (`.qa/tester-1201/PLAN.md`): every write is taken at once and the bytes
  * of all connections leave through one queue at 10–14 kb/s ([LatencyProxy.oneUplink]), which sometimes carries nothing
  * for half a minute. every session of dc 2, the main one too, goes through it
  */
