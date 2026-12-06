@@ -40,6 +40,8 @@ class TemporaryKeysTest {
     private val init = object : ConnectionInit {
         override fun <R> wrap(function: TlFunction<R>): TlFunction<R> =
             InvokeWithLayer(LAYER, InitConnection(apiId = 7, deviceModel = "test", systemVersion = "test", appVersion = "1", systemLangCode = "en", langPack = "", langCode = "en", query = function))
+
+        override fun <R> withLayer(function: TlFunction<R>): TlFunction<R> = InvokeWithLayer(LAYER, function)
     }
 
     private class Setup(val server: FakeTelegramServer, val permanent: AuthKey, val callers: MutableList<Long>)
@@ -162,6 +164,22 @@ class TemporaryKeysTest {
         assertEquals(2, server.count("bound temporary key"))
         assertEquals(2, server.count("initConnection"), "initConnection again after the new binding")
         assertEquals(setOf(setup.permanent.id), setup.callers.toSet())
+        session.close()
+    }
+
+    @Test
+    fun callsSentBeforeInitConnectionIsAnsweredCarryTheLayer() = test { setup ->
+        val server = setup.server
+        val session = setup.open()
+        // a screen opened with a stored config sends its calls together. telegram runs them in any order, and one it runs
+        // before initConnection gets the layer saved with the key, an earlier app version's: a layer 229 channel in the
+        // stories of a layer 236 build
+        List(4) { async(start = CoroutineStart.UNDISPATCHED) { session.self() } }.awaitAll()
+        assertEquals(1, server.count("initConnection"))
+        assertEquals(4, server.count("invokeWithLayer $LAYER"), "every call out before initConnection was answered names the layer")
+        // once it was answered the layer is saved with the key
+        session.self()
+        assertEquals(4, server.count("invokeWithLayer"))
         session.close()
     }
 

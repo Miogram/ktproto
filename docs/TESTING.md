@@ -133,6 +133,16 @@ exits with status 1 if anything failed
 - `GeneratedRoundTripTest`: 4303 samples, every API constructor and non-generic function
 - `ApiSchemaTest`: layer constant, generic wrappers, flags, shared flag bits, `Bool` and vector
   results, decoder dispatch, `toString`
+- `SchemaWireFormatTest`: 8234 layouts of every API constructor and non-generic function: bytes
+  written from its `schema/api.tl` line by a schema reader of the test's own (no optional field, each
+  flag bit alone, every optional field) decode with the generated decoder and encode back to the
+  same bytes; a field in the wrong order, under the wrong flag or bit, or of the wrong type fails,
+  which the round trip through the generated code alone cannot show (journal 0247)
+- `StoriesDecodeTest`: `stories.allStories` with every layer 236 field (each story item kind, the
+  forward header, every media area, privacy rules, views with reactions, albums, music, the stealth
+  mode) written by hand from the schema lines and by the encoder: the same bytes, decoded to the
+  same value; with layer 229's number of `channel` (`0xd49f34c6`) it fails at its first channel
+  with the error a phone reported (journal 0247)
 - `UnknownConstructorTest`: crafted history pages and update batches with a constructor no layer
   has (`0x0badc0de` in place of `messageMediaContact`, `message`, `updateDeleteMessages`,
   `userEmpty`): strict decoding fails naming it; `readRecovering` keeps every other message
@@ -331,7 +341,9 @@ exits with status 1 if anything failed
   ahead reported once with `Connected` after its binding, its new session not reported again,
   and neither the key exchange nor the binding on the new connection moving the updates; a session that moves from
   the media address (a key of its own) to the regular one goes on with the key the main session bound there
-  (`TemporaryKeys.boundKey`): no third key exchange, initConnection again on it, both sessions' calls answered (journal 0226)
+  (`TemporaryKeys.boundKey`): no third key exchange, initConnection again on it, both sessions' calls answered (journal 0226);
+  four calls sent together each name the layer, one carrying initConnection, the other three in `invokeWithLayer` alone,
+  and a call after its answer goes without a wrapper (journal 0247)
 
 ### ktproto-testing (fake server)
 

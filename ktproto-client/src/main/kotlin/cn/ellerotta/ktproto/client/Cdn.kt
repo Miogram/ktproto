@@ -326,6 +326,8 @@ internal class CdnConnections(private val client: TelegramClient) : AutoCloseabl
                 query = function,
             ),
         )
+
+        override fun <R> withLayer(function: TlFunction<R>): TlFunction<R> = InvokeWithLayer(layer = LAYER, query = function)
     }
 
     private companion object {

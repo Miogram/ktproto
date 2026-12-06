@@ -419,11 +419,14 @@ public class MtProtoSession(
         // [HELD] while it waits for the current connection to answer after a stall
         var connection = 0
         var acked = false
-        var wrapped = false
+        var wrap = Wrap.NONE
         var retried = false
         // the msg_ids it had before it was sent again under a new one, keys of [resent]
         var earlierIds: ArrayList<Long>? = null
     }
+
+    // how an api call goes out: as made, in invokeWithLayer while the call carrying initConnection is unanswered, or carrying it
+    private enum class Wrap { NONE, LAYER, INIT }
 
     // createdAtMillis: the session clock when the exchange started, which the server's expiry counts from
     private class TemporaryKey(val result: AuthKeyResult, val expiresAt: Int, val createdAtMillis: Long, val handshakeDcId: Int)
@@ -1900,7 +1903,12 @@ public class MtProtoSession(
         send(t, p.messageId, p.seqNo, p.body, listOf(p.messageId))
     }
 
-    /** sets the body for the msg_id just assigned: the binding message, or initConnection around the first api call */
+    /**
+     * sets the body for the msg_id just assigned: the binding message, or initConnection around the first api call. the
+     * calls beside it go in invokeWithLayer until it is answered: telegram runs parallel calls in any order, and one run
+     * before initConnection would get the layer saved with the key, perhaps an older app version's
+     * (https://core.telegram.org/api/invoking#sequential-requests)
+     */
     private fun prepare(p: Pending) {
         val build = p.build
         if (build != null) {
@@ -1909,25 +1917,34 @@ public class MtProtoSession(
         }
         val init = connectionInit ?: return
         val function = p.function ?: return
-        val wrap = if (initNeeded) {
-            initNeeded = false
-            initCarrier = p
-            true
-        } else {
-            p === initCarrier
+        val wrap = when {
+            initNeeded -> {
+                initNeeded = false
+                initCarrier = p
+                Wrap.INIT
+            }
+            p === initCarrier -> Wrap.INIT
+            initCarrier != null -> Wrap.LAYER
+            else -> Wrap.NONE
         }
-        if (wrap != p.wrapped) {
-            p.body = if (wrap) init.wrap(function).toByteArray() else function.toByteArray()
-            p.wrapped = wrap
+        if (wrap != p.wrap) {
+            p.body = wrapped(init, function, wrap).toByteArray()
+            p.wrap = wrap
         }
     }
 
-    /** the description of [p] as sent, with the `initConnection` wrapper when it carries one */
+    private fun wrapped(init: ConnectionInit, function: TlFunction<*>, wrap: Wrap): TlFunction<*> = when (wrap) {
+        Wrap.NONE -> function
+        Wrap.LAYER -> init.withLayer(function)
+        Wrap.INIT -> init.wrap(function)
+    }
+
+    /** the description of [p] as sent, with the `invokeWithLayer` and `initConnection` wrappers it carries */
     private fun logName(p: Pending): String {
         val function = p.function
         val init = connectionInit
-        if (!p.wrapped || function == null || init == null) return p.description
-        val wrapped = init.wrap(function).toString()
+        if (p.wrap == Wrap.NONE || function == null || init == null) return p.description
+        val wrapped = wrapped(init, function, p.wrap).toString()
         return if (config.logRequestBodies) wrapped.take(MAX_LOG) else requestName(wrapped)
     }
 

@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - client: `UpdatesManager` sequences `updateMessageWidgetData` in the common pts box (journal 0238)
 - codegen: a type with a single constructor is generated in that constructor's package, so a constructor outside its type's namespace (`walletStakingPrepared = wallet.StakingPrepared`) no longer stops the build (journal 0238)
 
+### Fixed
+
+- session: the calls that go out beside the one carrying `initConnection`, before it is answered, are wrapped in `invokeWithLayer(236, ...)`: telegram runs parallel calls in any order and gave one it ran before `initConnection` the layer saved with the key, an older app version's, so the first `stories.getAllStories` after an update to layer 236 failed with `unexpected constructor 0xd49f34c6 for Chat`, layer 229's `channel`. `ConnectionInit` has `withLayer`; new api tests check every constructor's wire format against `schema/api.tl` (journal 0247)
+
 ## [0.5.1] - 2026-12-04
 
 ### Changed
