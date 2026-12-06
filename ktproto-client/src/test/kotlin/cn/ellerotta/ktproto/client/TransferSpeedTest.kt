@@ -209,11 +209,73 @@ class TransferSpeedTest {
         }
     }
 
+    @Test
+    fun anAlbumAskedForBehindFilesFetchedAheadArrivesFirst() {
+        val (first, last, _) = album(prefetch = DownloadPriority.Low)
+        // the album's sizes go before the files fetched ahead: they take about 0.8 s of the link
+        assertTrue(first < 1_500, "the first photo of the album took $first ms")
+        assertTrue(last < 3_000, "the album took $last ms")
+    }
+
+    @Test
+    fun filesFromOneDcStayWithinWhatItsFloodControlTakes() {
+        val (_, _, floods) = album(prefetch = DownloadPriority.Normal)
+        // one flood wait cuts the dc's window below the calls that brought it: only the calls on their way when it came
+        // get one, none after the wait, and none once the window grew back to what the dc takes
+        assertTrue(floods <= MAX_FILE_WINDOW, "$floods flood waits")
+    }
+
+    /**
+     * a tester's channel over a vpn: the photos and videos of the messages loaded download whole by themselves ([prefetch]),
+     * then the album on screen asks for its four sizes; the dc answers `FLOOD_WAIT_2` once more than [FLOOD_ABOVE] calls are
+     * in flight, then to every call until the wait is over. at a 200 ms round trip and 4 mbit/s the album's 380 kb take
+     * under a second of the link. the times of the album's first and last photo after it was asked for, and the flood waits
+     */
+    private fun album(prefetch: DownloadPriority): Triple<Long, Long, Int> {
+        var measured = Triple(0L, 0L, 0)
+        test(oneWayMillis = 100) { cluster, client, proxies ->
+            proxies.forEach { it.downBytesPerSecond = SLOW_DOWNLINK_BYTES_PER_SECOND }
+            cluster.downloadBytesPerSecond = SLOW_DOWNLINK_BYTES_PER_SECOND
+            cluster.floodGetFileAbove = FLOOD_ABOVE
+            cluster.floodWaitSeconds = 2
+            val random = Random(11)
+            // three photos at their largest size and two videos, then the album's sizes
+            val ahead = listOf(400_000, 410_000, 390_000, 3 * MB, 3 * MB + 5_000).mapIndexed { i, size -> 1_000L + i to random.nextBytes(size) }
+            val album = listOf(141_072, 77_960, 89_389, 72_021).mapIndexed { i, size -> 2_000L + i to random.nextBytes(size) }
+            (ahead + album).forEach { (id, bytes) -> cluster.extraFiles[id] = bytes }
+            val callsBefore = cluster.getFileCalls.get()
+            val started = System.nanoTime()
+            val albumDone = Collections.synchronizedList(ArrayList<Long>())
+            val albumStarted = java.util.concurrent.atomic.AtomicLong()
+            coroutineScope {
+                fun fetch(id: Long, bytes: ByteArray, priority: DownloadPriority, done: () -> Unit = {}) = launch {
+                    val got = java.io.ByteArrayOutputStream()
+                    client.downloadFile(InputDocumentFileLocation(id, 1, byteArrayOf(), ""), dcId = 2, size = bytes.size.toLong(), priority = priority).collect { got.write(it.bytes) }
+                    assertContentEquals(bytes, got.toByteArray(), "file $id")
+                    done()
+                }
+                ahead.forEach { (id, bytes) -> fetch(id, bytes, prefetch) }
+                kotlinx.coroutines.delay(300)
+                albumStarted.set(System.nanoTime())
+                album.forEach { (id, bytes) -> fetch(id, bytes, DownloadPriority.Normal) { albumDone += System.nanoTime() } }
+            }
+            val total = (System.nanoTime() - started) / 1_000_000
+            val first = (albumDone.min() - albumStarted.get()) / 1_000_000
+            val last = (albumDone.max() - albumStarted.get()) / 1_000_000
+            val calls = cluster.getFileCalls.get() - callsBefore
+            val floods = cluster.getFileFloods.get()
+            println("transfer speed: album behind $prefetch files fetched ahead, flood control above $FLOOD_ABOVE: first photo after $first ms, all four after $last ms, everything after $total ms, $calls upload.getFile calls, $floods flood waits")
+            measured = Triple(first, last, floods)
+        }
+        return measured
+    }
+
     private companion object {
         const val ONE_WAY_MILLIS = 250L
         const val MB = 1024 * 1024
         const val FILE_SIZE = 50 * MB + 77_777
         const val TOGETHER = 4
         const val SLOW_DOWNLINK_BYTES_PER_SECOND = 4_000_000L / 8
+        const val FLOOD_ABOVE = 8
     }
 }

@@ -127,6 +127,19 @@ see [decisions/](decisions/) for ADRs
   stickers) take slots before normal ones, the newest first, and a normal download that falls past
   the limit asks for no new part until it has a slot again, the way `FileLoaderPriorityQueue`
   pauses operations; its parts in flight still arrive (journal 0157)
+- the `upload.getFile` calls of all downloads from a dc stay within its `FileWindow` (journal 0250): 12 at most (16
+  unthrottled), halved on `FLOOD_WAIT_X` to half the calls in flight and kept below them for a minute, one more for
+  every window of answers. a download session's flood wait closes `upload.getFile` on its dc only (`FloodGate` keys
+  them by dc and method), and the parts that got it or were held at the gate wait outside the window, so they go out as
+  it lets them when the wait ends instead of all at once. a tester's log (miogram 0.2.9, ktproto 0.4.7, a vpn from
+  russia) had 404 `FLOOD_WAIT_1..9` for `upload.getFile` in 18 minutes, 150 bursts of up to 7, with about 19 calls in
+  flight at each (5 files of up to 8 parts), and 864 calls held at the gate that all went at once when it opened.
+  `DownloadPriority.Low` (telegram android's `PRIORITY_LOW` for what it loads ahead) goes after normal files in the
+  queue and the window, asks for 128 kb parts and keeps two calls of the dc in flight over all low files: the parts
+  in flight are on the link ahead of what a screen asks for, 2.4 mb of photos at 512 kb each took 5 s at 4 mbit/s
+  before the album behind them. a file of a known size up to 512 kb comes in one call (one call counts against the
+  flood control, not four), and the lanes are the dc's, over all its files, so photos of one part spread over the
+  four sessions instead of all taking the first
 - download and upload sessions close after `ClientConfig.fileSessionIdleMillis` (60 s) without a
   call and open again on demand; main sessions never close by themselves (journal 0067)
 - sessions ping every 20 s with `disconnect_delay` 35 and drop a connection after 30 s without

@@ -53,7 +53,7 @@ without `refresh` the error ends the download.
 |---|---|
 | `retries` | failed parts are asked for again as long as the flow is collected; a number limits the failures in a row |
 | `cdn` | popular files may come from a [cdn dc](https://core.telegram.org/cdn); every part is checked against the hashes of the main dc, and a failing cdn moves the rest back to it. on by default |
-| `priority` | `DownloadPriority.High` takes a free slot before normal downloads, for the file on screen |
+| `priority` | `DownloadPriority.High` takes a free slot before normal downloads, for the file on screen; `DownloadPriority.Low` goes after them, for files fetched ahead of a tap, and keeps little of the link |
 | `client.setDownloadQueueLimits(small, large)` | how many files download at once per dc (5 small and 2 above 20 mb by default); the rest wait while their flows are collected |
 | `client.setTransferOptions(TransferOptions(unthrottled = true))` | 1 mb parts from the start and more connections, for accounts telegram does not slow down |
 

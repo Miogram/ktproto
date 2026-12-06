@@ -610,12 +610,26 @@ simulated peer
   whole file back), a 513 byte `request_token` (`FakeCdn.requestTokenSize`) is refused and the
   part comes from the master dc, and a master dc part longer than its limit or short before the
   known size fails the download (journal 0152)
+- downloads within the dc's flood control (journal 0250): with two small slots a third file of 1 mb waits until the first
+  two are collected; `DownloadQueue` hands slots to normal files before low ones (fetched ahead), the last low one that
+  ran waiting once normal ones come on top, high ones before both; a `FLOOD_WAIT_5` of dc 2's first part holds no part of
+  a file from dc 1 (`FakeCluster.extraFiles`, on every dc), which comes in well under 3 s; a 400 kb file comes in one call
+  of 512 kb. `FileWindowTest` on a fake clock: a flood wait with ten calls in flight halves the window to five once, the
+  other calls on their way and the parts held at the gate during the wait cut no more, it grows by one per window of
+  answers to nine, below the ten that flooded, and to the limit a minute later; a later flood cuts it to two; waiting
+  parts go high, normal, low, each in their order; low files keep two calls in flight whatever the window; a cancelled
+  waiter hands its turn on
 - `TransferSpeedTest` (journal 0196): a 50 mb file down and up through `LatencyProxy` at 250 ms
   each way, half a second per part as on the owner's phone: byte for byte, every part within the
   `upload.getFile` rules, the download with all 8 parts in flight (`FilePart.inFlight`) and 1 mb parts from 8 mb on,
   the upload in 128 kb parts with 63 or more others in flight (`Upload.Progress.inFlight`) over four sessions
   (`FakeCluster.uploadSessions`); unthrottled (`TransferOptions`, journal 0215) the download keeps 16 parts in flight,
-  1 mb each, over eight sessions. the times are printed (4.4 s down and 3.8 s up, 8.1 s and 14.1 s before journal 0196)
+  1 mb each, over eight sessions. the times are printed (4.4 s down and 3.8 s up, 8.1 s and 14.1 s before journal 0196).
+  an album behind files fetched ahead (journal 0250): at 200 ms and 4 mbit/s, against a dc that answers `FLOOD_WAIT_2`
+  past 8 calls in flight (`FakeCluster.floodGetFileAbove`, counted until the reckoned downlink of
+  `downloadBytesPerSecond` delivered the answer, then to every call until the wait is over), five files of 7.2 mb fetched
+  ahead and then an album of four sizes (380 kb): with the five low the album's first photo comes within 1.5 s and all
+  four within 3 s; with them normal at most a window of flood waits (12)
 - unthrottled transfers (journal 0215): `DownloadTest` asks a 30 mb file with `parallel = 2` in 1 mb parts only, from the
   first request, over eight download sessions whose first parts wait on the server until all eight are answered at
   once, with more than 8 parts in flight; resumed at 1.5 mb one 512 kb part then

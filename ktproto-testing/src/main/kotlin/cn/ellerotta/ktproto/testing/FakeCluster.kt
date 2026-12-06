@@ -124,6 +124,70 @@ public class FakeCluster(
     /** the most `upload.getFile` calls of the fake document that were being answered at once */
     public val maxActiveDownloads: AtomicInteger = AtomicInteger()
 
+    /** more documents by id, on every dc, served like [fileBytes] (range rules, [floodGetFileAbove]) without its references, migrations and per-offset knobs */
+    public val extraFiles: MutableMap<Long, ByteArray> = ConcurrentHashMap()
+
+    /**
+     * the bytes per second the server reckons its `upload.getFile` answers reach the client at, one after another in the order
+     * they were given, like the one downlink of a phone (set it to the downlink of the proxy in front): a call counts as in
+     * flight ([floodGetFileAbove]) until its answer would have arrived. 0: an answer arrives at once
+     */
+    @Volatile public var downloadBytesPerSecond: Long = 0
+
+    /**
+     * `upload.getFile` calls in flight on one dc past which it answers `FLOOD_WAIT_X` ([floodWaitSeconds]), like the flood
+     * control of the real file servers; until the wait is over every `upload.getFile` of the dc gets the rest of it. 0: no limit
+     */
+    @Volatile public var floodGetFileAbove: Int = 0
+
+    /** the wait [floodGetFileAbove] gives, in seconds */
+    @Volatile public var floodWaitSeconds: Int = 1
+
+    /** the `FLOOD_WAIT_X` answers of [floodGetFileAbove]: waits that were given and calls that came while one lasted */
+    public val getFileFloods: AtomicInteger = AtomicInteger()
+
+    /** every `upload.getFile` call of the fake documents that reached a dc, flooded ones included */
+    public val getFileCalls: AtomicInteger = AtomicInteger()
+
+    // when the reckoned downlink is free again, and when each answer of a dc on it arrives, in nanoseconds; under its own lock
+    private val downlink = Any()
+    private var downlinkFreeAt = 0L
+    private val arrivals = HashMap<Int, ArrayDeque<Long>>()
+    private val floodedUntil = ConcurrentHashMap<Int, Long>()
+
+    /** the flood wait for an `upload.getFile` on [dcId] now, or null when it may be answered */
+    private fun flood(dcId: Int): FakeAnswer.Error? {
+        getFileCalls.incrementAndGet()
+        val limit = floodGetFileAbove
+        if (limit <= 0) return null
+        val now = System.nanoTime()
+        val until = floodedUntil[dcId] ?: 0L
+        if (until > now) {
+            getFileFloods.incrementAndGet()
+            return FakeAnswer.Error(420, "FLOOD_WAIT_${(until - now + 999_999_999) / 1_000_000_000}")
+        }
+        val inFlight = synchronized(downlink) {
+            val pending = arrivals.getOrPut(dcId, ::ArrayDeque)
+            while (pending.isNotEmpty() && pending.first() <= now) pending.removeFirst()
+            pending.size
+        }
+        if (inFlight < limit) return null
+        floodedUntil[dcId] = now + floodWaitSeconds * 1_000_000_000L
+        getFileFloods.incrementAndGet()
+        return FakeAnswer.Error(420, "FLOOD_WAIT_$floodWaitSeconds")
+    }
+
+    /** an answer of [bytes] to an `upload.getFile` on [dcId] goes out: in flight until the reckoned downlink delivered it */
+    private fun answered(dcId: Int, bytes: Int) {
+        val rate = downloadBytesPerSecond
+        if (rate <= 0) return
+        synchronized(downlink) {
+            val now = System.nanoTime()
+            downlinkFreeAt = maxOf(downlinkFreeAt, now) + bytes * 1_000_000_000L / rate
+            arrivals.getOrPut(dcId, ::ArrayDeque).addLast(downlinkFreeAt)
+        }
+    }
+
     /** the valid `file_reference` of the fake document, empty until [expireFileReference] */
     @Volatile public var fileReference: ByteArray = ByteArray(0)
         private set
@@ -380,7 +444,16 @@ public class FakeCluster(
             if (!authorizedKeys.containsKey(authKeyId)) return@on unauthorized()
             (call.location as? InputEncryptedFileLocation)?.let { return@on with(secretChats) { download(it, call.offset, call.limit, call.precise) } }
             val location = call.location as? InputDocumentFileLocation ?: return@on FakeAnswer.Error(400, "LOCATION_INVALID")
-            if (location.id != FILE_ID) return@on FakeAnswer.Error(400, "FILE_ID_INVALID")
+            val extra = extraFiles[location.id]
+            if (location.id != FILE_ID && extra == null) return@on FakeAnswer.Error(400, "FILE_ID_INVALID")
+            flood(server.dcId)?.let { return@on it }
+            if (extra != null) {
+                fileRangeError(call.offset, call.limit, call.precise)?.let { return@on FakeAnswer.Error(400, it) }
+                val start = minOf(call.offset, extra.size.toLong()).toInt()
+                val bytes = extra.copyOfRange(start, minOf(start + call.limit, extra.size))
+                answered(server.dcId, bytes.size)
+                return@on FakeAnswer.Result(File(type = FilePartial, mtime = 0, bytes = bytes))
+            }
             downloadSessions += sessionId
             val active = activeDownloads.incrementAndGet()
             maxActiveDownloads.accumulateAndGet(active) { a, b -> maxOf(a, b) }
@@ -405,7 +478,9 @@ public class FakeCluster(
                     downloadedOffsets += call.offset
                     downloadedLimits += call.limit
                 }
-                FakeAnswer.Result(File(type = FilePartial, mtime = 0, bytes = fileBytes.copyOfRange(start, end)))
+                val bytes = fileBytes.copyOfRange(start, end)
+                answered(server.dcId, bytes.size)
+                FakeAnswer.Result(File(type = FilePartial, mtime = 0, bytes = bytes))
             } finally {
                 activeDownloads.decrementAndGet()
             }

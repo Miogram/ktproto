@@ -233,19 +233,30 @@ class DownloadTest {
     }
 
     @Test
-    fun onlyAFewFilesDownloadAtOnceFromADc() = test(fileSize = 2 * DOWNLOAD_PART_SIZE) { cluster, client ->
+    fun onlyAFewFilesDownloadAtOnceFromADc() = test(fileSize = 2 * ONE_PART_SIZE) { cluster, client ->
         client.setDownloadQueueLimits(small = 2, large = 1)
         val size = cluster.fileBytes.size.toLong()
         val gate = CompletableDeferred<Unit>()
-        val parts = AtomicInteger()
+        val firsts = AtomicInteger()
+        val bytes = java.util.concurrent.atomic.AtomicLong()
         // each collector holds its download open after the first part
-        val downloads = List(3) { launch { client.downloadFile(location, dcId = 2, size = size).collect { parts.incrementAndGet(); gate.await() } } }
-        while (parts.get() < 2) delay(20)
+        val downloads = List(3) {
+            launch {
+                var first = true
+                client.downloadFile(location, dcId = 2, size = size).collect { part ->
+                    bytes.addAndGet(part.bytes.size.toLong())
+                    if (first) firsts.incrementAndGet()
+                    first = false
+                    gate.await()
+                }
+            }
+        }
+        while (firsts.get() < 2) delay(20)
         delay(500)
-        assertEquals(2, parts.get(), "the third file waits for a slot")
+        assertEquals(2, firsts.get(), "the third file waits for a slot")
         gate.complete(Unit)
         downloads.joinAll()
-        assertEquals(6, parts.get())
+        assertEquals(3 * size, bytes.get())
     }
 
     @Test
@@ -294,6 +305,51 @@ class DownloadTest {
         assertEquals(listOf(true, true, false), running(first, second, third))
         queue.leave(first)
         assertEquals(listOf(true, true), running(second, third))
+    }
+
+    @Test
+    fun lowFilesGetSlotsAfterEveryNormalOneAndWaitOnceNormalOnesComeOnTop() {
+        val queue = DownloadQueue { 2 }
+        fun running(vararg turns: DownloadQueue.Turn) = turns.map { it.running.value }
+        val ahead = queue.enter(DownloadPriority.Low)
+        val ahead2 = queue.enter(DownloadPriority.Low)
+        assertEquals(listOf(true, true), running(ahead, ahead2))
+        // a file on screen goes before the files fetched ahead, the last of them waits before its next part
+        val shown = queue.enter(DownloadPriority.Normal)
+        assertEquals(listOf(true, true, false), running(shown, ahead, ahead2))
+        val shown2 = queue.enter(DownloadPriority.Normal)
+        val ahead3 = queue.enter(DownloadPriority.Low)
+        assertEquals(listOf(true, true, false, false, false), running(shown, shown2, ahead, ahead2, ahead3))
+        val thumb = queue.enter(DownloadPriority.High)
+        assertEquals(listOf(true, true, false), running(thumb, shown, shown2))
+        listOf(thumb, shown, shown2).forEach(queue::leave)
+        assertEquals(listOf(true, true, false), running(ahead, ahead2, ahead3))
+    }
+
+    @Test
+    fun aFloodWaitOfOneDcHoldsNoFilePartsOfAnother() = test { cluster, client ->
+        val other = kotlin.random.Random(3).nextBytes(200_000)
+        cluster.extraFiles[5L] = other
+        // the first part from dc 2 gets FLOOD_WAIT_5: the rest of that file waits for it on dc 2 only
+        cluster.downloadPartErrors[0L] = ConcurrentLinkedQueue(listOf(FakeAnswer.Error(420, "FLOOD_WAIT_5")))
+        val size = cluster.fileBytes.size.toLong()
+        val flooded = async { client.downloadFile(location, dcId = 2, size = size).toList().joined() }
+        while (cluster.downloadPartErrors.getValue(0L).isNotEmpty()) delay(10)
+        val started = System.nanoTime()
+        val bytes = client.downloadFile(InputDocumentFileLocation(5L, 1, byteArrayOf(), ""), dcId = 1, size = other.size.toLong()).toList().joined()
+        val millis = (System.nanoTime() - started) / 1_000_000
+        assertContentEquals(other, bytes)
+        assertTrue(millis < 3_000, "the file from dc 1 waited $millis ms for the flood wait of dc 2")
+        assertContentEquals(cluster.fileBytes, flooded.await())
+    }
+
+    @Test
+    fun aPhotoUpTo512KbComesInOneCall() = test(fileSize = 400_000) { cluster, client ->
+        val size = cluster.fileBytes.size.toLong()
+        assertContentEquals(cluster.fileBytes, client.downloadFile(location, dcId = 2, size = size).toList().joined())
+        // one call of 512 kb, not four of 128 kb that each count against the dc's flood control
+        assertEquals(listOf(0L), cluster.downloadedOffsets.toList())
+        assertEquals(listOf(ONE_PART_SIZE), cluster.downloadedLimits.toList())
     }
 
     @Test

@@ -256,6 +256,9 @@ public class TelegramClient(public val config: ClientConfig) {
     /** the files downloading from each dc, see [setDownloadQueueLimits] */
     internal val downloadQueues = DownloadQueues()
 
+    /** the `upload.getFile` calls each dc has in flight, see [FileWindow] */
+    internal val fileWindows = FileWindows()
+
     /** the client-side limits of file transfers, see [setTransferOptions] */
     @Volatile internal var transferOptions: TransferOptions = TransferOptions()
 
@@ -447,12 +450,15 @@ public class TelegramClient(public val config: ClientConfig) {
                     offline.first { !it }
                     if (stateFlow.value == ClientState.Closed) throw SessionClosedException(CLIENT_CLOSED)
                 }
-                val closed = floodGate.closed(function.constructorId)
+                // a download session's flood wait closes the method on its dc only: each dc counts its own file calls
+                val gate = floodKey(target, function, kind)
+                val closed = floodGate.closed(gate)
                 if (closed != null) {
                     // telegram gave this method a flood wait: the call waits it out instead of being sent
                     val e = closed.error()
-                    // file parts wait out premium waits themselves and announce them (backOff)
-                    if (kind != Kind.Main && closed.type == "FLOOD_PREMIUM_WAIT") throw e
+                    // file parts wait out their flood waits themselves, outside the window of their dc (Download), and
+                    // announce premium waits (backOff)
+                    if (kind.download || kind != Kind.Main && closed.type == "FLOOD_PREMIUM_WAIT") throw e
                     floodWaited += e.seconds
                     if (floodWaited > config.floodWaitThresholdSeconds) throw e
                     log("flood wait ${e.seconds} s for ${function.toString().takeWhile { it.isLetterOrDigit() || it == '_' }}")
@@ -497,8 +503,8 @@ public class TelegramClient(public val config: ClientConfig) {
                     target = e.dcId
                 } catch (e: FloodWaitException) {
                     // SLOWMODE_WAIT_X belongs to a chat and goes to the caller, like the other 420 waits that are no flood wait
-                    if (!floodGate.close(function.constructorId, e)) throw e
-                    if (kind != Kind.Main && e.type == "FLOOD_PREMIUM_WAIT") throw e
+                    if (!floodGate.close(floodKey(target, function, kind), e)) throw e
+                    if (kind.download || kind != Kind.Main && e.type == "FLOOD_PREMIUM_WAIT") throw e
                     if (floodWaited + e.seconds > config.floodWaitThresholdSeconds) throw e
                     // the gate holds this call, and every other call of the method, until the wait is over
                 } catch (e: RpcException) {
@@ -740,6 +746,12 @@ public class TelegramClient(public val config: ClientConfig) {
 
     private fun log(line: String) {
         config.logger?.log(line)
+    }
+
+    // the method of [function] in the flood gate: a download session's on dc [dcId] alone, any other call's on every dc
+    private fun floodKey(dcId: Int, function: TlFunction<*>, kind: Kind): Long {
+        val method = function.constructorId.toLong() and 0xffffffffL
+        return if (kind.download) dcId.toLong() shl 32 or method else method
     }
 
     internal suspend fun setHomeDc(dcId: Int) {
