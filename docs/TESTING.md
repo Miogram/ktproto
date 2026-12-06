@@ -555,7 +555,9 @@ simulated peer
   8 or more parts in flight; a 1.5 mb file at 20 kb/s starting in 128 kb parts starts over after two of them in 32 kb
   parts under a new file id (`Upload.Progress` 0 bytes, part -1). on `Uplink` with a test clock: one 32 kb part at a time
   at 12 kb/s, none while a main call waits and the held one going after it is answered, no hold past 10 s of its wait; a
-  part answered in 100 ms after one held 40 s letting 640 kb out, one at a time while struggling
+  part answered in 100 ms after one held 40 s letting 640 kb out, one at a time while struggling. the one uplink counts
+  its credit in doubles: `nanoTime` times the rate as a `Long` overflowed on a machine up for more than 5.3 days and the
+  tunnel carried nothing (journal 0249)
 - `DownloadTest` against `FakeCluster`, which enforces the offset and limit rules of
   `upload.getFile` like the server: `FLOOD_PREMIUM_WAIT_1` on two parts announced once per
   download (`FakeCluster.downloadPartErrors` answers queued errors per offset), a multi-mb file of odd size in 4 parallel parts emitted in

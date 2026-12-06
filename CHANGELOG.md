@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - session: the calls that go out beside the one carrying `initConnection`, before it is answered, are wrapped in `invokeWithLayer(236, ...)`: telegram runs parallel calls in any order and gave one it ran before `initConnection` the layer saved with the key, an older app version's, so the first `stories.getAllStories` after an update to layer 236 failed with `unexpected constructor 0xd49f34c6 for Chat`, layer 229's `channel`. `ConnectionInit` has `withLayer`; new api tests check every constructor's wire format against `schema/api.tl` (journal 0247)
 - session: an answer or an update with a constructor of an older layer, which telegram sends at times, no longer ends in a decode error: the session reconnects, sends `initConnection` again and the call once more, and the client catches up with `updates.getDifference`, at most once per key in `SessionConfig.layerResetIntervalMillis` (10 min, new); within it the answer fails as before (journal 0248)
+- testing: `LatencyProxy`'s one uplink (`oneUplink`) counts what it may carry in doubles, so it carries again on a machine up for days: its first count multiplied `System.nanoTime()` by the rate as a `Long`, which overflowed after 5.3 days of uptime at 20 kb/s (8.9 at 12 kb/s) and left the tunnel carrying nothing; `UploadPaceTest.anUploadInLargePartsStartsOverInSmallOnesOnASlowUplink` timed out on the mac (journal 0249)
 
 ## [0.5.1] - 2026-12-04
 

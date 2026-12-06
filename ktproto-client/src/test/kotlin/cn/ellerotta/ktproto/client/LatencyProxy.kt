@@ -148,8 +148,9 @@ class LatencyProxy(private val targetPort: Int, private val oneWayMillis: Long) 
             val now = System.nanoTime()
             val rate = upBytesPerSecond
             if (rate <= 0 && !upStalled) return
-            // a stall carries nothing, not even the credit left from before it
-            upCredit = if (upStalled) 0.0 else minOf(upCredit + (now - upCounted) * rate / 1e9, UPLINK_SLICE.toDouble())
+            // a stall carries nothing, not even the credit left from before it. in doubles: the first count is from 0, and
+            // nanoTime times the rate passes Long.MAX_VALUE once the machine is up for days (5.3 days at 20 kb/s)
+            upCredit = if (upStalled) 0.0 else minOf(upCredit + (now - upCounted) / 1e9 * rate, UPLINK_SLICE.toDouble())
             upCounted = now
             if (!upStalled && upCredit >= count) {
                 upCredit -= count
