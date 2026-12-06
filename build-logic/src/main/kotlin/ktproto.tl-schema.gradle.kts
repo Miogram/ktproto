@@ -12,6 +12,7 @@ val generateTlSources = tasks.register<GenerateTlSourcesTask>("generateTlSources
     description = "Generates Kotlin classes from the TL schema."
     schemaFile.set(tlSchema.schemaFile)
     basePackage.set(tlSchema.basePackage)
+    legacyFile.set(tlSchema.legacyFile)
     outputDirectory.set(layout.buildDirectory.dir("generated/tl/kotlin"))
     testOutputDirectory.set(layout.buildDirectory.dir("generated/tl/test-kotlin"))
     reportDirectory.set(layout.buildDirectory.dir("reports/tl"))

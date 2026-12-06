@@ -106,7 +106,9 @@ runs the JUnit Platform tests of every module. results are written to
   payloads, match codes, the beginning of a login word and every name ending in `slug` (journal 0190);
   a schema line with `*/`, a backtick, quotes or `$` refused by the generator itself (journal 0193);
   a lone constructor outside its type's namespace generated in its own package, a sealed type spread over
-  namespaces refused (journal 0238)
+  namespaces refused (journal 0238); an earlier layer's form of a constructor (`schema/legacy.tl`) decoded by its type's
+  and its own decoder, one whose bytes the current constructor reads otherwise (a field without a flag missing, another
+  type or order, a bit an old field sets for a skipped one, another result, an unknown name, a current id) refused (journal 0253)
 - `VersionSourceTest`: names with and without a commit and the dirty mark, the generated
   `KtprotoVersion` source with and without git
 
@@ -133,6 +135,10 @@ exits with status 1 if anything failed
 - `GeneratedRoundTripTest`: 4303 samples, every API constructor and non-generic function
 - `ApiSchemaTest`: layer constant, generic wrappers, flags, shared flag bits, `Bool` and vector
   results, decoder dispatch, `toString`
+- `LegacyConstructorTest`: bytes of layers 225 to 229 decode as layer 236's constructors: a hand-built
+  `messageReplyHeader#1b97dd66` (reply id, quote) by `TypeMessageReplyHeader` and `MessageReplyHeader`, written back
+  with the current id; a `message` and a `messages.sendMessage` whose reply is of that layer equal the ones they were
+  made from; an id no layer listed has still fails (journal 0253)
 - `SchemaWireFormatTest`: 8234 layouts of every API constructor and non-generic function: bytes
   written from its `schema/api.tl` line by a schema reader of the test's own (no optional field, each
   flag bit alone, every optional field) decode with the generated decoder and encode back to the

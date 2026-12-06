@@ -403,3 +403,15 @@ build-logic 36/0, docs-samples 17/0, ktproto-android 9/0, ktproto-api 24/0, ktpr
 ktproto-crypto 45/0, ktproto-mtproto 10/0, ktproto-secret 7/0, ktproto-session 113/0, ktproto-testing 12/0,
 ktproto-transport 33/0, TOTAL tests 673 skipped 0 failed 0
 ```
+
+## earlier layers' constructors in stored bytes (journal 0253)
+
+```
+./gradlew -p build-logic test --tests '*KotlinGeneratorTest*' --tests '*TlParserTest*'
+BUILD SUCCESSFUL in 8s
+KotlinGeneratorTest 20/0, TlParserTest 9/0
+./gradlew :ktproto-api:test --tests '*LegacyConstructorTest*' --tests '*ApiSchemaTest*' --tests '*SchemaWireFormatTest*' --tests '*UnknownConstructorTest*'
+BUILD SUCCESSFUL in 1m 33s
+TL api.tl: 1788 constructors, 908 functions, 0 skipped
+LegacyConstructorTest 4/0, ApiSchemaTest 7/0, SchemaWireFormatTest 1/0, UnknownConstructorTest 6/0
+```

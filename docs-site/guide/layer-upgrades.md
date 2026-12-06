@@ -97,5 +97,10 @@ fails that result. this is rare between layers, and updating ktproto fixes it.
    you handle them, which is the point: your app learns about every new kind of message or update
 4. stored data stays valid: the session file, update state, peer cache and secret chats do not
    depend on the layer, so users stay logged in and keep their state
+5. tl bytes your app stored itself (`toByteArray()` of a message, a request kept to send later) are in the layer
+   they were written in. a constructor whose id changed fails them with `TlDecodeException`, unless ktproto lists
+   its earlier form in `schema/legacy.tl`: those decode as the current constructor (the reply headers of layers 225
+   to 229 do). keep the layer (`LAYER`) beside what you store, catch `TlDecodeException` where you read it, and
+   write what decoded back with `toByteArray()`, which uses the current constructors
 
 nothing else is needed: the client sends the new layer on its next connection automatically.

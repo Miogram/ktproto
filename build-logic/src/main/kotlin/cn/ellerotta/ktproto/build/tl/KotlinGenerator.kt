@@ -13,13 +13,18 @@ data class FieldInterface(val name: String, val field: String, val elementType: 
  */
 data class RecoverableType(val type: String, val fields: List<String>)
 
-/** generates Kotlin sources from a [TlSchema] */
+/**
+ * generates Kotlin sources from a [TlSchema]; each [legacy] constructor, an earlier layer's form of a current one, decodes
+ * as the constructor of its name, which reads its bytes exactly (fields added behind flags only), so tl bytes stored by
+ * an earlier layer still read
+ */
 class KotlinGenerator(
     private val schema: TlSchema,
     private val basePackage: String,
     private val sourceName: String,
     fieldInterfaces: List<FieldInterface> = DEFAULT_FIELD_INTERFACES,
     recoverableTypes: List<RecoverableType> = DEFAULT_RECOVERABLE_TYPES,
+    legacy: List<TlCombinator> = emptyList(),
 ) {
     private val runtimePackage = "cn.ellerotta.ktproto.tl"
 
@@ -45,6 +50,9 @@ class KotlinGenerator(
 
     /** types that can hold themselves through some chain of fields (`RichText`, `PageBlock`, `JSONValue`) */
     private val recursiveTypes: Set<String>
+
+    /** the ids of earlier layers' forms of a constructor, by its name */
+    private val legacyIds: Map<String, List<Int>>
 
     init {
         val all = schema.constructors.filter { it.name !in builtinConstructors && it.result.nameOrNull() != "Object" }
@@ -78,7 +86,29 @@ class KotlinGenerator(
         this.recoverableTypes = recoverableTypes.filter { (constructorsByType[it.type]?.size ?: 0) > 1 }.associateBy { it.type }
         recursiveTypes = findRecursiveTypes()
         checkNameClashes()
+        legacyIds = legacy.groupBy({ it.name }, { checkedLegacy(it) })
     }
+
+    /** the id of an earlier layer's constructor [old], checked to read old bytes as the current constructor of its name reads them */
+    private fun checkedLegacy(old: TlCombinator): Int {
+        val current = requireNotNull(constructorsByName[old.name]) { "legacy ${old.name} has no generated constructor of that name" }
+        require(!old.isFunction && old.typeParams.isEmpty() && old.result == current.result) { "legacy ${old.name} is no constructor of ${current.result}" }
+        require(supportedConstructors.none { it.id == old.id }) { "legacy ${old.name} has the id of a current constructor" }
+        // the current fields are the old ones in order with optional ones added, whose bits no old field sets
+        val oldBits = old.params.mapNotNullTo(HashSet()) { it.condition }
+        var next = 0
+        for (param in current.params) {
+            if (next < old.params.size && param == old.params[next]) {
+                next++
+            } else {
+                require(param.condition != null && param.condition !in oldBits) { "legacy ${old.name} reads otherwise at ${param.name}" }
+            }
+        }
+        require(next == old.params.size) { "legacy ${old.name} has fields the current constructor lacks" }
+        return old.id
+    }
+
+    private fun legacyOf(c: TlCombinator): List<Int> = if (c.isFunction) emptyList() else legacyIds[c.name].orEmpty()
 
     private fun findRecursiveTypes(): Set<String> {
         val edges = constructorsByType.mapValues { (_, cs) -> cs.flatMapTo(HashSet()) { c -> c.params.flatMap { referencedTypes(it.type) } } }
@@ -503,9 +533,16 @@ class KotlinGenerator(
                 append("\n    /** @suppress */\n    override fun decodeResult(reader: TlReader): $resultType = ${resultExpr(c)}\n")
                 methodMembers(c)
             }
-            append("\n    /** @suppress */\n    override fun decode(reader: TlReader): $className {\n")
-            append("        reader.expectConstructor(CONSTRUCTOR_ID, \"${c.name}\")\n")
-            append("        return this\n    }\n")
+            val legacy = legacyOf(c)
+            if (legacy.isEmpty()) {
+                append("\n    /** @suppress */\n    override fun decode(reader: TlReader): $className {\n")
+                append("        reader.expectConstructor(CONSTRUCTOR_ID, \"${c.name}\")\n")
+                append("        return this\n    }\n")
+            } else {
+                append("\n    /** @suppress */\n    override fun decode(reader: TlReader): $className = when (val id = reader.readInt()) {\n")
+                append("        CONSTRUCTOR_ID, ${legacy.joinToString(", ")} -> this\n")
+                append("        else -> throw TlDecodeException.unexpectedConstructor(id, \"${c.name}\")\n    }\n")
+            }
             append("\n")
             append("    /** @suppress */\n    public fun decodeBare(@Suppress(\"UNUSED_PARAMETER\") reader: TlReader): $className = this\n")
             append("}\n\n")
@@ -544,10 +581,19 @@ class KotlinGenerator(
             append("\n")
             append("    /** @suppress */\n    public companion object : TlDecoder<$className> {\n")
                         append("        public const val CONSTRUCTOR_ID: kotlin.Int = ${c.id}\n\n")
-            append("        override fun decode(reader: TlReader): $className {\n")
-            append("            reader.expectConstructor(CONSTRUCTOR_ID, \"${c.name}\")\n")
-            append("            return decodeBare(reader)\n")
-            append("        }\n\n")
+            val legacy = legacyOf(c)
+            if (legacy.isEmpty()) {
+                append("        override fun decode(reader: TlReader): $className {\n")
+                append("            reader.expectConstructor(CONSTRUCTOR_ID, \"${c.name}\")\n")
+                append("            return decodeBare(reader)\n")
+                append("        }\n\n")
+            } else {
+                // bytes of an earlier layer's form, which this constructor reads exactly
+                append("        override fun decode(reader: TlReader): $className = when (val id = reader.readInt()) {\n")
+                append("            CONSTRUCTOR_ID, ${legacy.joinToString(", ")} -> decodeBare(reader)\n")
+                append("            else -> throw TlDecodeException.unexpectedConstructor(id, \"${c.name}\")\n")
+                append("        }\n\n")
+            }
             
             append("        public fun decodeBare(reader: TlReader): $className {\n")
             if (!c.isFunction && (c.result as TlTypeRef.Named).name in recursiveTypes) {
@@ -633,12 +679,14 @@ class KotlinGenerator(
         append("        override fun decode(reader: TlReader): $name = when (val id = reader.readInt()) {\n")
         for (c in constructors) {
             append("            ${constructorFq(c)}.CONSTRUCTOR_ID -> ${constructorFq(c)}.decodeBare(reader)\n")
+            for (id in legacyOf(c)) append("            $id -> ${constructorFq(c)}.decodeBare(reader)\n")
         }
         append("            else -> throw TlDecodeException.unexpectedConstructor(id, \"$type\")\n")
         append("        }\n")
         if (recoverable != null) {
             append("\n        override fun isConstructor(id: kotlin.Int): kotlin.Boolean = when (id) {\n")
-            append("            ${constructors.joinToString(", ") { "${constructorFq(it)}.CONSTRUCTOR_ID" }} -> true\n")
+            val ids = constructors.flatMap { c -> listOf("${constructorFq(c)}.CONSTRUCTOR_ID") + legacyOf(c).map { it.toString() } }
+            append("            ${ids.joinToString(", ")} -> true\n")
             append("            else -> false\n")
             append("        }\n\n")
             append("        override fun undecodable(bytes: kotlin.ByteArray, unknownConstructorId: kotlin.Int): $name = Undecodable(bytes, unknownConstructorId)\n")

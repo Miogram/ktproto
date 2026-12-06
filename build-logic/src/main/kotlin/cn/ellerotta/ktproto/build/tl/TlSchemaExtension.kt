@@ -10,4 +10,7 @@ abstract class TlSchemaExtension {
 
     /** base package of the generated classes */
     abstract val basePackage: Property<String>
+
+    /** optional `.tl` file of earlier layers' constructors that still decode, see [KotlinGenerator] */
+    abstract val legacyFile: RegularFileProperty
 }

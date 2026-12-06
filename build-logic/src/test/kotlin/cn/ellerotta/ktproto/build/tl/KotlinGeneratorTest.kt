@@ -7,6 +7,38 @@ import kotlin.test.assertTrue
 
 class KotlinGeneratorTest {
     private fun generate(tl: String) = KotlinGenerator(TlParser.parse(tl), "p", "test.tl")
+    private fun generate(tl: String, legacy: String) = KotlinGenerator(TlParser.parse(tl), "p", "test.tl", legacy = TlParser.parse(legacy).constructors)
+
+    @Test
+    fun aLegacyConstructorOfASealedTypeDecodesAsTheCurrentOne() {
+        val code = generate("a#1 flags:# x:flags.0?int y:flags.1?int = T;\nb#2 = T;", "a#9 flags:# x:flags.0?int = T;").generate().getValue("p/types/TypeT.kt")
+        assertTrue("            9 -> p.types.A.decodeBare(reader)" in code, code)
+        assertTrue("CONSTRUCTOR_ID, 9 -> decodeBare(reader)" in code, "the constructor's own decoder takes it too")
+    }
+
+    @Test
+    fun aLegacyConstructorOfALoneTypeDecodesAsTheCurrentOne() {
+        val code = generate("c#1 flags:# x:flags.0?int y:flags.1?Vector<int> = C;", "c#5 flags:# x:flags.0?int = C;").generate().getValue("p/types/C.kt")
+        assertTrue("CONSTRUCTOR_ID, 5 -> decodeBare(reader)" in code, code)
+    }
+
+    @Test
+    fun aLegacyConstructorWhoseBytesReadOtherwiseIsRejected() {
+        val current = "a#1 flags:# x:flags.0?int y:flags.1?int z:int t:flags.1?true = T;\nb#2 = T;"
+        for (old in listOf(
+            "a#9 flags:# x:flags.0?int = T;", // a field without a flag missing
+            "a#9 flags:# x:flags.0?long z:int = T;", // a field of another type
+            "a#9 flags:# z:int x:flags.0?int = T;", // fields in another order
+            "a#9 flags:# x:flags.0?int z:int t:flags.1?true = T;", // a bit an old field sets, which the current constructor reads a skipped field for
+            "a#9 flags:# x:flags.0?int z:int = U;", // another type
+            "d#9 z:int = T;", // no current constructor of the name
+            "a#1 flags:# x:flags.0?int z:int = T;", // the current id
+            "a#2 flags:# x:flags.0?int z:int = T;", // the id of another constructor
+        )) {
+            assertFailsWith<IllegalArgumentException>(old) { generate(current, old).generate() }
+        }
+        generate(current, "a#9 flags:# x:flags.0?int z:int = T;").generate()
+    }
 
     @Test
     fun singleConstructorTypeHasNoInterface() {

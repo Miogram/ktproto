@@ -7,6 +7,7 @@ import org.gradle.api.provider.Property
 import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
@@ -19,6 +20,12 @@ abstract class GenerateTlSourcesTask : DefaultTask() {
     @get:InputFile
     @get:PathSensitive(PathSensitivity.NAME_ONLY)
     abstract val schemaFile: RegularFileProperty
+
+    /** earlier layers' constructors that decode as the current ones of their names, if any */
+    @get:InputFile
+    @get:Optional
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val legacyFile: RegularFileProperty
 
     /** base package of the generated classes */
     @get:Input
@@ -40,7 +47,9 @@ abstract class GenerateTlSourcesTask : DefaultTask() {
     fun generate() {
         val source = schemaFile.get().asFile
         val schema = TlParser.parse(source.readText())
-        val generator = KotlinGenerator(schema, basePackage.get(), source.name)
+        val legacy = legacyFile.orNull?.asFile?.let { TlParser.parse(it.readText()) }
+        require(legacy == null || legacy.functions.isEmpty()) { "a legacy schema holds constructors only" }
+        val generator = KotlinGenerator(schema, basePackage.get(), source.name, legacy = legacy?.constructors.orEmpty())
         val out = outputDirectory.get().asFile
         out.deleteRecursively()
         for ((path, content) in generator.generate()) {
