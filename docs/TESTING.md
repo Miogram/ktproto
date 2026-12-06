@@ -444,6 +444,12 @@ simulated peer
   `TypeMessage.Undecodable` of id 2, the session log naming `0xbadc0de`; a pushed `updates` with
   such a message in `updateNewMessage` reaches `updates()` with that update as
   `TypeUpdate.Undecodable` and the next one intact
+- `OlderLayerTest` against `FakeCluster` with an `UpdatesManager`: `channel` with its number before layer 236
+  (`0xd49f34c6`) in the answer to a bare `channels.getChannels` makes a new connection, and the call goes once more inside
+  `invokeWithLayer(236, initConnection(...))` (the handler sees layer null, then 236) and returns the channel, followed by
+  `updates.getDifference`; the same channel in a pushed `updates` makes a new connection with initConnection and a
+  `updates.getDifference`; a second such answer within the ten minutes fails with `MtProtoException` and no second
+  reconnect (journal 0248)
 - `TelegramClientTest` against `FakeCluster` (two fake dcs over tcp): connect and config, a dead first address
   (192.0.2.1) leaving the next one dialed before its 5 s connect timeout ran out (`FakeTelegramServer.acceptTimes`), an
   expiring config (`configSeconds = 1`) fetched again without any call, nothing while

@@ -25,6 +25,7 @@ import cn.ellerotta.ktproto.session.ConnectionInit
 import cn.ellerotta.ktproto.session.DcAddress
 import cn.ellerotta.ktproto.session.DcAnswers
 import cn.ellerotta.ktproto.session.FloodWaitException
+import cn.ellerotta.ktproto.session.LayerResets
 import cn.ellerotta.ktproto.session.MessageIdGenerator
 import cn.ellerotta.ktproto.session.MigrateException
 import cn.ellerotta.ktproto.session.MtProtoException
@@ -69,6 +70,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /** connection state of a [TelegramClient] */
 public enum class ClientState { Disconnected, Connecting, Ready, Closed }
@@ -867,6 +869,24 @@ public class TelegramClient(public val config: ClientConfig) {
     // what the sessions of each dc got answered, so a file session tells a connection of its own that died from a stalled link
     private val answersOfDcs = ConcurrentHashMap<Int, DcAnswers>()
 
+    // when the sessions of each key last started over for an answer of an older layer, so it happens once per key and interval
+    internal val layerResets = LayerResets()
+
+    // the push last found to hold a constructor of an older layer: every collector of rawUpdates decodes the same array
+    private val olderLayerPush = AtomicReference<ByteArray?>()
+
+    /**
+     * [bytes], pushed by the home dc, named [constructorId], which no constructor of this layer has: telegram sends one of
+     * an older layer at times, and asks for a new connection, initConnection again and `updates.getDifference`
+     * (https://core.telegram.org/api/invoking#layers). the home session starts over, once per push; the catch-up follows
+     * its [SessionEvent.Connected]
+     */
+    internal fun olderLayerPush(bytes: ByteArray, constructorId: Int) {
+        if (olderLayerPush.getAndSet(bytes) === bytes) return
+        val home = synchronized(this) { homeFollowed } ?: return
+        home.session.olderLayer(constructorId, "an update")
+    }
+
     /**
      * a file session of [dcId] about to dial waits while the main session of the dc, else of the home dc, gets no answer
      * ([MtProtoSession.gettingThrough]): on a throttled path its connections go unanswered as well, and four to eight
@@ -995,7 +1015,7 @@ public class TelegramClient(public val config: ClientConfig) {
             val session = MtProtoSession(
                 key, salts.current, messageIds, random, connect, sessionConfig(kind), config.logger,
                 initialFutureSalts = salts.future, temporaryKeys = temporaryKeys, connectionInit = connectionInit,
-                resumeKey = resumeKey, dcAnswers = answersOfDcs.getOrPut(dcId) { DcAnswers() },
+                resumeKey = resumeKey, dcAnswers = answersOfDcs.getOrPut(dcId) { DcAnswers() }, layerResets = layerResets,
             )
             val dcSession = DcSession(dcId, kind, session, key.id)
             opened = dcSession

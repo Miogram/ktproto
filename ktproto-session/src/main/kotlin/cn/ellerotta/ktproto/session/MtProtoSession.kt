@@ -112,6 +112,12 @@ public data class SessionConfig(
      * bytes on a slow uplink
      */
     val maxContainerCallBytes: Int = 1 shl 20,
+    /**
+     * an answer or update with a constructor this schema lacks, which telegram sends from an older layer at times, makes
+     * the sessions of a key reconnect and send initConnection again at most once in this interval; within it such an
+     * answer fails to decode as any other (https://core.telegram.org/api/invoking#layers)
+     */
+    val layerResetIntervalMillis: Long = 10 * 60_000L,
 )
 
 /**
@@ -189,7 +195,8 @@ public data class ServerSalts(val current: Long, val future: List<FutureSalt> = 
  * them every connection gets a temporary key bound to it (perfect forward secrecy).
  * [connectionInit] wraps the first api call after each new or newly bound key. [resumeKey], a
  * bound temporary key of an earlier session of [authKey] ([boundKey]), saves the key exchange.
- * [dcAnswers], shared by the sessions of a dc, tells a file session whether the dc answers the others.
+ * [dcAnswers], shared by the sessions of a dc, tells a file session whether the dc answers the others. [layerResets],
+ * shared by the sessions of a client, bounds how often an answer of an older layer makes them start over.
  * [dispatcher] runs the session's coroutines; a test pins them to one thread to order them
  */
 @InternalKtprotoApi
@@ -207,6 +214,7 @@ public class MtProtoSession(
     private val connectionInit: ConnectionInit? = null,
     resumeKey: BoundTemporaryKey? = null,
     private val dcAnswers: DcAnswers? = null,
+    private val layerResets: LayerResets = LayerResets(),
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -454,6 +462,7 @@ public class MtProtoSession(
         class QuickAck(val token: Int, val connection: Int) : Event
         data object Tick : Event
         data object Check : Event
+        data object ResetLayer : Event
         data object Close : Event
     }
 
@@ -527,6 +536,35 @@ public class MtProtoSession(
      */
     public fun checkConnection() {
         events.trySend(Event.Check)
+    }
+
+    /**
+     * an update named [constructorId], a constructor this schema lacks, which telegram sends from an older layer at times
+     * (in [what]): as for a 500 error the session reconnects and its next call carries initConnection again; the caller
+     * then asks for what it missed (`updates.getDifference` after [SessionEvent.Connected]). an undecodable answer to a call
+     * does the same by itself and sends the call again. false, and nothing done, within
+     * [SessionConfig.layerResetIntervalMillis] of the last time for this key, see https://core.telegram.org/api/invoking#layers
+     */
+    public fun olderLayer(constructorId: Int, what: String): Boolean {
+        if (connectionInit == null || !mayResetLayer(constructorId, what)) return false
+        events.trySend(Event.ResetLayer)
+        return true
+    }
+
+    private fun mayResetLayer(constructorId: Int, what: String): Boolean {
+        val name = "0x${constructorId.toUInt().toString(16)} in $what"
+        if (!layerResets.take(authKey.id, clock.nowMillis(), config.layerResetIntervalMillis)) {
+            log("<- $name, a constructor of an older layer, again within ${config.layerResetIntervalMillis / 60_000} min of the last reconnect for it: no new connection")
+            return false
+        }
+        log("<- $name, a constructor of an older layer: a new connection, initConnection again")
+        return true
+    }
+
+    // in the actor: the next call carries initConnection, on a new connection
+    private fun resetLayer() {
+        initLost()
+        reconnectNow()
     }
 
     /**
@@ -1122,6 +1160,7 @@ public class MtProtoSession(
             is Event.QuickAck -> onQuickAck(event)
             Event.Tick -> onTick()
             Event.Check -> transport?.let { if (bound && probeSentAt == 0L) probe(it, clock.nowMillis()) }
+            Event.ResetLayer -> resetLayer()
             Event.Close -> shutdown(SessionClosedException())
         }
     }
@@ -2347,6 +2386,14 @@ public class MtProtoSession(
             finish(pending, null, value)
         } catch (e: TlDecodeException) {
             log("<- undecodable result for ${pending.description}: ${e.message}")
+            val unknown = e.constructorId
+            if (unknown != null && connectionInit != null && !pending.retried && mayResetLayer(unknown, "the answer to ${pending.description}")) {
+                // the call goes again once, in initConnection on the new connection
+                pending.retried = true
+                resetLayer()
+                requeue(pending, sameId = false)
+                return
+            }
             finish(pending, MtProtoException("cannot decode result: ${e.message}", e), null)
         }
     }

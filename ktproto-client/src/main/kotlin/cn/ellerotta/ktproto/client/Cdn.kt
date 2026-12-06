@@ -224,7 +224,10 @@ internal class CdnConnections(private val client: TelegramClient) : AutoCloseabl
         // each lane counts its own msg_ids (a new session of one lane resets them), synced to the server time of the key
         // exchange: an id of the key's generator carries that time, and a synced generator keeps the replay window
         val messageIds = MessageIdGenerator().apply { syncWithServerMessageId(key.messageIds.next()) }
-        val session = MtProtoSession(key.authKey, key.serverSalt, messageIds, random, dialer::dial, config.session, config.logger, connectionInit = connectionInit)
+        val session = MtProtoSession(
+            key.authKey, key.serverSalt, messageIds, random, dialer::dial, config.session, config.logger,
+            connectionInit = connectionInit, layerResets = client.layerResets,
+        )
         session.start()
         val idle = config.fileSessionIdleMillis
         if (reaper == null && idle > 0) reaper = scope.launch { closeIdle(idle) }
