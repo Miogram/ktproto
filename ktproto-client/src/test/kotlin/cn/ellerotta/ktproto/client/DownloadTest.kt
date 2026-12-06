@@ -353,6 +353,27 @@ class DownloadTest {
     }
 
     @Test
+    fun aPartWaitingForItsDcsWindowKeepsNoSessionBusy() = test { cluster, client ->
+        val photo = kotlin.random.Random(5).nextBytes(100_000)
+        cluster.extraFiles[6L] = photo
+        // a file fetched ahead with its two calls held on the server: its other parts wait for the window, on no session
+        val first = CompletableDeferred<Unit>()
+        val second = CompletableDeferred<Unit>()
+        cluster.heldDownloadOffsets[0L] = first
+        cluster.heldDownloadOffsets[DOWNLOAD_PART_SIZE.toLong()] = second
+        val size = cluster.fileBytes.size.toLong()
+        val ahead = async { client.downloadFile(location, dcId = 2, size = size, priority = DownloadPriority.Low).toList().joined() }
+        while (cluster.heldDownloadOffsets.isNotEmpty()) delay(10)
+        delay(200)
+        // the photo takes a session no held call is in front of: the fake answers a connection's calls one by one
+        val bytes = withTimeoutOrNull(3_000) { client.downloadFile(InputDocumentFileLocation(6L, 1, byteArrayOf(), ""), dcId = 2, size = photo.size.toLong()).toList().joined() }
+        first.complete(Unit)
+        second.complete(Unit)
+        assertContentEquals(photo, assertNotNull(bytes, "the photo waited behind the held calls"))
+        assertContentEquals(cluster.fileBytes, ahead.await())
+    }
+
+    @Test
     fun downloadQueuesAreKeptPerDcAndSize() {
         val queues = DownloadQueues()
         assertTrue(queues.queue(1, large = false) !== queues.queue(2, large = false))

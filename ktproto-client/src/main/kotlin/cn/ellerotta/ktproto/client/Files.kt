@@ -183,18 +183,16 @@ public fun TelegramClient.downloadFile(
                     }
                     // a slow part holds up the parts after it only once the window past it is full
                     emitted.first { partOffset + limit - it <= window }
-                    val lane = lanes.take(sessions.size)
                     flying.incrementAndGet()
                     flyingBytes.addAndGet(limit.toLong())
                     val asked = System.nanoTime()
                     parts.send(
                         RequestedPart(partOffset, limit, workers.async {
                             try {
-                                download.part(partOffset, limit, sessions[lane]).also { pace.arrived(it.size, flyingBytes.get(), System.nanoTime() - asked) }
+                                download.part(partOffset, limit, sessions, lanes).also { pace.arrived(it.size, flyingBytes.get(), System.nanoTime() - asked) }
                             } finally {
                                 flying.decrementAndGet()
                                 flyingBytes.addAndGet(-limit.toLong())
-                                lanes.release(lane)
                                 slots.release()
                             }
                         }),
@@ -432,14 +430,25 @@ private class Download(
     @Volatile private var cdnDownload: CdnDownload? = null
     private val premium = PremiumWaitNotice(upload = false)
 
-    /** the [limit] bytes at [offset], asked for on the download [session] of the file's dc (or of the cdn) */
-    suspend fun part(offset: Long, limit: Int, session: TelegramClient.Kind): ByteArray {
+    /**
+     * the [limit] bytes at [offset], asked for on the least busy of [sessions] by [lanes] of the file's dc (or of the cdn),
+     * taken once the call has a place in the dc's window: a part waiting for one keeps no session busy
+     */
+    suspend fun part(offset: Long, limit: Int, sessions: List<TelegramClient.Kind>, lanes: Lanes): ByteArray {
         var failures = 0
         var migrations = 0
         var refreshes = 0
         var clusterRefreshes = 0
+        suspend fun <T> onLane(block: suspend (TelegramClient.Kind) -> T): T {
+            val lane = lanes.take(sessions.size)
+            try {
+                return block(sessions[lane])
+            } finally {
+                lanes.release(lane)
+            }
+        }
         while (true) {
-            cdnDownload?.let { redirected -> fromCdn(redirected, offset, limit, session)?.let { return it } }
+            cdnDownload?.let { redirected -> onLane { fromCdn(redirected, offset, limit, it) }?.let { return it } }
             val used = reference
             val target = dc
             val generation = client.configGeneration
@@ -451,7 +460,7 @@ private class Download(
                 window.acquire(priority, windowLimit)
                 var flood = 0L
                 val result = try {
-                    client.invokeOn(target, request, session)
+                    onLane { client.invokeOn(target, request, it) }
                 } catch (e: FloodWaitException) {
                     if (e.type == "FLOOD_WAIT") flood = e.waitMillis
                     throw e
@@ -472,7 +481,7 @@ private class Download(
                         val redirected = synchronized(this) {
                             cdnDownload?.takeIf { it.follows(result) } ?: CdnDownload(client, result, target).also { if (cdnAllowed) cdnDownload = it }
                         }
-                        fromCdn(redirected, offset, limit, session)?.let { return it }
+                        onLane { fromCdn(redirected, offset, limit, it) }?.let { return it }
                     }
                 }
             } catch (e: MigrateException) {
