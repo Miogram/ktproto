@@ -133,7 +133,7 @@ caller --invoke(fn)--> event channel --> session actor --encrypt--> transport --
 `TelegramClient` keeps several sessions per data center: a main session for ordinary calls, and
 separate download and upload sessions that open on demand and close when idle. it gives each a
 temporary key for [perfect forward secrecy](/guide/sessions-and-dcs#perfect-forward-secrecy)
-and wraps the first call of every connection in `invokeWithLayer(initConnection(...))`.
+and wraps the calls of every connection in `invokeWithLayer(initConnection(...))` until the server has answered one.
 
 ## the updates pipeline
 

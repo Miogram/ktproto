@@ -13,8 +13,8 @@ result. each published version of that schema is a [layer](https://core.telegram
 a new layer adds constructors and methods, adds fields (usually behind flags), and sometimes
 changes or removes existing ones.
 
-a client tells the server which layer it speaks: the first call on every connection is wrapped in
-`invokeWithLayer(layer, initConnection(...))`. the server then answers in that layer's
+a client tells the server which layer it speaks: the calls on every connection are wrapped in
+`invokeWithLayer(layer, initConnection(...))` until the server has answered one. the server then answers in that layer's
 constructors, as far as it can. `TelegramClient` does this for you.
 
 ## the layer constant

@@ -125,8 +125,8 @@ the key to the actor with the connection:
 ```
 connection loop: connect --> p_q_inner_data_temp_dc exchange --Connected(transport, temporary key)--> actor
 actor: new session_id and seq_no --> auth.bindTempAuthKey alone (binding message built for its msg_id)
-       --> bound: queued calls flow, the first one wrapped in invokeWithLayer(initConnection(...)), the others in
-           invokeWithLayer(...) until it is answered
+       --> bound: queued calls flow, each one wrapped in invokeWithLayer(initConnection(...)) until one of them is
+           answered without an error
 tick: an hour before expiry --> second connection: next key exchange --NextKeyReady--> actor
 actor: holds new messages until the old key's answers are in --> new session on the second connection,
        binding first --> old connection closed, the loop receives on the new one (handoff)

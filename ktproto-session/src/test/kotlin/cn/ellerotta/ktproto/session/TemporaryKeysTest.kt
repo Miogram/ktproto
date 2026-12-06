@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -40,8 +41,6 @@ class TemporaryKeysTest {
     private val init = object : ConnectionInit {
         override fun <R> wrap(function: TlFunction<R>): TlFunction<R> =
             InvokeWithLayer(LAYER, InitConnection(apiId = 7, deviceModel = "test", systemVersion = "test", appVersion = "1", systemLangCode = "en", langPack = "", langCode = "en", query = function))
-
-        override fun <R> withLayer(function: TlFunction<R>): TlFunction<R> = InvokeWithLayer(LAYER, function)
     }
 
     private class Setup(val server: FakeTelegramServer, val permanent: AuthKey, val callers: MutableList<Long>)
@@ -168,18 +167,37 @@ class TemporaryKeysTest {
     }
 
     @Test
-    fun callsSentBeforeInitConnectionIsAnsweredCarryTheLayer() = test { setup ->
+    fun callsSentBeforeInitConnectionIsAnsweredCarryIt() = test { setup ->
         val server = setup.server
         val session = setup.open()
-        // a screen opened with a stored config sends its calls together. telegram runs them in any order, and one it runs
-        // before initConnection gets the layer saved with the key, an earlier app version's: a layer 229 channel in the
-        // stories of a layer 236 build
+        // a screen opened with a stored config sends its calls together. telegram runs them in any order: one run before
+        // initConnection gets the layer saved with the key, an earlier app version's, and one in invokeWithLayer alone
+        // gets CONNECTION_LAYER_INVALID, which a tester saw for every call beside the first on a new connection
         List(4) { async(start = CoroutineStart.UNDISPATCHED) { session.self() } }.awaitAll()
-        assertEquals(1, server.count("initConnection"))
-        assertEquals(4, server.count("invokeWithLayer $LAYER"), "every call out before initConnection was answered names the layer")
-        // once it was answered the layer is saved with the key
+        assertEquals(0, server.count("layer without initConnection"))
+        assertEquals(4, server.count("initConnection"), "every call out before initConnection was answered carries it")
+        // once it was answered the calls go as made
         session.self()
         assertEquals(4, server.count("invokeWithLayer"))
+        session.close()
+    }
+
+    @Test
+    fun aCallAnsweredConnectionLayerInvalidGoesOnceMoreWithInitConnection() = test { setup ->
+        val server = setup.server
+        val session = setup.open()
+        session.self()
+        // the server lost the session's initConnection: the call goes again carrying it, and the caller sees nothing
+        val calls = AtomicInteger()
+        val answer = server.rpc.handler(GetUsers.CONSTRUCTOR_ID)!!
+        server.rpc.on(GetUsers.CONSTRUCTOR_ID) { reader -> if (calls.incrementAndGet() == 1) FakeAnswer.Error(400, "CONNECTION_LAYER_INVALID") else with(answer) { handle(reader) } }
+        assertEquals(setup.permanent.id, session.self())
+        assertEquals(2, calls.get())
+        assertEquals(2, server.count("initConnection"))
+        // and only once: an answer that stays the same reaches the caller
+        server.rpc.on(GetUsers.CONSTRUCTOR_ID) { FakeAnswer.Error(400, "CONNECTION_LAYER_INVALID") }
+        assertEquals("CONNECTION_LAYER_INVALID", assertFailsWith<RpcException> { session.self() }.errorMessage)
+        assertEquals(3, server.count("initConnection"))
         session.close()
     }
 
@@ -271,8 +289,11 @@ class TemporaryKeysTest {
         assertEquals(setOf(setup.permanent.id), server.boundKeys().values.toSet())
         assertTrue(server.events.none { it.startsWith("bind rejected") || it.startsWith("unbound temporary key") })
         assertTrue(states.none { it != SessionState.Connected }, "the session never lost its connection: $states")
+        // the calls on the new key carry initConnection until one of them is answered, the calls after it not
+        val inits = server.count("initConnection")
+        assertTrue(inits >= 2, "initConnection again on the new key")
         assertEquals(setup.permanent.id, session.self())
-        assertEquals(2, server.count("initConnection"), "initConnection once per key")
+        assertEquals(inits, server.count("initConnection"))
         watcher.cancel()
         session.close()
     }

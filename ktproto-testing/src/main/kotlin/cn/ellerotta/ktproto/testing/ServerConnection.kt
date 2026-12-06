@@ -125,6 +125,9 @@ internal class ServerConnection(
     private var authKey: AuthKey? = null
     private var sessionId: Long? = null
     private var seq = 0
+
+    // the payload being handled carries an initConnection, which counts for the session once it is done
+    private var initInPayload = false
     private val sendLock = Mutex()
 
     // telegram's msg_ids are unique within a session, whose connections it numbers together: an answer on one connection
@@ -259,6 +262,10 @@ internal class ServerConnection(
             sendLock.withLock { transport.sendQuickAck(message.quickAckToken) }
         }
         handleMessage(message.messageId, message.seqNo, message.body)
+        if (initInPayload) {
+            initInPayload = false
+            server.sessionState(message.sessionId).let { state -> synchronized(state) { state.initialized = true } }
+        }
     }
 
     /** whether [body] carries the rpc [SessionBehaviour.silenceOnNextRpc] names, taking it so one connection goes silent */
@@ -441,6 +448,11 @@ internal class ServerConnection(
                 reader.readInt()
                 val newLayer = reader.readInt()
                 server.events += "invokeWithLayer $newLayer"
+                // the real dcs answer this to a call in invokeWithLayer alone while the session has no initConnection
+                if (reader.peekInt() != InitConnection.CONSTRUCTOR_ID && !initialized()) {
+                    server.events += "layer without initConnection"
+                    return FakeAnswer.Error(400, "CONNECTION_LAYER_INVALID")
+                }
                 execute(reader, messageId, newLayer, apiId, withoutUpdates)
             }
             InitConnection.CONSTRUCTOR_ID -> {
@@ -455,6 +467,7 @@ internal class ServerConnection(
                     return FakeAnswer.Error(400, "API_ID_INVALID")
                 }
                 server.temporaryKeys[authKey?.id ?: 0L]?.takeIf { it.permanentKeyId != null }?.initialized = true
+                initInPayload = true
                 execute(reader, messageId, layer, id, withoutUpdates)
             }
             InvokeWithoutUpdates.CONSTRUCTOR_ID -> {
@@ -493,6 +506,9 @@ internal class ServerConnection(
             }
         }
     }
+
+    // whether the session's initConnection ran in an earlier payload: telegram runs the messages of one in parallel
+    private fun initialized(): Boolean = server.sessionState(sessionId ?: return false).let { state -> synchronized(state) { state.initialized } }
 
     /** `auth.bindTempAuthKey` with the checks of https://core.telegram.org/method/auth.bindTempAuthKey */
     private fun bind(request: BindTempAuthKey, messageId: Long, keyId: Long): FakeAnswer {
@@ -539,6 +555,9 @@ internal class ServerConnection(
 /** per-session state that survives reconnects */
 internal class FakeSessionState {
     var announced = false
+
+    // an initConnection of the session ran, in a payload before the current one
+    var initialized = false
 
     // rpc_result bodies whose connection ended before they went out
     val undelivered = ArrayList<ByteArray>()

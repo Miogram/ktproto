@@ -33,17 +33,13 @@ public class TemporaryKeys(
 )
 
 /**
- * wraps the first api call after each new key, and after each binding of a temporary key, in
- * `invokeWithLayer(initConnection(...))`, see https://core.telegram.org/api/invoking#saving-client-info,
- * and the calls sent before that one is answered in `invokeWithLayer` alone
+ * wraps the api calls of each session, and of each binding of a temporary key, in `invokeWithLayer(initConnection(...))`
+ * until one of them is answered, see https://core.telegram.org/api/invoking#saving-client-info
  */
 @InternalKtprotoApi
 public interface ConnectionInit {
     /** returns [function] wrapped */
     public fun <R> wrap(function: TlFunction<R>): TlFunction<R>
-
-    /** returns [function] in `invokeWithLayer` with the layer of [wrap] */
-    public fun <R> withLayer(function: TlFunction<R>): TlFunction<R>
 }
 
 /** the `encrypted_message` of `auth.bindTempAuthKey`, see https://core.telegram.org/method/auth.bindTempAuthKey */

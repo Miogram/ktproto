@@ -1,6 +1,7 @@
 package cn.ellerotta.ktproto.session
 
 import cn.ellerotta.ktproto.api.LAYER
+import cn.ellerotta.ktproto.api.functions.InitConnection
 import cn.ellerotta.ktproto.api.functions.InvokeWithLayer
 import cn.ellerotta.ktproto.api.functions.InvokeWithoutUpdates
 import cn.ellerotta.ktproto.api.functions.help.GetConfig
@@ -280,7 +281,8 @@ class FakeServerSessionTest {
         assertEquals("help.getPremiumPromo", unknown.method)
         assertEquals("400 ${unknown.errorMessage} (help.getPremiumPromo)", unknown.message)
         // the call inside the wrappers, not the wrapper
-        val wrapped = assertFailsWith<FloodWaitException> { session.invoke(InvokeWithLayer(LAYER, InvokeWithoutUpdates(GetNearestDc))) }
+        val init = InitConnection(apiId = 7, deviceModel = "test", systemVersion = "test", appVersion = "1", systemLangCode = "en", langPack = "", langCode = "en", query = InvokeWithoutUpdates(GetNearestDc))
+        val wrapped = assertFailsWith<FloodWaitException> { session.invoke(InvokeWithLayer(LAYER, init)) }
         assertEquals("help.getNearestDc", wrapped.method)
         session.close()
     }

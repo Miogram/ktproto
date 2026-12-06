@@ -332,8 +332,8 @@ public class TelegramClient(public val config: ClientConfig) {
 
     private var reaper: Job? = null
 
-    // the session wraps the first call after each new or newly bound key, as /api/invoking asks, and names the layer in
-    // the calls beside it until that one is answered
+    // the session puts this around its calls, again after each newly bound key, until one that carried it is answered
+    // (/api/invoking)
     private val connectionInit = object : ConnectionInit {
         override fun <R> wrap(function: TlFunction<R>): TlFunction<R> = InvokeWithLayer(
             layer = LAYER,
@@ -348,8 +348,6 @@ public class TelegramClient(public val config: ClientConfig) {
                 query = function,
             ),
         )
-
-        override fun <R> withLayer(function: TlFunction<R>): TlFunction<R> = InvokeWithLayer(layer = LAYER, query = function)
     }
 
     /**

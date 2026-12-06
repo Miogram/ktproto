@@ -225,8 +225,8 @@ every change updates, in the same commit:
   keys); a lost permanent key shows as `ENCRYPTED_MESSAGE_INVALID` on binding, and a key
   created less than 60 s ago (the time is stored with it) is bound again instead of dropped, so
   such a test needs a stored key dated back (`authKeyCreatedAt`) or `perfectForwardSecrecy = false`
-- `initConnection` is added by the session (`ConnectionInit`) to the first api call of each session
-  and after each new or newly bound key; do not wrap calls in `TelegramClient` again
+- `initConnection` is added by the session (`ConnectionInit`) to every api call of each session, and after each new or
+  newly bound key, until one of them is answered (journal 0252); do not wrap calls in `TelegramClient` again
 - the protocol log prints request names and result constructors only; full bodies need
   `SessionConfig(logRequestBodies = true)` and must never be on by default (they contain the
   api hash, login codes, tokens, invite links and message texts)

@@ -117,9 +117,13 @@ class FakeServerBindingTest {
         }
     }
 
-    private suspend fun Temporary.selfId(init: Boolean = false): Any? {
+    private suspend fun Temporary.selfId(init: Boolean = false, layer: Boolean = false): Any? {
         val users = GetUsers(listOf(InputUserSelf))
-        val function = if (init) InvokeWithLayer(LAYER, InitConnection(1, "test", "test", "1", "en", "", "en", query = users)) else users
+        val function = when {
+            init -> InvokeWithLayer(LAYER, InitConnection(1, "test", "test", "1", "en", "", "en", query = users))
+            layer -> InvokeWithLayer(LAYER, users)
+            else -> users
+        }
         return when (val answer = call(function)) {
             is List<*> -> (answer.single() as User).id
             else -> answer
@@ -139,6 +143,16 @@ class FakeServerBindingTest {
         // binding again to the same key is fine, to another one is not
         assertEquals(true, temp.bind(permanent))
         assertEquals("TEMP_AUTH_KEY_ALREADY_BOUND", temp.bind(permanentKey(server)))
+    }
+
+    @Test
+    fun aCallInInvokeWithLayerAloneNeedsTheSessionsInitConnection() = test { server ->
+        val permanent = permanentKey(server)
+        val temp = temporary(server)
+        assertEquals(true, temp.bind(permanent))
+        assertEquals("CONNECTION_LAYER_INVALID", temp.selfId(layer = true), "no initConnection in the session yet")
+        assertEquals(permanent.id, temp.selfId(init = true))
+        assertEquals(permanent.id, temp.selfId(layer = true), "the session has its initConnection")
     }
 
     @Test

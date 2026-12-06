@@ -355,8 +355,9 @@ public class MtProtoSession(
     private var bindPending: Pending? = null
     private var bindExpiresAt = 0
     private var rebindAtMillis = 0L
+
+    // no answer yet to a call carrying initConnection in this session: every api call carries it
     private var initNeeded = connectionInit != null
-    private var initCarrier: Pending? = null
 
     // SessionEvent.Connected: a connection was ready before, so the next ones are reported; the
     // current connection (or new session on it) still owes its report; after the report -1 turns
@@ -433,8 +434,8 @@ public class MtProtoSession(
         var earlierIds: ArrayList<Long>? = null
     }
 
-    // how an api call goes out: as made, in invokeWithLayer while the call carrying initConnection is unanswered, or carrying it
-    private enum class Wrap { NONE, LAYER, INIT }
+    // how an api call goes out: as made, or carrying initConnection
+    private enum class Wrap { NONE, INIT }
 
     // createdAtMillis: the session clock when the exchange started, which the server's expiry counts from
     private class TemporaryKey(val result: AuthKeyResult, val expiresAt: Int, val createdAtMillis: Long, val handshakeDcId: Int)
@@ -1123,7 +1124,6 @@ public class MtProtoSession(
                 forgetEarlier(event.pending)
                 outbox.remove(event.pending)
                 resendSameId.remove(event.pending)
-                if (event.pending === initCarrier) initLost()
             }
             is Event.Connected -> onConnected(event)
             is Event.Disconnected -> when (event.connection) {
@@ -1500,7 +1500,6 @@ public class MtProtoSession(
         pendingAcks.clear()
         rebindAtMillis = 0L
         initNeeded = connectionInit != null
-        initCarrier = null
         val oldBind = bindPending
         bindPending = null
         outbox.remove(oldBind)
@@ -1943,10 +1942,10 @@ public class MtProtoSession(
     }
 
     /**
-     * sets the body for the msg_id just assigned: the binding message, or initConnection around the first api call. the
-     * calls beside it go in invokeWithLayer until it is answered: telegram runs parallel calls in any order, and one run
-     * before initConnection would get the layer saved with the key, perhaps an older app version's
-     * (https://core.telegram.org/api/invoking#sequential-requests)
+     * sets the body for the msg_id just assigned: the binding message, or initConnection around every api call until one
+     * that carried it is answered. telegram runs the calls of a session in parallel, in any order: one run before
+     * initConnection gets the layer saved with the key, perhaps an older app version's, and one in invokeWithLayer alone
+     * gets CONNECTION_LAYER_INVALID (https://core.telegram.org/api/invoking#sequential-requests)
      */
     private fun prepare(p: Pending) {
         val build = p.build
@@ -1956,26 +1955,11 @@ public class MtProtoSession(
         }
         val init = connectionInit ?: return
         val function = p.function ?: return
-        val wrap = when {
-            initNeeded -> {
-                initNeeded = false
-                initCarrier = p
-                Wrap.INIT
-            }
-            p === initCarrier -> Wrap.INIT
-            initCarrier != null -> Wrap.LAYER
-            else -> Wrap.NONE
-        }
+        val wrap = if (initNeeded) Wrap.INIT else Wrap.NONE
         if (wrap != p.wrap) {
-            p.body = wrapped(init, function, wrap).toByteArray()
+            p.body = (if (wrap == Wrap.INIT) init.wrap(function) else function).toByteArray()
             p.wrap = wrap
         }
-    }
-
-    private fun wrapped(init: ConnectionInit, function: TlFunction<*>, wrap: Wrap): TlFunction<*> = when (wrap) {
-        Wrap.NONE -> function
-        Wrap.LAYER -> init.withLayer(function)
-        Wrap.INIT -> init.wrap(function)
     }
 
     /** the description of [p] as sent, with the `invokeWithLayer` and `initConnection` wrappers it carries */
@@ -1983,13 +1967,12 @@ public class MtProtoSession(
         val function = p.function
         val init = connectionInit
         if (p.wrap == Wrap.NONE || function == null || init == null) return p.description
-        val wrapped = wrapped(init, function, p.wrap).toString()
+        val wrapped = init.wrap(function).toString()
         return if (config.logRequestBodies) wrapped.take(MAX_LOG) else requestName(wrapped)
     }
 
     private fun initLost() {
-        initCarrier = null
-        initNeeded = true
+        initNeeded = connectionInit != null
     }
 
     /**
@@ -2364,10 +2347,11 @@ public class MtProtoSession(
                 renewTemporaryKey()
                 return
             }
-            if (connectionInit != null && error.errorMessage == "CONNECTION_NOT_INITED" && !pending.retried && pending !== initCarrier) {
-                // a call overtook the one carrying initConnection: send it again, wrapped if init is still missing
+            if (connectionInit != null && error.errorMessage in INIT_ERRORS && !pending.retried) {
+                // the server has no initConnection for the session (it ran a call before it, or lost it): every call
+                // carries it again until one is answered, this one sent once more
                 pending.retried = true
-                if (initCarrier == null) initNeeded = true
+                initLost()
                 requeue(pending, sameId = false)
                 return
             }
@@ -2407,10 +2391,8 @@ public class MtProtoSession(
             }
         }
         if (error == null) pending.deferred.complete(value) else pending.deferred.completeExceptionally(error)
-        if (pending === initCarrier) {
-            // initConnection counts once a wrapped call succeeded; otherwise the next call carries it
-            if (error == null) initCarrier = null else initLost()
-        }
+        // initConnection counts once a call carrying it succeeded; an error may come from initConnection itself
+        if (error == null && pending.wrap == Wrap.INIT) initNeeded = false
         if (pending === bindPending) onBindResult(error, value)
     }
 
@@ -2559,6 +2541,8 @@ public class MtProtoSession(
         const val ANSWER_GENERATED = 64
         // Pending.connection of a call held back after a stall; not a connection id, nor 0
         const val HELD = -2
+        // the server has no initConnection for the session: a call in invokeWithLayer alone, or after a newly bound key
+        val INIT_ERRORS = setOf("CONNECTION_NOT_INITED", "CONNECTION_LAYER_INVALID")
     }
 }
 

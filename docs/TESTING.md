@@ -348,8 +348,9 @@ exits with status 1 if anything failed
   and neither the key exchange nor the binding on the new connection moving the updates; a session that moves from
   the media address (a key of its own) to the regular one goes on with the key the main session bound there
   (`TemporaryKeys.boundKey`): no third key exchange, initConnection again on it, both sessions' calls answered (journal 0226);
-  four calls sent together each name the layer, one carrying initConnection, the other three in `invokeWithLayer` alone,
-  and a call after its answer goes without a wrapper (journal 0247)
+  four calls sent together each carry initConnection, none in `invokeWithLayer` alone, and a call after an answer goes
+  without a wrapper (journals 0247, 0252); a call answered `CONNECTION_LAYER_INVALID` goes once more with
+  initConnection and the caller sees its answer, a second such answer reaches the caller (journal 0252)
 
 ### ktproto-testing (fake server)
 
@@ -391,7 +392,9 @@ simulated peer
   its permanent key, `AUTH_KEY_PERM_EMPTY` before binding, `TEMP_AUTH_KEY_ALREADY_BOUND`,
   `ENCRYPTED_MESSAGE_INVALID` for a wrong msg_id, nonce, session, temporary key, `expires_at`,
   permanent key or `msg_key`, `EXPIRES_AT_INVALID`, `TEMP_AUTH_KEY_EMPTY` for a permanent key,
-  -404 for a forgotten temporary key
+  -404 for a forgotten temporary key; `CONNECTION_LAYER_INVALID` for a call in `invokeWithLayer` alone before the
+  session's initConnection, which counts once the payload carrying it was handled (telegram runs a payload's messages in
+  parallel), the same call answered after it (journal 0252)
 - `FakeUpdatesTest`: the update boxes of `FakeCluster.updates` called without a client:
   `updates.getState`, a difference with messages and other updates (a deletion, an edit from
   `editMessage`), slices, `differenceTooLong`, channel differences, `channelDifferenceTooLong`, a
