@@ -225,6 +225,58 @@ class TransferSpeedTest {
         assertTrue(floods <= MAX_FILE_WINDOW, "$floods flood waits")
     }
 
+    @Test
+    fun aPictureAskedForWhileABigFileDownloadsOverASlowLinkComesFirst() {
+        val times = picturesBehindABigFile(unthrottled = false)
+        assertTrue(times.first() < 2_500, "the first picture took ${times.first()} ms, all four ${times.last()} ms")
+        assertTrue(times.last() < 4_000, "the four pictures took ${times.last()} ms")
+    }
+
+    @Test
+    fun aPictureAskedForWhileABigFileDownloadsWithoutSpeedLimitsComesFirstToo() {
+        val times = picturesBehindABigFile(unthrottled = true)
+        assertTrue(times.first() < 2_500, "the first picture took ${times.first()} ms, all four ${times.last()} ms")
+        assertTrue(times.last() < 4_000, "the four pictures took ${times.last()} ms")
+    }
+
+    /**
+     * a tester's channel over a vpn of 2 mbit/s and a 100 ms round trip: a video tapped downloads, then four tiles ask for their
+     * pictures ([DownloadPriority.High]); the times of the pictures after they were asked for, sorted. a picture not there
+     * after 20 s fails. his log: 21 mb of 1 mb parts asked for at once, every picture behind them for 100 s
+     */
+    private fun picturesBehindABigFile(unthrottled: Boolean): List<Long> {
+        var measured = emptyList<Long>()
+        test(fileSize = 12 * MB, oneWayMillis = 50) { cluster, client, proxies ->
+            client.setTransferOptions(TransferOptions(unthrottled = unthrottled))
+            proxies.forEach { it.downBytesPerSecond = VPN_DOWNLINK_BYTES_PER_SECOND }
+            val random = Random(13)
+            val pictures = List(4) { 3_000L + it to random.nextBytes(PICTURE_BYTES) }
+            pictures.forEach { (id, bytes) -> cluster.extraFiles[id] = bytes }
+            val video = launch { client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).collect {} }
+            kotlinx.coroutines.delay(5_000)
+            val asked = System.nanoTime()
+            val times = Collections.synchronizedList(ArrayList<Long>())
+            coroutineScope {
+                pictures.forEach { (id, bytes) ->
+                    launch {
+                        val picture = InputDocumentFileLocation(id, 1, byteArrayOf(), "")
+                        val got = kotlinx.coroutines.withTimeoutOrNull(20_000) {
+                            val out = java.io.ByteArrayOutputStream()
+                            client.downloadFile(picture, dcId = 2, size = bytes.size.toLong(), priority = DownloadPriority.High).collect { out.write(it.bytes) }
+                            out.toByteArray()
+                        } ?: fail("picture $id did not come within 20 s, after ${times.size} others (speed limits ${if (unthrottled) "off" else "on"})")
+                        assertContentEquals(bytes, got, "picture $id")
+                        times += (System.nanoTime() - asked) / 1_000_000
+                    }
+                }
+            }
+            video.cancel()
+            measured = times.sorted()
+            println("transfer speed: four pictures behind a big file at 2 mbit/s, speed limits ${if (unthrottled) "off" else "on"}: after ${measured.joinToString()} ms")
+        }
+        return measured
+    }
+
     /**
      * a tester's channel over a vpn: the photos and videos of the messages loaded download whole by themselves ([prefetch]),
      * then the album on screen asks for its four sizes; the dc answers `FLOOD_WAIT_2` once more than [FLOOD_ABOVE] calls are
@@ -277,5 +329,7 @@ class TransferSpeedTest {
         const val TOGETHER = 4
         const val SLOW_DOWNLINK_BYTES_PER_SECOND = 4_000_000L / 8
         const val FLOOD_ABOVE = 8
+        const val VPN_DOWNLINK_BYTES_PER_SECOND = 2_000_000L / 8
+        const val PICTURE_BYTES = 80_000
     }
 }

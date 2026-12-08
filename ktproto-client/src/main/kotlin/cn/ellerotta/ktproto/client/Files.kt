@@ -6,10 +6,12 @@ import cn.ellerotta.ktproto.api.types.TypeInputFileLocation
 import cn.ellerotta.ktproto.api.types.TypeInputPeer
 import cn.ellerotta.ktproto.api.types.upload.File
 import cn.ellerotta.ktproto.api.types.upload.FileCdnRedirect
+import cn.ellerotta.ktproto.api.types.upload.TypeFile
 import cn.ellerotta.ktproto.session.FloodWaitException
 import cn.ellerotta.ktproto.session.MigrateException
 import cn.ellerotta.ktproto.session.MtProtoException
 import cn.ellerotta.ktproto.session.RpcException
+import cn.ellerotta.ktproto.session.SessionClosedException
 import cn.ellerotta.ktproto.session.TransportErrorException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -18,16 +20,19 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -88,9 +93,9 @@ internal const val EARLY_PACE_SIZE: Long = 4L * 1024 * 1024
  * [MtProtoException]. parts are emitted in file order either way; the parts asked for and not yet
  * emitted stay within one and a half times [parallel] parts of 1 mb, so a slow part holds up the
  * parts after it only once that much arrived past it. with [TransferOptions.unthrottled] (see [setTransferOptions]) the
- * download asks for the largest part its offset allows (1 mb from the first 1 mb boundary on) also without [size], judges no
- * pace, and keeps [UNTHROTTLED_PARALLEL_DOWNLOADS] parts in flight over eight download sessions instead of [parallel] over
- * four. the download starts at
+ * download asks for the largest part its offset allows (1 mb from the first 1 mb boundary on) also without [size], judges the
+ * pace from its first part on only to go down on a slow link, and keeps [UNTHROTTLED_PARALLEL_DOWNLOADS] parts in flight over
+ * eight download sessions instead of [parallel] over four. the download starts at
  * [offset] (to resume or seek): requests start at the [DOWNLOAD_PART_SIZE] boundary below it and
  * the first part is cut to begin exactly at [offset]. a part that fails with a server error
  * (-503 `Timeout`, 5xx) or a transport error is asked for again with a growing delay (up to
@@ -102,7 +107,10 @@ internal const val EARLY_PACE_SIZE: Long = 4L * 1024 * 1024
  * the calls of all downloads from a dc stay within its window ([MAX_FILE_WINDOW] calls, [UNTHROTTLED_PARALLEL_DOWNLOADS]
  * unthrottled). a `FLOOD_WAIT_X` holds every `upload.getFile` of that dc, not of the others, until it is over, halves the
  * window to half the calls that were in flight and keeps it below them for a minute; the parts that waited then go out as
- * the window lets them, not all at once. the window grows by one for every window of parts answered
+ * the window lets them, not all at once. the window grows by one for every window of parts answered. the bytes the calls of
+ * a dc have on their way stay within what its answers bring in [FILE_LATENCY_MILLIS] ([FileWindow.budget]), so on a slow
+ * link a picture asked for waits behind about that much, not behind every part asked for before it. a call keeps its place
+ * until the dc answered it, also once its download was stopped, for up to [ABANDONED_PART_MILLIS]: its answer comes all the same
  *
  * `FILE_REFERENCE_*` errors call [refresh], which returns the location with a fresh
  * `file_reference` (the app fetches the message, photo or document again); the parts continue
@@ -117,9 +125,10 @@ internal const val EARLY_PACE_SIZE: Long = 4L * 1024 * 1024
  * collected: see [setDownloadQueueLimits]. a [DownloadPriority.High] file takes a slot before every
  * [DownloadPriority.Normal] one, a normal one before every [DownloadPriority.Low] one, and one running past the limit asks
  * for no new part until it has a slot again, as telegram android's `FileLoaderPriorityQueue` pauses what falls behind.
- * the parts waiting for the dc's window go in the same order. a low file (fetched ahead of a tap) asks for
- * [DOWNLOAD_PART_SIZE] parts, and the low files of a dc keep [LOW_FILE_CALLS] calls in flight together, so little of
- * theirs is on the link ahead of a file a screen asks for
+ * the parts waiting for the dc's window go in the same order, the high ones newest first, and while a high one is on its way
+ * the parts of the others wait: a picture a screen shows goes past the files. a low file (fetched ahead of a tap) asks for
+ * [DOWNLOAD_PART_SIZE] parts, also unthrottled, and the low files of a dc keep [LOW_FILE_CALLS] calls in flight together, so
+ * little of theirs is on the link ahead of a file a screen asks for
  *
  * see https://core.telegram.org/api/files#downloading-files,
  * https://core.telegram.org/api/file-references and https://core.telegram.org/cdn
@@ -175,8 +184,9 @@ public fun TelegramClient.downloadFile(
                     val partOffset = next
                     val limit = when {
                         size == null && !options.unthrottled -> DOWNLOAD_PART_SIZE
-                        // a file fetched ahead keeps little of the link: small parts, a part a screen asks for comes soon after
-                        priority == DownloadPriority.Low && !options.unthrottled -> DOWNLOAD_PART_SIZE
+                        // a file fetched ahead keeps little of the link, also without the speed limits: small parts, a part a
+                        // screen asks for comes soon after
+                        priority == DownloadPriority.Low -> DOWNLOAD_PART_SIZE
                         // a photo comes in one call, not in two to four that each count against the dc's flood control
                         size != null && partOffset == 0L && size <= ONE_PART_SIZE -> if (size <= DOWNLOAD_PART_SIZE) DOWNLOAD_PART_SIZE else ONE_PART_SIZE
                         else -> pace.limitAt(partOffset)
@@ -256,7 +266,8 @@ internal class Lanes(count: Int) {
  * [MAX_DOWNLOAD_PART_SIZE] from [FASTER_DOWNLOAD_BYTES_PER_SECOND], back a size below a quarter of the rate that
  * brought it. until the arrivals span [MIN_PACE_SPAN_NANOS] an [early] pace takes the bytes in flight over the time a
  * part took (little's law), so a fast link gets large parts after one round trip instead of half a second of small ones.
- * an [unthrottled] pace stays at [MAX_DOWNLOAD_PART_SIZE] from the start
+ * an [unthrottled] pace starts at [MAX_DOWNLOAD_PART_SIZE] and judges the rate from its first part on, so a slow link takes it
+ * down like any other: a 1 mb part is 4 s of a 2 mbit/s link that every picture asked for meanwhile waits behind
  */
 internal class DownloadPace(private val early: Boolean = false, private val now: () -> Long = System::nanoTime, private val unthrottled: Boolean = false) {
     private val times = ArrayDeque<Long>()
@@ -272,7 +283,7 @@ internal class DownloadPace(private val early: Boolean = false, private val now:
 
     /** a part of [size] bytes arrived [latency] ns after it was asked for, with [inFlight] bytes of the file on their way, its own included */
     @Synchronized fun arrived(size: Int, inFlight: Long = 0, latency: Long = 0) {
-        if (unthrottled) return
+        // an unthrottled pace never goes past the largest part it starts at, and judges from its first part on
         val at = now()
         times.addLast(at)
         sizes.addLast(size)
@@ -285,7 +296,7 @@ internal class DownloadPace(private val early: Boolean = false, private val now:
         val rate = when {
             // the bytes that arrived after the first arrival of the window, over the time since it
             span >= MIN_PACE_SPAN_NANOS -> (bytes - sizes.first()) * 1_000_000_000L / span
-            early && latency > 0 -> inFlight * 1_000_000_000L / latency
+            (early || unthrottled) && latency > 0 -> inFlight * 1_000_000_000L / latency
             else -> return
         }
         var tier = PART_SIZES.indexOf(partSize)
@@ -454,19 +465,7 @@ private class Download(
             val generation = client.configGeneration
             try {
                 val request = GetFile(cdnSupported = cdnAllowed, location = used.location, offset = offset, limit = limit)
-                // the dc's calls in flight stay within its window, which a flood wait shrinks
-                val window = client.fileWindows.of(target)
-                val windowLimit = if (client.transferOptions.unthrottled) UNTHROTTLED_PARALLEL_DOWNLOADS else MAX_FILE_WINDOW
-                window.acquire(priority, windowLimit)
-                var flood = 0L
-                val result = try {
-                    onLane { client.invokeOn(target, request, it) }
-                } catch (e: FloodWaitException) {
-                    if (e.type == "FLOOD_WAIT") flood = e.waitMillis
-                    throw e
-                } finally {
-                    window.release(priority, windowLimit, flood)
-                }
+                val result = answer(target, request, sessions, lanes)
                 when (result) {
                     is File -> {
                         val bytes = result.bytes
@@ -509,6 +508,41 @@ private class Download(
         }
     }
 
+    /**
+     * [request] of a part on the least busy of [sessions] by [lanes] of [target], once it has its place in the dc's window: its
+     * calls in flight stay within it, which a flood wait shrinks, and their bytes within what its answers bring in a moment.
+     * the call keeps its place and its session until the dc answered it, also when the file no longer wants the part (a tile
+     * scrolled away): the answer is on its way all the same, and the parts asked for after it would only wait behind it on the
+     * link. an abandoned call goes after [ABANDONED_PART_MILLIS] without its answer
+     */
+    private suspend fun answer(target: Int, request: GetFile, sessions: List<TelegramClient.Kind>, lanes: Lanes): TypeFile {
+        val window = client.fileWindows.of(target)
+        val windowLimit = if (client.transferOptions.unthrottled) UNTHROTTLED_PARALLEL_DOWNLOADS else MAX_FILE_WINDOW
+        val call = window.acquire(priority, windowLimit, request.limit)
+        val lane = lanes.take(sessions.size)
+        val answer = client.scope.async {
+            var flood = 0L
+            var bytes = 0
+            try {
+                client.invokeOn(target, request, sessions[lane]).also { if (it is File) bytes = it.bytes.size }
+            } catch (e: FloodWaitException) {
+                if (e.type == "FLOOD_WAIT") flood = e.waitMillis
+                throw e
+            } finally {
+                lanes.release(lane)
+                window.release(call, windowLimit, flood, bytes)
+            }
+        }
+        try {
+            return answer.await()
+        } catch (e: CancellationException) {
+            // the closing client cancelled the call itself
+            if (currentCoroutineContext().isActive) throw SessionClosedException("the client closed", e)
+            client.scope.launch { if (withTimeoutOrNull(ABANDONED_PART_MILLIS) { answer.join() } == null) answer.cancel() }
+            throw e
+        }
+    }
+
     /** refreshes the location once for all parts that failed with the reference of [used] */
     private suspend fun refreshFrom(used: Reference, refresh: suspend () -> TypeInputFileLocation) {
         refreshLock.withLock {
@@ -530,6 +564,9 @@ private class Download(
 }
 
 private const val MAX_FILE_MIGRATIONS = 5
+
+/** how long the call of a part the file no longer wants keeps its place in the dc's window without its answer: 10 s */
+internal const val ABANDONED_PART_MILLIS: Long = 10_000
 
 /** a part may refresh the file reference twice: once for itself, once when another part refreshed it at the same time */
 private const val MAX_REFRESHES_PER_PART = 2

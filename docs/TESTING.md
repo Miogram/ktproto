@@ -626,8 +626,12 @@ simulated peer
   of 512 kb. `FileWindowTest` on a fake clock: a flood wait with ten calls in flight halves the window to five once, the
   other calls on their way and the parts held at the gate during the wait cut no more, it grows by one per window of
   answers to nine, below the ten that flooded, and to the limit a minute later; a later flood cuts it to two; waiting
-  parts go high, normal, low, each in their order; low files keep two calls in flight whatever the window; a cancelled
-  waiter hands its turn on
+  parts go high (the newest first), normal, low, each of the others in their order, and the others wait while a high one
+  is on its way; low files keep two calls in flight whatever the window; a cancelled waiter hands its turn on. the bytes on
+  their way (journal 0254): four parts of 128 kb before the first answer, the fifth waits; a first answer after 1 s takes the
+  budget to the least, 256 kb, the next half a second later to 384 kb, which lets the fifth go; 128 kb every 32 ms is a
+  budget of 6 mb. a picture goes past the 512 kb of a video's part, two pictures of 200 kb within the budget, the newest
+  waiting one next, the video's next part only once no picture is on its way
 - `TransferSpeedTest` (journal 0196): a 50 mb file down and up through `LatencyProxy` at 250 ms
   each way, half a second per part as on the owner's phone: byte for byte, every part within the
   `upload.getFile` rules, the download with all 8 parts in flight (`FilePart.inFlight`) and 1 mb parts from 8 mb on,
@@ -639,12 +643,18 @@ simulated peer
   `downloadBytesPerSecond` delivered the answer, then to every call until the wait is over), five files of 7.2 mb fetched
   ahead and then an album of four sizes (380 kb): with the five low the album's first photo comes within 1.5 s and all
   four within 3 s; with them normal at most a window of flood waits (12)
+  pictures behind a big file (journal 0254): at a 100 ms round trip and 2 mbit/s, a 12 mb file downloading for 5 s, then
+  four pictures of 80 kb as `DownloadPriority.High`: the first within 2.5 s and all four within 4 s, with the speed limits
+  on and off (`TransferOptions.unthrottled`; 1.9 s and 2.9 s on, 1.1 s and 2.2 s off); on the code before 4.7 s to the first, and none within 20 s unthrottled
 - unthrottled transfers (journal 0215): `DownloadTest` asks a 30 mb file with `parallel = 2` in 1 mb parts only, from the
-  first request, over eight download sessions whose first parts wait on the server until all eight are answered at
-  once, with more than 8 parts in flight; resumed at 1.5 mb one 512 kb part then
+  first request, over eight download sessions answered at once once the dc's first answers told its rate (journal 0254),
+  with more than 8 parts in flight; resumed at 1.5 mb one 512 kb part then
   1 mb ones (the fake server refuses a range across a 1 mb boundary); without a size 1 mb parts one at a time; switched
-  back, 128 kb parts first again; an unthrottled `DownloadPace` stays at 1 mb on a slow arrival. `UploadTest` sends 21
+  back, 128 kb parts first again; an unthrottled `DownloadPace` starts at 1 mb, stays there after a first part of 1 mb in
+  0.3 s and goes down to 128 kb after one in 5 s; a file fetched ahead asks for 128 kb parts only (journal 0254). `UploadTest` sends 21
   parts of 512 kb (only the last shorter) over eight upload sessions with `parallel = 1`
+- a stopped download's part (journal 0254): a 400 kb file's one call held on the server, the download cancelled: a 100 kb
+  file asked for next has not come after 500 ms, while the held answer is out, and comes within 3 s once it came
 - `ProxyTest` over `FakeSocks5Proxy`: a proxy in the config, `useProxy` on and off while
   connected, `pingProxy` through a working and a closed proxy, and through a socks5 and an `ee`
   tarpit that holds the connection until the ping returns: `TransportClosedException` from its 1 s timeout, so a ping

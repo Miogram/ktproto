@@ -32,6 +32,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.toList
@@ -980,25 +981,19 @@ class DownloadTest {
     }
 
     @Test
-    fun anUnthrottledDownloadAsksForOneMbPartsFromTheFirstOverEightSessions() = test(fileSize = HUGE_FILE) { cluster, client ->
+    fun anUnthrottledDownloadAsksForOneMbPartsOverEightSessions() = test(fileSize = HUGE_FILE) { cluster, client ->
         client.setTransferOptions(TransferOptions(unthrottled = true))
         cluster.downloadPartDelayMillis = 300
-        // the first part of each of the eight sessions waits on the server until all eight are being answered at once
-        val firstOfEach = List(UNTHROTTLED_FILE_SESSIONS) { it.toLong() * MAX_DOWNLOAD_PART_SIZE }.associateWith { CompletableDeferred<Unit>() }
-        cluster.heldDownloadOffsets += firstOfEach
-        launch {
-            while (cluster.maxActiveDownloads.get() < UNTHROTTLED_FILE_SESSIONS) delay(10)
-            firstOfEach.values.forEach { it.complete(Unit) }
-        }
         val size = cluster.fileBytes.size.toLong()
         // the caller's parallel does not hold an unthrottled download back
         val parts = client.downloadFile(location, dcId = 2, size = size, parallel = 2).toList()
         assertContentEquals(cluster.fileBytes, parts.assembled())
-        // 1 mb parts from the first request on, no small ones while a pace is judged, each within the rules of upload.getFile
+        // 1 mb parts from the first request on, also once the pace of the fast link is judged, each within the rules of
+        // upload.getFile
         assertEquals(setOf(MAX_DOWNLOAD_PART_SIZE), cluster.downloadedLimits.toSet())
         assertEquals(List(cluster.downloadedOffsets.size) { it.toLong() * MAX_DOWNLOAD_PART_SIZE }, cluster.downloadedOffsets.sorted())
-        // eight download sessions, answered at once (the fake server answers one call of a connection at a time), and more
-        // parts in flight than a throttled download's eight
+        // once the first answers told how fast the dc's answers come, eight download sessions answered at once (the fake server
+        // answers one call of a connection at a time), and more parts in flight than a throttled download's eight
         assertEquals(UNTHROTTLED_FILE_SESSIONS, cluster.downloadSessions.size)
         assertEquals(UNTHROTTLED_FILE_SESSIONS, cluster.maxActiveDownloads.get())
         assertTrue(parts.maxOf { it.inFlight } > MAX_PARALLEL_DOWNLOADS, "parts in flight: ${parts.maxOf { it.inFlight }}")
@@ -1028,14 +1023,47 @@ class DownloadTest {
     }
 
     @Test
-    fun anUnthrottledPaceStaysAtTheLargestPart() {
+    fun anUnthrottledPaceStartsAtTheLargestPartAndASlowLinkTakesItDown() {
         val pace = DownloadPace(now = { 0L }, unthrottled = true)
-        assertEquals(MAX_DOWNLOAD_PART_SIZE, pace.partSize)
-        // a slow link does not take it down
-        pace.arrived(DOWNLOAD_PART_SIZE, inFlight = 1024L * 1024, latency = 10_000_000_000L)
         assertEquals(MAX_DOWNLOAD_PART_SIZE, pace.partSize)
         assertEquals(DOWNLOAD_PART_SIZE, pace.limitAt(DOWNLOAD_PART_SIZE.toLong()))
         assertEquals(MAX_DOWNLOAD_PART_SIZE, pace.limitAt(4L * MAX_DOWNLOAD_PART_SIZE))
+        // a first part of 1 mb in 0.3 s keeps it
+        pace.arrived(MAX_DOWNLOAD_PART_SIZE, inFlight = 1024L * 1024, latency = 300_000_000L)
+        assertEquals(MAX_DOWNLOAD_PART_SIZE, pace.partSize)
+        // one in 5 s, a 2 mbit/s vpn, takes it down to the small parts from that first part on
+        val slow = DownloadPace(now = { 0L }, unthrottled = true)
+        slow.arrived(MAX_DOWNLOAD_PART_SIZE, inFlight = 1024L * 1024, latency = 5_000_000_000L)
+        assertEquals(DOWNLOAD_PART_SIZE, slow.partSize)
+    }
+
+    @Test
+    fun aPartOfAStoppedDownloadKeepsItsPlaceUntilItsAnswerCame() = test(fileSize = 400_000) { cluster, client ->
+        // a tile scrolled away stops its picture while the call is out: the dc sends the answer all the same, so a picture asked
+        // for next goes once it came, not on top of it on the link
+        val held = CompletableDeferred<Unit>()
+        cluster.heldDownloadOffsets[0L] = held
+        val stopped = launch { client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).collect {} }
+        while (cluster.heldDownloadOffsets.isNotEmpty()) delay(10)
+        stopped.cancelAndJoin()
+        val next = kotlin.random.Random(9).nextBytes(100_000)
+        cluster.extraFiles[8L] = next
+        val asked = async { client.downloadFile(InputDocumentFileLocation(8L, 1, byteArrayOf(), ""), dcId = 2, size = next.size.toLong()).toList().joined() }
+        delay(500)
+        assertFalse(asked.isCompleted, "the next picture went out on top of the stopped one's answer")
+        held.complete(Unit)
+        assertContentEquals(next, withTimeout(3_000) { asked.await() })
+    }
+
+    @Test
+    fun aFileFetchedAheadAsksForSmallPartsAlsoWithoutSpeedLimits() = test(fileSize = 2 * 1024 * 1024 + 77_777) { cluster, client ->
+        // the debug switch that lifts the client's limits must not give a file fetched ahead 1 mb parts: two of them in flight
+        // were 8 s of a 2 mbit/s link ahead of every picture a screen asked for
+        client.setTransferOptions(TransferOptions(unthrottled = true))
+        val size = cluster.fileBytes.size.toLong()
+        val parts = client.downloadFile(location, dcId = 2, size = size, priority = DownloadPriority.Low).toList()
+        assertContentEquals(cluster.fileBytes, parts.assembled())
+        assertEquals(setOf(DOWNLOAD_PART_SIZE), cluster.downloadedLimits.toSet())
     }
 
     private companion object {

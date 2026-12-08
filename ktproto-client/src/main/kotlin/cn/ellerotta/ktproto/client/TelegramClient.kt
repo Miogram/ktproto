@@ -123,7 +123,8 @@ public sealed interface ClientEvent {
  */
 public class TelegramClient(public val config: ClientConfig) {
     private val random = SecureRandomSource()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // the client's own work, which ends with it; a download part's call goes on here for its place in the dc's window
+    internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     // the stored session, the open sessions and the per-dc locks: a monitor, held only while its holder runs. a fair mutex
     // goes to the next waiter as it is given back and stays held until that waiter's thread runs it, and a close waited behind
     // a waiter whose thread was blocked in that very close, for good (journal 0236)

@@ -11,9 +11,18 @@ class FileWindowTest {
     private var now = 1_000L
     private val window = FileWindow { now }
 
-    private suspend fun acquire(count: Int, priority: DownloadPriority = DownloadPriority.Normal) = repeat(count) { window.acquire(priority, LIMIT) }
+    // the calls acquired by [acquire] and not released yet, oldest first
+    private val calls = ArrayList<FileWindow.Call>()
 
-    private fun release(floodMillis: Long = 0, priority: DownloadPriority = DownloadPriority.Normal) = window.release(priority, LIMIT, floodMillis)
+    private suspend fun acquire(count: Int, priority: DownloadPriority = DownloadPriority.Normal, bytes: Int = 0) =
+        repeat(count) { calls += window.acquire(priority, LIMIT, bytes) }
+
+    // the oldest call of [priority] ends, with an answer of [bytes]
+    private fun release(floodMillis: Long = 0, priority: DownloadPriority = DownloadPriority.Normal, bytes: Int = 0) {
+        val call = calls.first { it.priority == priority }
+        calls.remove(call)
+        window.release(call, LIMIT, floodMillis, bytes)
+    }
 
     // calls answered one after another
     private suspend fun answered(count: Int) = repeat(count) {
@@ -62,7 +71,7 @@ class FileWindowTest {
         acquire(LIMIT)
         val order = ArrayList<String>()
         fun wait(name: String, priority: DownloadPriority) = launch(start = CoroutineStart.UNDISPATCHED) {
-            window.acquire(priority, LIMIT)
+            calls += window.acquire(priority, LIMIT)
             order += name
         }
         val waiting = listOf(wait("low", DownloadPriority.Low), wait("normal", DownloadPriority.Normal), wait("high", DownloadPriority.High), wait("normal 2", DownloadPriority.Normal))
@@ -73,7 +82,16 @@ class FileWindowTest {
         repeat(LIMIT / 2 - 1) { release() }
         yield()
         assertEquals(emptyList(), order)
-        repeat(4) {
+        release()
+        yield()
+        assertEquals(listOf("high"), order)
+        // the other files wait while the picture is on its way, though the window has room
+        release()
+        yield()
+        assertEquals(listOf("high"), order)
+        release(priority = DownloadPriority.High)
+        yield()
+        repeat(2) {
             release()
             yield()
         }
@@ -86,7 +104,7 @@ class FileWindowTest {
         acquire(LOW_FILE_CALLS, DownloadPriority.Low)
         var third = false
         val low = launch(start = CoroutineStart.UNDISPATCHED) {
-            window.acquire(DownloadPriority.Low, LIMIT)
+            calls += window.acquire(DownloadPriority.Low, LIMIT)
             third = true
         }
         // a file a screen asks for goes past it at once
@@ -106,7 +124,7 @@ class FileWindowTest {
         val cancelled = launch(start = CoroutineStart.UNDISPATCHED) { window.acquire(DownloadPriority.High, LIMIT) }
         var went = false
         val next = launch(start = CoroutineStart.UNDISPATCHED) {
-            window.acquire(DownloadPriority.Normal, LIMIT)
+            calls += window.acquire(DownloadPriority.Normal, LIMIT)
             went = true
         }
         cancelled.cancel()
@@ -115,7 +133,72 @@ class FileWindowTest {
         assertEquals(true, went)
     }
 
+    @Test
+    fun theBytesOnTheirWayStayWithinWhatTheDcBringsInASecondAndAHalf() = runBlocking {
+        // four parts of 128 kb before any answer told how fast the dc's answers come, the fifth waits
+        acquire(4, bytes = PART)
+        var fifth = false
+        val waiting = launch(start = CoroutineStart.UNDISPATCHED) {
+            calls += window.acquire(DownloadPriority.Normal, LIMIT, PART)
+            fifth = true
+        }
+        assertEquals(INITIAL_FILE_BYTES, window.budget)
+        assertEquals(false, fifth)
+        // the first answer took a second with 128 kb ahead of it: 128 kb/s, so a second and a half are the least, 256 kb
+        now += 1_000
+        release(bytes = PART)
+        assertEquals(MIN_FILE_BYTES, window.budget)
+        yield()
+        assertEquals(false, fifth, "three parts of 128 kb are on their way")
+        // half a second later the next: 256 kb/s over the answers, 384 kb on their way may take a second and a half
+        now += 500
+        release(bytes = PART)
+        assertEquals(384L * 1024, window.budget)
+        waiting.join()
+        assertEquals(true, fifth)
+        // a fast link, 128 kb every 32 ms: 6 mb on their way
+        repeat(3) { release() }
+        now += PACE_WINDOW_MILLIS + 1
+        repeat(20) {
+            acquire(1, bytes = PART)
+            now += 32
+            release(bytes = PART)
+        }
+        assertEquals(6_144_000L, window.budget)
+    }
+
+    @Test
+    fun aPictureGoesPastTheBytesOfOtherFilesAndKeepsItsOwnWithinTheBudget() = runBlocking {
+        // a video's parts took the 512 kb before the first answer
+        acquire(1, bytes = INITIAL_FILE_BYTES.toInt())
+        val order = ArrayList<String>()
+        fun wait(name: String, priority: DownloadPriority, bytes: Int) = launch(start = CoroutineStart.UNDISPATCHED) {
+            calls += window.acquire(priority, LIMIT, bytes)
+            order += name
+        }
+        // the pictures of three tiles go past them, two within the budget, the newest first
+        val pictures = listOf(wait("tile 1", DownloadPriority.High, 200_000), wait("tile 2", DownloadPriority.High, 200_000))
+        assertEquals(listOf("tile 1", "tile 2"), order)
+        val later = listOf(wait("tile 3", DownloadPriority.High, 200_000), wait("video", DownloadPriority.Normal, PART), wait("tile 4", DownloadPriority.High, 200_000))
+        yield()
+        assertEquals(listOf("tile 1", "tile 2"), order)
+        // the video's part ending makes no room for its next one while pictures are on their way
+        release()
+        yield()
+        assertEquals(listOf("tile 1", "tile 2"), order)
+        release(priority = DownloadPriority.High)
+        yield()
+        assertEquals(listOf("tile 1", "tile 2", "tile 4"), order)
+        repeat(3) {
+            release(priority = DownloadPriority.High)
+            yield()
+        }
+        assertEquals(listOf("tile 1", "tile 2", "tile 4", "tile 3", "video"), order)
+        (pictures + later).forEach { it.join() }
+    }
+
     private companion object {
         const val LIMIT = 12
+        const val PART = DOWNLOAD_PART_SIZE
     }
 }
