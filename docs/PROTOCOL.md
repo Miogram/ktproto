@@ -242,7 +242,9 @@ source: https://core.telegram.org/mtproto/service_messages#deferred-connection-c
   0230). past it:
   - a connection that worked before or still receives stays open and is read on, and a second
     connection is dialed beside it; once something comes back on it, the calls of at most 16 kb
-    the server did not confirm move to it under their msg_ids, bigger ones (upload parts) stay. the first one is closed once nothing
+    the server did not confirm move to it under their msg_ids, bigger ones (upload parts) stay. an answer, ack or quick ack
+    of such a call that comes before its copy left, on either connection, is the call's and the copy stays home: telegram
+    answers the session and a msg_id once (journal 0255). the first one is closed once nothing
     came on it for an answer timeout, or 60 s while calls of its own are out; while it still
     receives and the second did not open, another one is tried after the next timeout
   - a connection that never answered, or got nothing since the second one was asked for, is closed. a file session

@@ -1801,6 +1801,31 @@ public class MtProtoSession(
         return pending
     }
 
+    /**
+     * the call queued to go again under its msg_id [messageId] ([requeue]: moved to the connection dialed beside, held after a
+     * stall, asked for again) that the server answered or took before the copy left: it leaves the queue. telegram answers
+     * the session, not the connection, and a msg_id once: an answer dropped here was acknowledged and never came again, and
+     * the call waited for the copy's answer until its connection ended (2.5 min of a tester's catch up)
+     */
+    private fun queuedAgain(messageId: Long): Pending? {
+        val pending = resendSameId.firstOrNull { it.messageId == messageId } ?: return null
+        resendSameId.remove(pending)
+        return pending
+    }
+
+    /** [queuedAgain] for an ack: the server has the call, which waits for its answer instead of going again */
+    private fun takenBeforeResend(messageId: Long): Pending? {
+        val pending = queuedAgain(messageId) ?: return null
+        // the answer comes on a connection that lives; that of one that ended is asked about like [orphan]'s
+        if (pending.connection != connectionId && pending.connection != draining?.connection) {
+            pending.connection = 0
+            pending.sentAt = clock.nowMillis()
+            askOnAnswer = true
+        }
+        sent[messageId] = pending
+        return pending
+    }
+
     private fun forgetEarlier(pending: Pending) {
         val ids = pending.earlierIds ?: return
         ids.forEach { resent.remove(it) }
@@ -2011,7 +2036,7 @@ public class MtProtoSession(
         quickAcks.remove(event.token)
         val now = clock.nowMillis()
         quickAcksSeen = true
-        for (id in wait.messageIds) sent[id]?.acked = true
+        for (id in wait.messageIds) (sent[id] ?: takenBeforeResend(id))?.acked = true
         if ((holding || askOnAnswer) && event.connection == connectionId) onCurrentAnswered()
         delivered.addAndGet(wait.bytes.toLong())
         gettingThroughFlow.value = true
@@ -2278,11 +2303,11 @@ public class MtProtoSession(
             MsgsAck.CONSTRUCTOR_ID -> {
                 val ack = MsgsAck.decode(reader)
                 for (id in ack.msgIds) {
-                    sent[id]?.let {
+                    (sent[id] ?: takenBeforeResend(id))?.let {
                         it.acked = true
                         answeredSomething = true
                     }
-                    containers[id]?.forEach { inner -> sent[inner]?.acked = true }
+                    containers[id]?.forEach { inner -> (sent[inner] ?: takenBeforeResend(inner))?.acked = true }
                 }
             }
             FutureSalts.CONSTRUCTOR_ID -> {
@@ -2321,7 +2346,7 @@ public class MtProtoSession(
     }
 
     private fun onRpcResult(requestId: Long, raw: TlReader) {
-        val pending = sent.remove(requestId) ?: sentEarlier(requestId)
+        val pending = sent.remove(requestId) ?: queuedAgain(requestId) ?: sentEarlier(requestId)
         if (pending == null) {
             val name = cancelled.remove(requestId)
             val hex = requestId.toULong().toString(16)

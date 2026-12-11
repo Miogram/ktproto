@@ -302,6 +302,10 @@ exits with status 1 if anything failed
   normal function not followed, only the wrapper classes followed (`InvokeWebViewCustomMethod`
   with a `query=` in its json named alone, journal 0149); results as their constructor, a
   vector's size, a bool or a class name, never a field
+- `MovedCallAnswerTest`: a call on a connection whose downlink stalls (the server got it and answered) moves to the
+  connection dialed beside, and with the session's one thread held the second connection's pong and then the first
+  connection's quick ack and answer are handed on together, before the copy goes out: the call completes with that answer,
+  no `rpc_result for unknown request`, no copy reaches the server (no cached answer) and the call ran once (journal 0255)
 - `OnPathAttacksTest` (journal 0149): what someone on the network path does with captured,
   withheld or junk frames, through `PathConnection` (records the server's frames, drops them,
   injects its own): a replayed packet neither acknowledged again nor keeping a black-holed
