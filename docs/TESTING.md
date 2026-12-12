@@ -574,7 +574,9 @@ simulated peer
 - `DownloadTest` against `FakeCluster`, which enforces the offset and limit rules of
   `upload.getFile` like the server: `FLOOD_PREMIUM_WAIT_1` on two parts announced once per
   download (`FakeCluster.downloadPartErrors` answers queued errors per offset), a multi-mb file of odd size in 4 parallel parts emitted in
-  order while the first part, failing once and held on the server until another part was answered, is retried, a part
+  order while the first part, failing once and held on the server until another part was answered, is retried, the parts
+  of a download whose coroutines a dispatcher starts newest first (`NewestFirst`) out in the order of the file, the first
+  four of them before the dc's first answer (journal 0256), a part
   answering `-503 Timeout` four times in a row asked
   for again until it comes with every other part fetched once (journal 0144), resume at an unaligned offset and without a size, the
   file moving to another dc mid download (the later parts held on dc 2 until it moved, then all from dc 1), 8 parallel
@@ -633,7 +635,9 @@ simulated peer
   parts go high (the newest first), normal, low, each of the others in their order, and the others wait while a high one
   is on its way; low files keep two calls in flight whatever the window; a cancelled waiter hands its turn on. the bytes on
   their way (journal 0254): four parts of 128 kb before the first answer, the fifth waits; a first answer after 1 s takes the
-  budget to the least, 256 kb, the next half a second later to 384 kb, which lets the fifth go; 128 kb every 32 ms is a
+  budget to the least, 256 kb, the next half a second later to 384 kb, which lets the fifth go; so does a first answer to
+  the last of the four, which counts the 128 kb that came in that second, not the 512 kb that went out before it (journal
+  0256); 128 kb every 32 ms is a
   budget of 6 mb. a picture goes past the 512 kb of a video's part, two pictures of 200 kb within the budget, the newest
   waiting one next, the video's next part only once no picture is on its way
 - `TransferSpeedTest` (journal 0196): a 50 mb file down and up through `LatencyProxy` at 250 ms

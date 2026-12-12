@@ -15,6 +15,7 @@ import cn.ellerotta.ktproto.session.SessionClosedException
 import cn.ellerotta.ktproto.session.TransportErrorException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -196,8 +197,10 @@ public fun TelegramClient.downloadFile(
                     flying.incrementAndGet()
                     flyingBytes.addAndGet(limit.toLong())
                     val asked = System.nanoTime()
+                    // the part runs here until it waits for its place in the dc's window, so the parts take their places in
+                    // the order of the file whatever order the dispatcher would start them in (journal 0256)
                     parts.send(
-                        RequestedPart(partOffset, limit, workers.async {
+                        RequestedPart(partOffset, limit, workers.async(start = CoroutineStart.UNDISPATCHED) {
                             try {
                                 download.part(partOffset, limit, sessions, lanes).also { pace.arrived(it.size, flyingBytes.get(), System.nanoTime() - asked) }
                             } finally {

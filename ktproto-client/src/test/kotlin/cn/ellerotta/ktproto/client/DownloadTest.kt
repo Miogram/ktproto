@@ -28,8 +28,10 @@ import cn.ellerotta.ktproto.testing.FakeCdn
 import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
@@ -39,10 +41,15 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.Closeable
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.LinkedBlockingDeque
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -121,6 +128,28 @@ class DownloadTest {
         // later parts were answered before the retried part 0, which still came out first; each part was answered once
         assertTrue(cluster.downloadedOffsets.first() != 0L)
         assertEquals(parts.size, cluster.downloadedOffsets.size)
+    }
+
+    @Test
+    fun aDownloadsPartsTakeTheirPlacesInTheOrderOfTheFileWhateverOrderTheyStartIn() = test { cluster, client ->
+        // the dc's window lets four parts of 128 kb out before its first answer. a pool that started the parts' coroutines in
+        // another order (here the newest first) put later parts out before the first, which the collector emits before them,
+        // so the start of the file came after them (journal 0256)
+        val size = cluster.fileBytes.size.toLong()
+        val held = (0L until size step DOWNLOAD_PART_SIZE.toLong()).associateWith { CompletableDeferred<Unit>() }
+        cluster.heldDownloadOffsets += held
+        NewestFirst().use { pool ->
+            val download = async(pool) { client.downloadFile(location, dcId = 2, size = size).toList().joined() }
+            try {
+                while (held.size - cluster.heldDownloadOffsets.size < 4) delay(10)
+                assertEquals(List(4) { it.toLong() * DOWNLOAD_PART_SIZE }, (held.keys - cluster.heldDownloadOffsets.keys).sorted())
+                held.values.forEach { it.complete(Unit) }
+                assertContentEquals(cluster.fileBytes, download.await())
+            } finally {
+                // while the pool still runs it, also after a timeout: a download left on a closed pool would never end
+                withContext(NonCancellable) { download.cancelAndJoin() }
+            }
+        }
     }
 
     @Test
@@ -1070,4 +1099,19 @@ class DownloadTest {
         const val BIG_FILE = 12 * 1024 * 1024 + 77_777
         const val HUGE_FILE = 30 * 1024 * 1024 + 77_777
     }
+}
+
+/** a dispatcher of one thread that runs the coroutine dispatched last first, as a busy pool may start coroutines in any order */
+private class NewestFirst : CoroutineDispatcher(), Closeable {
+    private val tasks = LinkedBlockingDeque<Runnable>()
+    private val runner = thread(isDaemon = true, name = "newest first") {
+        try {
+            while (true) tasks.takeLast().run()
+        } catch (_: InterruptedException) {
+        }
+    }
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) = tasks.putLast(block)
+
+    override fun close() = runner.interrupt()
 }

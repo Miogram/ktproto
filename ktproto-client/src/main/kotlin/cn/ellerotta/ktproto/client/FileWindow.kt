@@ -23,9 +23,9 @@ internal class FileWindow(private val now: () -> Long = { System.nanoTime() / 1_
     class Call internal constructor(internal val priority: DownloadPriority, internal val bytes: Int) {
         internal val turn = CompletableDeferred<Unit>()
 
-        // when it went out, and the bytes of the dc's calls on their way then, its own included
+        // when it went out, and the bytes of the dc's answers that had come by then
         internal var sentAt = 0L
-        internal var ahead = 0L
+        internal var deliveredBefore = 0L
     }
 
     private val waiters = ArrayList<Call>()
@@ -46,11 +46,12 @@ internal class FileWindow(private val now: () -> Long = { System.nanoTime() / 1_
     private var cutUntil = 0L
 
     // the answers of about the last [PACE_WINDOW_MILLIS]: when each came and its bytes, and the rate they came at in bytes per
-    // second, -1 before the first
+    // second, -1 before the first; [delivered] counts the bytes of every answer
     private val times = ArrayDeque<Long>()
     private val sizes = ArrayDeque<Int>()
     private var arrived = 0L
     private var rate = -1L
+    private var delivered = 0L
 
     /** the window of the moment, for tests and the log */
     val size: Int @Synchronized get() = window
@@ -130,11 +131,14 @@ internal class FileWindow(private val now: () -> Long = { System.nanoTime() / 1_
     }
 
     // under the lock: the answer of [bytes] to [call] came [at]. the rate is that of the answers of the last moments once they
-    // span [MIN_PACE_SPAN_MILLIS]; before, the bytes that were on their way ahead of the call over the time it took (little's law)
+    // span [MIN_PACE_SPAN_MILLIS]; before, the bytes the answers brought since the call went out, its own included, over the
+    // time it took. not the bytes on their way ahead of it: the dc answers calls that went out together in any order, and
+    // the last of four answered first made the link look four times as fast (journal 0256)
     private fun measure(call: Call, bytes: Int, at: Long) {
         times.addLast(at)
         sizes.addLast(bytes)
         arrived += bytes
+        delivered += bytes
         while (at - times.first() > PACE_WINDOW_MILLIS) {
             times.removeFirst()
             arrived -= sizes.removeFirst()
@@ -142,7 +146,7 @@ internal class FileWindow(private val now: () -> Long = { System.nanoTime() / 1_
         val span = at - times.first()
         rate = when {
             span >= MIN_PACE_SPAN_MILLIS -> (arrived - sizes.first()) * 1_000 / span
-            at > call.sentAt -> call.ahead * 1_000 / (at - call.sentAt)
+            at > call.sentAt -> (delivered - call.deliveredBefore) * 1_000 / (at - call.sentAt)
             else -> rate
         }
     }
@@ -173,7 +177,7 @@ internal class FileWindow(private val now: () -> Long = { System.nanoTime() / 1_
                 DownloadPriority.Normal -> Unit
             }
             next.sentAt = now()
-            next.ahead = inFlightBytes
+            next.deliveredBefore = delivered
             next.turn.complete(Unit)
         }
     }

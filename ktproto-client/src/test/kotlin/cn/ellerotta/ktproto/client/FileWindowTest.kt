@@ -168,6 +168,29 @@ class FileWindowTest {
     }
 
     @Test
+    fun theFirstAnswerTellsTheRateByTheBytesThatCameWhicheverCallTheDcAnsweredFirst() = runBlocking {
+        // four parts of 128 kb went out together and the dc answered the last of them first, after a second: 128 kb came in
+        // that second, not the 512 kb that went out before that call, so the fifth waits
+        acquire(4, bytes = PART)
+        var fifth = false
+        val waiting = launch(start = CoroutineStart.UNDISPATCHED) {
+            calls += window.acquire(DownloadPriority.Normal, LIMIT, PART)
+            fifth = true
+        }
+        now += 1_000
+        window.release(calls.removeAt(calls.lastIndex), LIMIT, bytes = PART)
+        assertEquals(MIN_FILE_BYTES, window.budget)
+        yield()
+        assertEquals(false, fifth, "three parts of 128 kb are on their way")
+        // the next half a second later: 256 kb/s, the fifth goes
+        now += 500
+        release(bytes = PART)
+        assertEquals(384L * 1024, window.budget)
+        waiting.join()
+        assertEquals(true, fifth)
+    }
+
+    @Test
     fun aPictureGoesPastTheBytesOfOtherFilesAndKeepsItsOwnWithinTheBudget() = runBlocking {
         // a video's parts took the 512 kb before the first answer
         acquire(1, bytes = INITIAL_FILE_BYTES.toInt())
