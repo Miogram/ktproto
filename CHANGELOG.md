@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-12
+
 ### Added
 
 - client: `DownloadPriority.Low` for files fetched ahead of a tap (auto-downloads): after every normal file in its dc's queue and window, in 128 kb parts, the low files of a dc keeping two calls in flight together, so little of theirs is on the link ahead of a file a screen asks for (journal 0250)
