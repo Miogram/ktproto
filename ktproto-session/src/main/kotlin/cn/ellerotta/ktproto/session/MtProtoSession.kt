@@ -1688,9 +1688,12 @@ public class MtProtoSession(
             val read = t.bytesRead
             if (read != probeBytes && (!probeFresh || probeAnswered)) {
                 // a long frame is still arriving, or answers to what the session sent are: the connection works and the pong
-                // comes behind them, as behind the parts of four downloads on a slow downlink. pushes alone are no such sign
+                // comes behind them, as behind the parts of four downloads on a slow downlink. pushes alone are no such sign.
+                // looked at again in PROBE_RECHECK_MILLIS, not a whole timeout: a busy downlink brings more by then, while one
+                // answer to a call written before the probe held a tester's stalled uplink for 8 s instead of 4 (journal 0257)
                 probeSentAt = now
                 probeBytes = read
+                probeTimeout = minOf(probeTimeout, PROBE_RECHECK_MILLIS)
                 probeFresh = false
                 probeAnswered = false
             } else if (stall(t, now)) {
@@ -2543,6 +2546,8 @@ public class MtProtoSession(
         const val SMALL_CALL_BYTES = 16 * 1024
         // the slowest uplink the wait for a pong behind payloads the server did not confirm allows for
         const val MIN_UPLINK_BYTES_PER_SECOND = 4 * 1024L
+        // after a probe's wait that saw life on the connection, how soon it is looked at again
+        const val PROBE_RECHECK_MILLIS = 1_000L
         const val FRESH_SECONDS = 250L
         const val SALT_MARGIN_SECONDS = 60L
         // https://core.telegram.org/mtproto/description#message-identifier-msg-id

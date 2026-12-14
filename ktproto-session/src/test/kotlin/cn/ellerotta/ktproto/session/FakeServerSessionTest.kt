@@ -31,6 +31,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -928,6 +929,45 @@ class FakeServerSessionTest {
         assertTrue(!first.closed, "the first connection still receives")
         assertTrue(lines.any { it.startsWith("no pong") && "the uplink stalls" in it }, lines.toString())
         pushing.cancel()
+        session.close()
+    }
+
+    @Test
+    fun anAnswerToAnEarlierCallDoesNotHoldAStallForAWholeTimeout() = test { server ->
+        // a tester's main connection: an answer to a call written before the probe came 7 ms after it, then the uplink
+        // stayed stalled with only a push coming; the probe was given another whole answer timeout and the stall seen
+        // after 8 s (journal 0257)
+        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100)
+        val clock = TestClock()
+        val log = mutableListOf<String>()
+        val configHandler = assertNotNull(server.rpc.handler(GetConfig.CONSTRUCTOR_ID))
+        server.rpc.on(GetConfig.CONSTRUCTOR_ID) { request ->
+            delay(500)
+            with(configHandler) { handle(request) }
+        }
+        val (session, connections) = pathSession(server, config, clock, log)
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        delay(200)
+        val first = connections.single()
+        // the earlier call reaches the server and its ping's pong comes back; its answer is still on its way
+        val earlier = async { session.invoke(GetConfig) }
+        withTimeout(5_000) { while (server.executions[GetConfig.CONSTRUCTOR_ID] == null) delay(20) }
+        delay(100)
+        first.uplinkHeld.value = true
+        val call = async { session.invoke(GetNearestDc) }
+        withTimeout(5_000) { earlier.await() }
+        var advanced = 0L
+        while (connections.size < 2 && advanced < 3 * config.answerTimeoutMillis) {
+            clock.advance(500)
+            advanced += 500
+            delay(100)
+        }
+        assertEquals(server.dcId, withTimeout(5_000) { call.await() }.thisDc)
+        val lines = synchronized(log) { log.toList() }
+        val stall = assertNotNull(lines.firstOrNull { it.startsWith("no pong") }, lines.toString())
+        val waited = stall.removePrefix("no pong ").substringBefore(" ms").toLong()
+        println("stall seen $waited ms after the probe")
+        assertTrue(waited <= config.answerTimeoutMillis + 1_000, stall)
         session.close()
     }
 

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - client: a dc's first answers tell its rate by the bytes its answers brought since a call went out, not by the bytes that went out before it: the dc answers the calls that go out together on several sessions in any order, and the last of four answered first made a link of 200 000 bytes/s look almost four times as fast, so a file put 1 mb on the link and a picture a screen asked for a second later waited 3.2 to 3.9 s behind it instead of about 1.3 s. the parts of a download also take their places in the dc's window in the order of the file whatever order the dispatcher starts their coroutines in, so the first part no longer waits behind later ones before the file shows any progress (journal 0256)
+- session: a connection whose uplink stalls right after an answer to an earlier call arrived is left for a second one about 1 s past the answer timeout, not a whole timeout later: a ping's wait that saw answers or a long frame arriving is looked at again after 1 s, then each second while bytes keep coming, instead of after another full timeout. a tester's main connection waited 8 s with 9 calls on it where 5 s now do; a downlink busy with parts still keeps the pong behind them (journal 0257)
 
 ## [0.6.0] - 2026-12-12
 

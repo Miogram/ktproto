@@ -284,7 +284,8 @@ exits with status 1 if anything failed
   first step (`next connect in 200 ms`, attempts 2 to 6) and the call is answered within 3 s (journal 0210). stalls
   (journal 0224, `PathConnection`: writes return at once and wait while `uplinkHeld`, reads come `late` on the test clock
   or never while `silent`): an uplink stall while pushes keep coming moves the call to a second connection at the 4 s
-  timeout and keeps the first open; with no uplink at all the connection that receives is never closed in 60 s of the
+  timeout and keeps the first open; an answer to a call written before the probe, coming after it, holds the stall
+  seen only one recheck longer: 5 s, not 8 s (journal 0257); with no uplink at all the connection that receives is never closed in 60 s of the
   test clock (at most one beside it) and the call is answered once the uplink is back; a slow but live connection keeps
   the answer of its 20 kb part (sent once) while the small call is answered on the second; after one answer of 10 s the
   next silent connection is left within 16 s; a path that never answers keeps each connection 4, 6, 8 … 16 s and the main
