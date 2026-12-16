@@ -482,7 +482,9 @@ simulated peer
   once, no call held back at the gate), restore from a session file, log out, a session ended elsewhere
   (`FakeCluster.revokeAuthorization`: one `AuthorizationChanged(null)`, user gone from the stored
   session, the keys of both dcs dropped, the other dc no longer answering for the old account,
-  login again on a new key; with `AUTH_KEY_UNREGISTERED` the home key stays), `auth.logOut`
+  login again on a new key; with `AUTH_KEY_UNREGISTERED` the home key stays; with `AUTH_KEY_DUPLICATED` on every call
+  the login ends after the call's run on a newly bound temporary key, while one 406 alone binds a new temporary key,
+  answers the call and keeps the login and the permanent key, journal 0259), `auth.logOut`
   dropping the key of a dc with an import (`FakeCluster` still accepts it there) so another
   account gets its own import, an imported authorization revoked on its dc only (imported again) and
   then everywhere (logged out), rejected key replacement (without pfs), one -404 without pfs keeping the key and the login, a permanent key exchange repeated after two -429s

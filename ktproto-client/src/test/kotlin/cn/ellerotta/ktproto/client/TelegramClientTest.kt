@@ -797,6 +797,43 @@ class TelegramClientTest {
     }
 
     @Test
+    fun authKeyDuplicatedOnceOnATemporaryKeyBindsANewOneAndKeepsTheLogin() = test { cluster ->
+        // a tester was logged out by one 406 that came on a file session's temporary key (dc -2) while the duplicated use was
+        // on the regular one (dc 2), right after every session dialed again: a false alarm of a reconnect race. the
+        // temporary keys go, the call runs again on a new one, and the login and the permanent key stay
+        val storage = InMemorySessionStorage(keepsTemporaryKeys = true)
+        val log = CopyOnWriteArrayList<String>()
+        val client = TelegramClient(config(cluster, storage).copy(logger = ProtocolLogger { log += it }))
+        client.connect()
+        val user = client.login("9996621234")
+        val self = GetUsers(listOf(InputUserSelf))
+        assertEquals(user.id, (client.invoke(self).single() as User).id)
+        val home = assertNotNull(keyId(storage, 2))
+        // the session keeps its bound key for the next one as its event comes, under the test dc's handshake id (10002)
+        val handshake = cluster.dc(2).address.handshakeDcId
+        suspend fun storedKey(): ByteArray? = storage.load()?.temporaryKeys?.get(handshake)?.key
+        val refusedKey = withTimeout(5_000) { var k = storedKey(); while (k == null) { delay(20); k = storedKey() }; k }
+        val events = AuthEvents(this, client)
+        val dc = cluster.dc(2)
+        val answer = assertNotNull(dc.rpc.handler(GetUsers.CONSTRUCTOR_ID))
+        val refused = AtomicInteger()
+        dc.rpc.on(GetUsers.CONSTRUCTOR_ID) { request ->
+            if (refused.getAndIncrement() == 0) FakeAnswer.Error(406, "AUTH_KEY_DUPLICATED") else with(answer) { handle(request) }
+        }
+        val bound = dc.events.count { it == "bound temporary key" }
+        assertEquals(user.id, (client.invoke(self).single() as User).id)
+        assertEquals(2, refused.get())
+        assertEquals(user.id, client.userId)
+        assertEquals(home, keyId(storage, 2), "the permanent key stays")
+        assertEquals(bound + 1, dc.events.count { it == "bound temporary key" }, "the call went again on a newly bound key")
+        withTimeout(5_000) { while (storedKey()?.contentEquals(refusedKey) != false) delay(20) }
+        assertTrue(log.any { it.startsWith("AUTH_KEY_DUPLICATED for GetUsers on the temporary key ") && "of the permanent key ${home.toULong().toString(16)}" in it }, log.toString())
+        assertEquals(emptyList(), events.settle(0))
+        events.stop()
+        client.close()
+    }
+
+    @Test
     fun unregisteredHomeKeyStaysAfterALogoutElsewhere() = test { cluster ->
         val storage = InMemorySessionStorage()
         val client = TelegramClient(config(cluster, storage))

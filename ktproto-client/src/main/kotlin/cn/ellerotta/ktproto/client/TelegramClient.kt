@@ -116,9 +116,10 @@ public sealed interface ClientEvent {
  * and user migrations, once the new dc answered, the home dc) to the right dc, flood waits are waited out (and hold back the
  * other calls of the same method meanwhile, see [ClientConfig.floodWaitThresholdSeconds]), and auth
  * keys are created per dc on demand. a logout error (`401`, e.g. `SESSION_REVOKED`) from the home
- * dc means the session was ended elsewhere, `406 AUTH_KEY_DUPLICATED` that telegram ended it for a
- * second main session at once and the key with it: the client forgets the user and emits
- * [ClientEvent.AuthorizationChanged] with null before the error reaches the caller. one main session
+ * dc means the session was ended elsewhere: the client forgets the user and emits [ClientEvent.AuthorizationChanged] with
+ * null before the error reaches the caller. so does `406 AUTH_KEY_DUPLICATED`, telegram's answer to a login seen over two
+ * connections at once, when it comes again on a newly bound temporary key (or at once without perfect forward secrecy):
+ * the first one on a temporary key drops the dc's temporary keys and runs the call once more. one main session
  * per key and dc runs in the process: a client opening one closes another client's first
  */
 public class TelegramClient(public val config: ClientConfig) {
@@ -440,6 +441,8 @@ public class TelegramClient(public val config: ClientConfig) {
             // seconds as a long: a server's FLOOD_WAIT_2147483647 added to an earlier wait must not wrap below the threshold
             var floodWaited = 0L
             var keyResets = 0
+            // AUTH_KEY_DUPLICATED answers to this call: the first one on a temporary key runs it again on a newly bound one
+            var duplicates = 0
             var reimports = 0
             // the dc of a PHONE_, NETWORK_ or USER_MIGRATE: the home dc once it answered a call
             var newHome: Int? = if (movesHome) dcId else null
@@ -508,7 +511,9 @@ public class TelegramClient(public val config: ClientConfig) {
                     // the gate holds this call, and every other call of the method, until the wait is over
                 } catch (e: RpcException) {
                     if (e.code == 406 && e.errorMessage == AUTH_KEY_DUPLICATED) {
-                        if (!duplicated(target, user, used?.authKeyId) || ++keyResets > 1) throw e
+                        val again = duplicates++ > 0
+                        // the run on a newly bound temporary key is no key reset; one on a new permanent key is
+                        if (!duplicated(target, user, used, function, again) || (again && ++keyResets > 1)) throw e
                     } else if (e.code != 401 || !unauthorized(target, user, e) || ++reimports > 1) {
                         throw e
                     }
@@ -568,19 +573,59 @@ public class TelegramClient(public val config: ClientConfig) {
     }
 
     /**
-     * `406 AUTH_KEY_DUPLICATED` for a call with the key [keyId] of [dcId]: telegram saw the login's main session over two
-     * connections at once and ended the authorization, the key is dead (https://core.telegram.org/api/errors#406-not-acceptable).
-     * on the home dc the login of [user] ends and the home key goes with it; elsewhere that dc's key goes. true if the call
-     * should run again on a new key
+     * `406 AUTH_KEY_DUPLICATED` for [function], made on [session] of [dcId]: telegram saw the login over two connections at once
+     * (https://core.telegram.org/api/errors#406-not-acceptable). with perfect forward secrecy the call went on a temporary key:
+     * the first one drops the dc's temporary keys, its sessions close and bind new ones, and the call runs once more: one
+     * 406 is often a false alarm after a reconnect race, a login ended for good refuses again. the same answer [again]
+     * on the new key, or one on the permanent key itself, means the login ended: on the home dc the login of [user] ends and
+     * the home key goes with it, elsewhere that dc's key goes. true if the call should run again
      */
-    private suspend fun duplicated(dcId: Int, user: Long?, keyId: Long?): Boolean {
+    private suspend fun duplicated(dcId: Int, user: Long?, session: DcSession?, function: TlFunction<*>, again: Boolean): Boolean {
+        val name = function.toString().takeWhile { it.isLetterOrDigit() || it == '_' }
+        val permanent = session?.authKeyId?.let { hexId(it) } ?: "?"
+        val temporary = session?.session?.boundKey()
+        val key = when {
+            !config.perfectForwardSecrecy -> "the permanent key $permanent"
+            temporary == null -> "a temporary key of the permanent key $permanent"
+            else -> "the temporary key ${hexId(temporary.key.id)} (dc ${temporary.handshakeDcId}) of the permanent key $permanent"
+        }
+        if (config.perfectForwardSecrecy && session != null && !again) {
+            log("$AUTH_KEY_DUPLICATED for $name on $key of dc $dcId: its temporary keys go, the call runs once more on a newly bound one")
+            dropTemporaryKeys(dcId, session.authKeyId, temporary?.key?.id)
+            return true
+        }
+        val how = if (again) "again, on $key bound since," else "on $key"
         if (dcId == homeDcId && user != null) {
-            if (loggedOut(user, dropHomeKey = true, reason = AUTH_KEY_DUPLICATED)) log("$AUTH_KEY_DUPLICATED on the home dc: logged out, the key is dropped")
+            if (loggedOut(user, dropHomeKey = true, reason = AUTH_KEY_DUPLICATED)) log("$AUTH_KEY_DUPLICATED for $name $how of the home dc: logged out, the key is dropped")
             return false
         }
-        log("$AUTH_KEY_DUPLICATED on dc $dcId: dropping its key")
-        resetKey(dcId, keyId)
+        log("$AUTH_KEY_DUPLICATED for $name $how of dc $dcId: dropping its key")
+        resetKey(dcId, session?.authKeyId)
         return dcId != homeDcId
+    }
+
+    // temporary keys telegram answered AUTH_KEY_DUPLICATED on: a session that closes with one does not keep it for the next
+    private val refusedTemporaryKeys: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+
+    /**
+     * after `AUTH_KEY_DUPLICATED` on the temporary key [keyId] (null: not known) of the permanent key [permanentKeyId]: the
+     * stored temporary keys of that permanent key go, and the sessions of [dcId] on it close, so each one binds a new key and
+     * starts a new server session. nothing happens when another call did it already and no session uses [keyId] any more
+     */
+    private suspend fun dropTemporaryKeys(dcId: Int, permanentKeyId: Long, keyId: Long?) {
+        val closed = synchronized(lock) {
+            val open = sessions.values.filter { it.dcId == dcId && it.authKeyId == permanentKeyId }
+            val kept = stored.temporaryKeys.values.filter { it.permanentKeyId == permanentKeyId }
+            val keys = (open.mapNotNull { it.session.boundKey()?.key?.id } + kept.map { AuthKey(it.key).id }).toSet()
+            if (keyId != null && keyId !in keys) return
+            refusedTemporaryKeys += keys
+            keyId?.let { refusedTemporaryKeys += it }
+            stored = stored.copy(temporaryKeys = stored.temporaryKeys.filterValues { it.permanentKeyId != permanentKeyId })
+            open.forEach { sessions.remove(it.dcId to it.kind, it) }
+            open
+        }
+        closed.forEach { it.close() }
+        persist()
     }
 
     /**
@@ -1193,6 +1238,8 @@ public class TelegramClient(public val config: ClientConfig) {
             // a permanent key dropped meanwhile (logout, reset) takes its temporary keys along; without a login none are kept
             val current = stored.authKeys[dcSession.dcId]?.let { AuthKey(it).id }
             if (!config.perfectForwardSecrecy || stored.userId == null || current != dcSession.authKeyId || stored.temporaryKeys[key.handshakeDcId] == entry) return@synchronized false
+            // a key telegram refused with AUTH_KEY_DUPLICATED, kept by a session that closed after the refusal
+            if (key.key.id in refusedTemporaryKeys) return@synchronized false
             stored = stored.copy(temporaryKeys = stored.temporaryKeys + (key.handshakeDcId to entry))
             true
         }
@@ -1365,8 +1412,11 @@ public class TelegramClient(public val config: ClientConfig) {
     }
 }
 
-/** `406`: telegram saw a login's main session over two connections at once and ended it with its key (https://core.telegram.org/api/errors#406-not-acceptable) */
+/** `406`: telegram saw a login over two connections at once (https://core.telegram.org/api/errors#406-not-acceptable) */
 internal const val AUTH_KEY_DUPLICATED = "AUTH_KEY_DUPLICATED"
+
+/** an auth key id as the protocol log shows ids */
+private fun hexId(id: Long): String = id.toULong().toString(16)
 
 // how long a config is valid by the server's own `date` and `expires`, so a device clock that differs from the
 // server's neither fetches it again every second nor keeps it for days; a second at least, and a day at most, so a

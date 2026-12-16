@@ -155,8 +155,8 @@ as applying to the method for every caller of the client:
 - a `401` logout error from the home dc while logged in: the session was ended on another
   device, the account was deleted or banned (`SESSION_REVOKED`, `AUTH_KEY_UNREGISTERED`,
   `USER_DEACTIVATED`, ...)
-- `406 AUTH_KEY_DUPLICATED`: telegram saw the login's main session on two connections at once
-  and ended it (see below)
+- `406 AUTH_KEY_DUPLICATED` twice for one call: telegram saw the login on two connections at once.
+  the first one only makes the client bind new temporary keys and run the call again (see below)
 - `forgetLogin()` after a `SESSION_REVOKE` push
 
 the event comes once, before the error reaches the caller, wherever the error shows up first.
@@ -168,11 +168,17 @@ new login.
 
 ## one main session per key
 
-telegram ends a login whose main session talks to the same dc over two connections at once. two
-`TelegramClient`s of one login in one process would do exactly that, so ktproto refuses it: while
-one client has the main session of a key and dc open, another client's call on it throws
+telegram ends a login whose main session talks to the same dc over two connections at once. a main
+session never sends its calls over two connections: when it dials a second connection past a
+stalled one, only a ping goes on the new one until it answers, then the stalled one closes. two
+`TelegramClient`s of one login in one process would talk over two connections, so ktproto refuses
+it: while one client has the main session of a key and dc open, another client's call on it throws
 `MainSessionTakenException`. use one client per login, or close the first before opening the
 second.
+
+with perfect forward secrecy a first `AUTH_KEY_DUPLICATED` drops the dc's temporary keys and runs
+the call again on a newly bound one, since one is often a false alarm after a reconnect race; only the same
+answer on the new key (or one without perfect forward secrecy) ends the login.
 
 a second client that only helps (for example to fetch something for an account the app is not
 showing) can set `ClientConfig.receiveUpdates = false`: its calls go out in
