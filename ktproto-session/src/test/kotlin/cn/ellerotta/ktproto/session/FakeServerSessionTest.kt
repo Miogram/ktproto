@@ -844,9 +844,10 @@ class FakeServerSessionTest {
     }
 
     @Test
-    fun aSlowButLiveConnectionKeepsItsAnswers() = test { server ->
-        // a throttled path: what the first connection receives comes 10 s after its last write. at the answer timeout the
-        // small call goes on a second connection; the part stays on the first, which is read on and brings its answer
+    fun aSlowButLiveConnectionHandsItsCallsToTheSecondOnce() = test { server ->
+        // a throttled path: what the first connection receives comes 10 s after its last write. at the answer timeout a
+        // second connection is dialed; once it answered, the first closes (a main session's calls go over one connection) and
+        // the part goes again on the second under its msg_id, which the server answers from what it kept, not twice
         server.rpc.on(SaveFilePart.CONSTRUCTOR_ID) {
             val w = TlWriter()
             w.writeBool(true)
@@ -866,10 +867,9 @@ class FakeServerSessionTest {
         clock.advance(9_500)
         assertEquals(server.dcId, withTimeout(5_000) { call.await() }.thisDc)
         assertEquals(2, connections.size)
-        assertTrue(part.isActive)
-        clock.advance(500)
+        assertTrue(first.closed)
         assertEquals(true, withTimeout(5_000) { part.await() })
-        assertEquals(1, server.executions[SaveFilePart.CONSTRUCTOR_ID], "the part went out once")
+        assertEquals(1, server.executions[SaveFilePart.CONSTRUCTOR_ID], "the server ran the part once")
         session.close()
     }
 
@@ -926,8 +926,48 @@ class FakeServerSessionTest {
         assertEquals(server.dcId, withTimeout(5_000) { call.await() }.thisDc)
         val lines = synchronized(log) { log.toList() }
         assertEquals(2, connections.size, lines.toString())
-        assertTrue(!first.closed, "the first connection still receives")
+        // a main session sends over one connection: the stalled one closes once the second answered
+        assertTrue(first.closed, "the first connection still open: $lines")
         assertTrue(lines.any { it.startsWith("no pong") && "the uplink stalls" in it }, lines.toString())
+        pushing.cancel()
+        session.close()
+    }
+
+    @Test
+    fun aMainSessionNeverSendsCallsOverTwoConnectionsAtOnce() = test { server ->
+        // a tester's main session dialed a second connection beside a stalled one and sent SetTyping and
+        // updates.getDifference over it while the first still delivered answers, then a third beside the first: telegram
+        // ends a login whose session sends over two connections at once (406 AUTH_KEY_DUPLICATED), as the fake does here
+        server.behaviour.rejectParallelMainSessions = true
+        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100)
+        val clock = TestClock()
+        val log = mutableListOf<String>()
+        val down = AtomicBoolean(false)
+        val (session, connections) = pathSession(server, config, clock, log, uplinkDown = down)
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        delay(200)
+        val first = connections.single()
+        first.uplinkHeld.value = true
+        // the connection dialed beside starts with a held uplink as well, so a call made meanwhile has to wait somewhere
+        down.set(true)
+        val pushing = launch {
+            while (true) {
+                server.push(UpdatesTooLong)
+                delay(100)
+            }
+        }
+        val stalled = async { session.invoke(GetNearestDc) }
+        delay(500)
+        clock.advance(config.answerTimeoutMillis)
+        withTimeout(5_000) { while (synchronized(log) { log.none { "opened beside" in it } }) delay(20) }
+        val later = async { session.invoke(GetNearestDc) }
+        delay(300)
+        connections[1].uplinkHeld.value = false
+        assertEquals(server.dcId, withTimeout(5_000) { stalled.await() }.thisDc)
+        assertEquals(server.dcId, withTimeout(5_000) { later.await() }.thisDc)
+        val lines = synchronized(log) { log.toList() }
+        assertTrue(server.events.none { it.startsWith("parallel main sessions") }, "${server.events} $lines")
+        assertTrue(first.closed, "the stalled connection closes once the second answers: $lines")
         pushing.cancel()
         session.close()
     }

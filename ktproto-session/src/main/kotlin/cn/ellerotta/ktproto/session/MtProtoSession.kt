@@ -1213,7 +1213,7 @@ public class MtProtoSession(
             // the answer proves the key and makes the connection ready without waiting for a call; it also tells the
             // file sessions waiting for a session that got no answer before ([gettingThrough]) and has the server send
             // the answers it holds for the session here
-            if (readyReportOwed || !gettingThroughFlow.value || kept) {
+            if (readyReportOwed || !gettingThroughFlow.value || kept || switching()) {
                 if (bound) probe(event.transport, now) else enqueuePing()
             }
         }
@@ -1293,12 +1293,17 @@ public class MtProtoSession(
     /**
      * the current connection, dialed beside [moveFrom], answered: the small calls the server did not confirm on the old one go
      * on it under their msg_ids, which telegram answers once. parts stay with the old one, whose uplink may still deliver
-     * them, and what the server took is answered on either
+     * them, and what the server took is answered on either. a main session closes the old one instead ([switching])
      */
     private fun moveCalls() {
         val from = moveFrom
         moveFrom = 0
         if (draining?.connection != from) return
+        if (!config.fileSession) {
+            log("connection $connectionId answered: connection $from closes, a main session's calls go over one connection")
+            closeDraining()
+            return
+        }
         val moving = sent.values.filter {
             it.connection == from && it.resend && !it.acked && it !== bindPending && it.body.size <= SMALL_CALL_BYTES
         }.sortedBy { it.messageId }
@@ -1316,6 +1321,14 @@ public class MtProtoSession(
         d.transport.close()
         orphan(d.connection)
     }
+
+    /**
+     * a main session's calls wait while the connection before the current one is still read ([draining]): only pings and
+     * service messages go on the current one until it answered and the other closed ([moveCalls]). telegram ends a login
+     * whose session sends calls over two connections at once (`406 AUTH_KEY_DUPLICATED`,
+     * https://core.telegram.org/api/errors#406-not-acceptable); file sessions on media addresses are exempt and keep both
+     */
+    private fun switching(): Boolean = !config.fileSession && draining != null
 
     /**
      * how long the connection beside may stay quiet: an answer timeout, or twice the dead connection rule while calls are
@@ -1851,12 +1864,28 @@ public class MtProtoSession(
         if (!bound) return flushBind(t, now)
         // while the next temporary key waits for the answers of this one, new messages wait too
         val hold = nextKey != null
+        val switching = switching()
+        // calls moved or held for the current connection wait with the others while the main session switches
+        val resend = !switching
         // a call takes a ping along, which a working connection answers at once
-        if (probeSentAt == 0L && (resendSameId.isNotEmpty() || (!hold && outbox.any { it.function != null }))) {
+        if (probeSentAt == 0L && ((resend && resendSameId.isNotEmpty()) || (!hold && !switching && outbox.any { it.function != null }))) {
             probe(t, now)
         }
-        while ((!hold && outbox.isNotEmpty()) || resendSameId.isNotEmpty() || pendingAcks.isNotEmpty()) {
-            val hasPayload = (!hold && outbox.isNotEmpty()) || resendSameId.isNotEmpty()
+        // the calls of a main session that switches stay in the outbox, in their order, behind nothing
+        val waiting = if (switching && !hold) outbox.filter { it.function != null } else emptyList()
+        if (waiting.isNotEmpty()) outbox.removeAll { it.function != null }
+        try {
+            flushMessages(t, forceAcks, hold, resend)
+        } finally {
+            if (waiting.isNotEmpty()) outbox.addAll(0, waiting)
+        }
+    }
+
+    /** sends the acks and messages of [flush]: none of the outbox while [hold], none of [resendSameId] without [resend] */
+    private suspend fun flushMessages(t: MtProtoTransport, forceAcks: Boolean, hold: Boolean, resend: Boolean) {
+        val now = clock.nowMillis()
+        while ((!hold && outbox.isNotEmpty()) || (resend && resendSameId.isNotEmpty()) || pendingAcks.isNotEmpty()) {
+            val hasPayload = (!hold && outbox.isNotEmpty()) || (resend && resendSameId.isNotEmpty())
             val acksDue = forceAcks || pendingAcks.size >= ACK_THRESHOLD ||
                 (pendingAcks.isNotEmpty() && now - firstAckPendingAt >= config.ackDelayMillis)
             if (!hasPayload && !acksDue) return
@@ -1882,7 +1911,7 @@ public class MtProtoSession(
             }
             // the content messages of the payload, which the server's quick ack covers
             val delivering = ArrayList<Long>()
-            while (resendSameId.isNotEmpty() && fits(resendSameId.first())) {
+            while (resend && resendSameId.isNotEmpty() && fits(resendSameId.first())) {
                 val p = resendSameId.removeFirst()
                 batch += Outgoing(p.messageId, p.seqNo, p.body)
                 size += ITEM_HEADER_BYTES + p.body.size

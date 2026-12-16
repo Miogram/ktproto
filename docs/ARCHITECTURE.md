@@ -97,7 +97,9 @@ a longer frame or answers to the session's own calls still arrive, journal 0230)
 that worked before or still receives keeps being read and the loop dials a second one beside it;
 once that one answers, the small calls the server did not confirm move to it under their msg_ids. the first one is closed
 once it has been quiet for an answer timeout (60 s while calls of its own are out on it); one that
-never answered is closed at once (journal 0224)
+never answered is closed at once (journal 0224). a main session sends its calls over one connection: while the first one
+is read on, the second takes its ping alone, and once it answered the first closes and every call goes on the second;
+telegram ends a login whose session sends calls over two connections at once (`406 AUTH_KEY_DUPLICATED`, journal 0258)
 
 there is no periodic tick: after every batch of events the actor works out the earliest moment
 its timers need it (the ack delay, the resend of an unanswered message, the next ping, the dead

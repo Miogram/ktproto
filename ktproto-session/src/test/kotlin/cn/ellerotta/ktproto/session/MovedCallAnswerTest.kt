@@ -30,14 +30,15 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
 /**
- * a call moved to the connection dialed beside a stalled one goes again under its msg_id, and the server's answer to that
- * msg_id may still come on the first connection before the copy leaves (journal 0255)
+ * a call on a stalled connection of a main session goes again under its msg_id on the connection dialed beside it once that
+ * one answered, and the stalled one closes: the server's answer to that msg_id that was still on its way on the first
+ * connection is the call's, from the server's cache (journal 0255, journal 0258)
  */
 class MovedCallAnswerTest {
     private val random = SecureRandomSource()
 
     @Test
-    fun theAnswerToAMovedCallThatComesOnItsFirstConnectionCompletesIt() = runBlocking {
+    fun theCallOfAStalledConnectionIsAnsweredOnceOverTheConnectionDialedBesideIt() = runBlocking {
         FakeTelegramServer().use { server ->
             withTimeout(60_000) {
                 val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100)
@@ -81,7 +82,7 @@ class MovedCallAnswerTest {
                     withTimeout(5_000) { while (second.buffered() == 0) delay(20) }
                     delay(300)
                     // both downlinks go on while the session's thread is busy: the second connection's pong is handled first,
-                    // which moves the call, then the first connection's answer to the call's msg_id, before the copy leaves
+                    // which closes the first (a main session's calls go over one connection) before its answer is taken
                     val busy = CountDownLatch(1)
                     executor.execute { busy.await() }
                     second.release()
@@ -90,10 +91,9 @@ class MovedCallAnswerTest {
                     assertEquals(server.dcId, withTimeout(5_000) { call.await() }.thisDc)
                     delay(300)
                     val lines = log.toList()
-                    assertTrue(lines.any { "calls moved from connection 1 to connection 2" in it }, lines.toString())
+                    assertTrue(lines.any { "connection 2 answered: connection 1 closes" in it }, lines.toString())
                     assertTrue(lines.none { "unknown request" in it }, lines.toString())
-                    // the answer that came is the call's: no copy went to the server, which would answer it from its cache
-                    assertTrue("duplicate request, cached answer" !in server.events, server.events.toString())
+                    // the server ran the call once; the copy on the second connection got the answer it keeps for the msg_id
                     assertEquals(2, server.executions[GetNearestDc.CONSTRUCTOR_ID])
                 } finally {
                     session.close()

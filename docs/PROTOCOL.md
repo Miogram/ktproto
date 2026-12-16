@@ -247,6 +247,9 @@ source: https://core.telegram.org/mtproto/service_messages#deferred-connection-c
     answers the session and a msg_id once (journal 0255). the first one is closed once nothing
     came on it for an answer timeout, or 60 s while calls of its own are out; while it still
     receives and the second did not open, another one is tried after the next timeout
+    a main session sends its calls over one connection: while the first one is read on, the second takes its ping and
+    service messages alone, and once something came back on it the first closes and every call goes on the second
+    (telegram ends a login whose session sends calls over two connections at once, `406 AUTH_KEY_DUPLICATED`, journal 0258)
   - a connection that never answered, or got nothing since the second one was asked for, is closed. a file session
     does not dial beside a connection that gets nothing at all (the second one would get nothing either through the same
     stalled path and count as a failed media address): a connection that worked waits up to 60 s, then is closed. it is

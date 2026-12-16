@@ -284,10 +284,12 @@ exits with status 1 if anything failed
   first step (`next connect in 200 ms`, attempts 2 to 6) and the call is answered within 3 s (journal 0210). stalls
   (journal 0224, `PathConnection`: writes return at once and wait while `uplinkHeld`, reads come `late` on the test clock
   or never while `silent`): an uplink stall while pushes keep coming moves the call to a second connection at the 4 s
-  timeout and keeps the first open; an answer to a call written before the probe, coming after it, holds the stall
+  timeout, and the main session closes the first once the second answered; with `rejectParallelMainSessions` a call made
+  while the second connection had not answered yet waits for that instead of going over it beside the first, and the fake
+  ends no login (journal 0258); an answer to a call written before the probe, coming after it, holds the stall
   seen only one recheck longer: 5 s, not 8 s (journal 0257); with no uplink at all the connection that receives is never closed in 60 s of the
-  test clock (at most one beside it) and the call is answered once the uplink is back; a slow but live connection keeps
-  the answer of its 20 kb part (sent once) while the small call is answered on the second; after one answer of 10 s the
+  test clock (at most one beside it) and the call is answered once the uplink is back; a slow but live connection is
+  closed once the second answered, its 20 kb part goes again there and the server runs it once (journal 0258); after one answer of 10 s the
   next silent connection is left within 16 s; a path that never answers keeps each connection 4, 6, 8 … 16 s and the main
   session dials again after the fixed first step, a file session (`fileSession`) after 100, 200, 400, 800 ms; quick acks:
   a part the server confirmed is not sent again after the connection drops (its answer comes on the next one, `answer
@@ -303,10 +305,10 @@ exits with status 1 if anything failed
   normal function not followed, only the wrapper classes followed (`InvokeWebViewCustomMethod`
   with a `query=` in its json named alone, journal 0149); results as their constructor, a
   vector's size, a bool or a class name, never a field
-- `MovedCallAnswerTest`: a call on a connection whose downlink stalls (the server got it and answered) moves to the
-  connection dialed beside, and with the session's one thread held the second connection's pong and then the first
-  connection's quick ack and answer are handed on together, before the copy goes out: the call completes with that answer,
-  no `rpc_result for unknown request`, no copy reaches the server (no cached answer) and the call ran once (journal 0255)
+- `MovedCallAnswerTest`: a call on a connection whose downlink stalls (the server got it and answered), with the
+  session's one thread held while the second connection's pong and then the first connection's quick ack and answer come:
+  the main session closes the first once the second answered, the call completes, no `rpc_result for unknown request`,
+  and the server ran it once (journals 0255, 0258)
 - `OnPathAttacksTest` (journal 0149): what someone on the network path does with captured,
   withheld or junk frames, through `PathConnection` (records the server's frames, drops them,
   injects its own): a replayed packet neither acknowledged again nor keeping a black-holed
