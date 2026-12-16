@@ -12,11 +12,11 @@
 
 ## why
 
-the comparison of the update handling with telegram's own apps (owner's report of 24 november 2026, d7, recommendation 6).
+the review of the update handling (owner's report of 24 november 2026, d7, recommendation 6).
 the seen sets started empty with every process, so after a cold start every contact's first `updateShortMessage` cost a
-`updates.getDifference`, although the peer cache had the user on disk with its access hash. telegram android applies a
-short message only if the sender, the forward source, the via bot and every `messageEntityMentionName` user are known and
-not min (`MessagesController`, `missingData`); without the mention check a mention could render without its user
+`updates.getDifference`, although the peer cache had the user on disk with its access hash. a short message is
+safe to apply only if the sender, the forward source, the via bot and every `messageEntityMentionName` user are known and
+not min; without the mention check a mention could render without its user
 
 the cache registers itself so an app that already starts its `PeerCache` with the manager (the documented way) gets it with
 no change; a constructor parameter on the manager was rejected because the cache is made after the manager it follows
@@ -24,7 +24,6 @@ no change; a constructor parameter on the manager was rejected because the cache
 ## based on
 
 - https://core.telegram.org/api/updates#recovering-gaps, https://core.telegram.org/api/min
-- telegram android `MessagesController.processUpdates` (the short message checks, `missingData`)
 
 ## verification
 

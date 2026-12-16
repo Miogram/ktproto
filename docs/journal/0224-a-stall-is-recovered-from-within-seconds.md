@@ -10,7 +10,7 @@
     16 kb, and starts the wait for the probe's pong over
   - transport: `TransportCodec.readFromClient` and `encodeQuickAck`, and `MtProtoTransport.sendQuickAck`, for the server's
     end ([`MtProtoTransport.accept`] reads the client's flag); padded intermediate also takes the bare token of
-    intermediate, as tdlib reads both alike. `DecryptedMessage.quickAckToken` for the fake server
+    intermediate, in case a server sends it. `DecryptedMessage.quickAckToken` for the fake server
 - nothing is sent twice on one connection. the resend timer of 0145 (a message sent again on the same connection when
   nothing was read for 20 s) is gone. when a connection ends, what the server took (quick ack or `msgs_ack`) is not sent
   again: telegram sends its answer on the session's next connection, which gets a ping at once so the server sees the
@@ -79,8 +79,8 @@ test at the time showed 4.45 mbit/s down and 0 up. "if it lags once, it's comple
 - every reconnect sent each 128 kb part again from its first byte, and nothing told what the server already had
 - after a stall the waits grew to 16.3 and 17.4 s (36 s in 0.2.7), and key exchange steps timed out at 15 s six times
   (51 in 0.2.7); once allowed, the exchange took 1.3 s
-- telegram android's tgnet: 4 s connection timeout, 2 s more per timeout up to 16 s, a fixed 1 s redial of the generic
-  connection, quick acks, and a request never sent again on the connection it went out on (its `connectionToken`)
+- what recovers fast: a 4 s connection timeout, 2 s more per timeout up to 16 s, a fixed 1 s redial of the main
+  connection, quick acks, and a request never sent again on the connection it went out on
 
 closing a connection that still receives because writes do not drain does not fix an uplink that carries nothing and
 loses the downlink that works, so a stalled connection is kept as long as it receives; the second connection helps when
@@ -93,8 +93,7 @@ only that connection's flow is stuck (a vpn flow or tcp backing off), and it cos
 - https://core.telegram.org/mtproto/service_messages_about_messages#acknowledgment-of-receipt and
   #request-for-message-status-information (re-send with a new msg_id what the other party did not get)
 - https://www.rfc-editor.org/rfc/rfc6298
-- telegram android tgnet (`ConnectionSocket::checkTimeout`, `Connection::onDisconnectedInternal`, `RequestFlagNeedQuickAck`,
-  `connectionToken`), as summarised in `.qa/tester-1201/PLAN.md` section 3
+- `.qa/tester-1201/PLAN.md` section 3
 
 ## verification
 
@@ -183,6 +182,6 @@ real test dc 2 (`AuthKeyExchangeIT.temporaryKeyIsBound`, obfuscated intermediate
 
 - a 128 kb part the server never confirmed is still sent again from its first byte when its connection ends; smaller
   parts (journal 0227) make that cheaper
-- quick acks were checked against the fake server only; telegram android uses them on every transport, the padded
+- quick acks were checked against the fake server only; the padded
   intermediate form is taken both ways in case a server sends the bare token
 - `deliveredBytes` is not yet what the upload pacing of 0227 measures the uplink by

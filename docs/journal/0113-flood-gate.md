@@ -40,51 +40,11 @@ was answered with its rest. every such call tells the server the client ignores 
 - https://core.telegram.org/api/errors, 420 FLOOD: "the maximum allowed number of attempts to
   invoke the given method with the given input parameters has been exceeded", `FLOOD_WAIT_X`,
   `FLOOD_PREMIUM_WAIT_X`
-- telegram android, `TMessagesProj/jni/tgnet/ConnectionsManager.cpp`, rpc error handling in
-  `onConnectionDataReceived`: by default (no `RequestFlagFailOnServerErrors`) a 420 is not
-  delivered but waited out, with no limit:
-
-  ```
-  } else if (error->error_message.find(slowmodeWait) != std::string::npos) {
-      ...
-      discardResponse = false;
-  }
-  request->premiumFloodWait = isPremiumFloodWait;
-  request->failedByFloodWait = waitTime;
-  request->startTime = 0;
-  request->startTimeMillis = 0;
-  request->minStartTime = (int32_t) (getCurrentTimeMonotonicMillis() / 1000 + waitTime);
-  ```
-
-  `FLOOD_WAIT_X` and `FLOOD_PREMIUM_WAIT_X` set `discardResponse = true` (the caller sees nothing
-  and the request goes again once `currentTime >= request->minStartTime` in `processRequestQueue`);
-  `SLOWMODE_WAIT_X` sets `discardResponse = false`, the error goes to the caller. a wait of 0 or
-  less becomes 2 s there. the wait belongs to the one request (`Request.cpp` keeps
-  `minStartTime` per request), other requests of the method are not held back
-- tdlib, `td/telegram/net/NetQueryDelayer.cpp`, `NetQueryDelayer::delay`: `FLOOD_WAIT_`,
-  `SLOWMODE_WAIT_`, `2FA_CONFIRM_WAIT_`, `TAKEOUT_INIT_DELAY_`, `FLOOD_PREMIUM_WAIT_` give
-  `timeout = clamp(X, 1, 14 * 24 * 60 * 60)`, then
-
-  ```
-  query->total_timeout_ += timeout;
-  ...
-  if (query->total_timeout_ > query->total_timeout_limit_) {
-    ...
-    query->set_error(Status::Error(429, PSLICE() << "Too Many Requests: retry after " << timeout));
-  ```
-
-  with `int32 total_timeout_limit_ = 60;` in `td/telegram/net/NetQuery.h`: the total of 60 s and
-  the 1 s floor are taken from here. the delay is per query too
-  (`td/utils/FloodControlStrict.h` is tdlib's client side "no more than count in each duration"
-  limiter, not a reaction to `FLOOD_WAIT`)
-
-where each client reacts: telegram android in the connection layer for every request
-(`ConnectionsManager::onConnectionDataReceived` → `processRequestQueue`), tdlib in the network
-layer for every query (`NetQueryDelayer`, before the query reaches its manager). ktproto's
-equivalent is `TelegramClient.invokeOn`, which every call goes through (`invoke`, `invokeOn`, file
-parts, `UpdatesManager`); the gate sits there. neither reference client holds back the other
-requests of a method during a wait; the gate does, since the log shows what happens without it
-(NOTES, client decisions, for the key: the method alone, not its parameters or peer)
+- a wait held per request lets a second caller of the same method be sent during the wait and
+  answered with its rest (the log above). the gate sits in `TelegramClient.invokeOn`, which every
+  call goes through (`invoke`, `invokeOn`, file parts, `UpdatesManager`), and holds back every
+  request of the method during a wait; 60 s in total and a 1 s floor are the limits
+  (NOTES, client decisions, for the key: the method alone, not its parameters or peer)
 
 ## verification
 

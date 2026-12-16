@@ -51,16 +51,15 @@ public class FilePart(public val offset: Long, public val bytes: ByteArray, publ
 }
 
 /**
- * download part size while a download is slow: 128 kb, telegram android's part of a big file
- * (`FileLoadOperation.downloadChunkSizeBig`). it divides 1 mb, so every aligned part stays inside one
+ * download part size while a download is slow: 128 kb. it divides 1 mb, so every aligned part stays inside one
  * 1 mb chunk, and it is the range of a cdn file hash. on a slow link a part lands every few seconds
  * instead of every 10 to 40 s with 512 kb parts, which is how often a download's progress can move
  */
 public const val DOWNLOAD_PART_SIZE: Int = 128 * 1024
 
 /**
- * part size of a download whose parts arrive at [FAST_DOWNLOAD_BYTES_PER_SECOND] or more: 512 kb, telegram
- * android's `downloadChunkSizeBig` with its experimental parameters (`FileLoadOperation.updateParams`)
+ * part size of a download whose parts arrive at [FAST_DOWNLOAD_BYTES_PER_SECOND] or more: 512 kb,
+ * four 128 kb parts in one call on a link fast enough to take them
  */
 internal const val LARGE_DOWNLOAD_PART_SIZE: Int = 512 * 1024
 
@@ -101,9 +100,8 @@ internal const val EARLY_PACE_SIZE: Long = 4L * 1024 * 1024
  * the first part is cut to begin exactly at [offset]. a part that fails with a server error
  * (-503 `Timeout`, 5xx) or a transport error is asked for again with a growing delay (up to
  * 10 s) for as long as the flow is collected, unless [retries] limits the failures in a row;
- * flood waits are waited out, also beyond the client's threshold, and not counted. telegram
- * android does the same for its file requests (tgnet's `ConnectionsManager` retries 500 and
- * negative codes without end and waits out `FLOOD_WAIT_X`)
+ * flood waits are waited out, also beyond the client's threshold, and not counted: a file request that the
+ * server failed or asked to wait for is worth repeating, a download has no other way to finish
  *
  * the calls of all downloads from a dc stay within its window ([MAX_FILE_WINDOW] calls, [UNTHROTTLED_PARALLEL_DOWNLOADS]
  * unthrottled). a `FLOOD_WAIT_X` holds every `upload.getFile` of that dc, not of the others, until it is over, halves the
@@ -125,7 +123,7 @@ internal const val EARLY_PACE_SIZE: Long = 4L * 1024 * 1024
  * only a few files download at once from one dc, the rest wait for a slot while their flows are
  * collected: see [setDownloadQueueLimits]. a [DownloadPriority.High] file takes a slot before every
  * [DownloadPriority.Normal] one, a normal one before every [DownloadPriority.Low] one, and one running past the limit asks
- * for no new part until it has a slot again, as telegram android's `FileLoaderPriorityQueue` pauses what falls behind.
+ * for no new part until it has a slot again, so a file that falls behind leaves the slot to the files before it.
  * the parts waiting for the dc's window go in the same order, the high ones newest first, and while a high one is on its way
  * the parts of the others wait: a picture a screen shows goes past the files. a low file (fetched ahead of a tap) asks for
  * [DOWNLOAD_PART_SIZE] parts, also unthrottled, and the low files of a dc keep [LOW_FILE_CALLS] calls in flight together, so
@@ -239,8 +237,7 @@ private val downloadSessions = TelegramClient.Kind.entries.filter { it.download 
 
 /**
  * the parts in flight on each of [count] sessions, those of every download from a dc ([FileWindow.lanes]) or of one upload:
- * a part takes the session with the fewest, the next in turn on a tie, as telegram android picks the upload connection with
- * the fewest parts (`FileUploadOperation`)
+ * a part takes the session with the fewest, the next in turn on a tie, so no session's queue grows while another idles
  */
 internal class Lanes(count: Int) {
     private val load = IntArray(count)
@@ -346,9 +343,8 @@ public const val DEFAULT_SMALL_DOWNLOADS: Int = 5
 public const val DEFAULT_LARGE_DOWNLOADS: Int = 2
 
 /**
- * how soon [downloadFile] gets a slot of its dc's queue and its parts a place in the dc's window: telegram android loads
- * thumbnails and stickers with `FileLoader.PRIORITY_HIGH`, other files with `PRIORITY_NORMAL`, what it fetches ahead with
- * `PRIORITY_LOW`
+ * how soon [downloadFile] gets a slot of its dc's queue and its parts a place in the dc's window: high for what a screen
+ * shows now (thumbnails, stickers), normal for other files, low for what is fetched ahead
  */
 public enum class DownloadPriority {
     /** files in their order of asking */
@@ -374,8 +370,8 @@ internal class DownloadQueues {
 }
 
 /**
- * the files of one queue in the order they get slots, telegram android's `FileLoaderPriorityQueue`: high ones first,
- * the newest of them first (each `PRIORITY_HIGH` load counts its value up), then normal ones in their order of asking, then
+ * the files of one queue in the order they get slots: high ones first,
+ * the newest of them first (each high entry counts a value up), then normal ones in their order of asking, then
  * low ones in theirs. the first [limit] have a slot; the others wait, and one that ran and fell behind waits before its next part
  */
 internal class DownloadQueue(private val limit: () -> Int) {
@@ -418,7 +414,7 @@ internal class DownloadQueue(private val limit: () -> Int) {
 public fun TelegramClient.downloadProfilePhoto(peer: TypeInputPeer, photoId: Long, dcId: Int, big: Boolean = false): Flow<FilePart> =
     downloadFile(InputPeerPhotoFileLocation(big = big, peer = peer, photoId = photoId), dcId)
 
-/** at most this many parts of one file are in flight, and as many by default: telegram android's `maxDownloadRequestsBig` with its experimental parameters */
+/** at most this many parts of one file are in flight, and as many by default: enough to fill a fast link without flooding the dc */
 public const val MAX_PARALLEL_DOWNLOADS: Int = 8
 
 /** a file of a known size up to this comes in one part: 512 kb, which holds most photos at their largest size */

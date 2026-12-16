@@ -821,8 +821,8 @@ public class TelegramClient(public val config: ClientConfig) {
 
     /**
      * the dc options of an `updateDcOptions` (https://core.telegram.org/constructor/updateDcOptions) merged into the addresses
-     * the client dials: those of each dc, kind (media or not) and ip version they name replace the ones known, the others stay
-     * (telegram desktop's `addFromList`); kept with the session. the next dial of those dcs takes them, the next
+     * the client dials: those of each dc, kind (media or not) and ip version they name replace the ones known, the others
+     * stay; kept with the session. the next dial of those dcs takes them, the next
      * `help.getConfig` replaces the list again. [UpdatesManager] hands them on
      */
     internal fun mergeDcOptions(options: List<DcOption>) {
@@ -1065,7 +1065,7 @@ public class TelegramClient(public val config: ClientConfig) {
                 null
             }
             // a bound temporary key of this permanent key for the address dialed first goes on, also one in use by another session
-            // of the dc (telegram android's connections of a dc share its `authKeyTemp`, the media ones `authKeyMediaTemp`); so does
+            // of the dc (the server keeps one temporary key usable by every connection of the dc, a separate one for media addresses); so does
             // one for an address the session moves to later ([TemporaryKeys.boundKey]), a file session leaving the media address
             val resumeKey = if (temporaryKeys == null) null else boundTemporaryKey(key, dialer.address.handshakeDcId)
             val session = MtProtoSession(

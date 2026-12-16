@@ -168,7 +168,7 @@ public sealed interface UpdateEvent {
  *
  * checks the pts, qts and seq of every update pushed by the home dc and of every rpc result that
  * moves them (`Updates`, `messages.affectedMessages` and friends), drops duplicates, waits
- * [gapTimeoutMillis] (1 s, as telegram desktop) for missing updates and then fills the gap with `updates.getDifference` or
+ * [gapTimeoutMillis] (1 s) for missing updates and then fills the gap with `updates.getDifference` or
  * `updates.getChannelDifference`. it also catches up on start, after the server started a new
  * session and after a reconnect of the home dc (which also makes the new connection the one
  * telegram sends updates to). every [stateCheckMillis] plus a random fifth of it (5 min plus
@@ -178,9 +178,9 @@ public sealed interface UpdateEvent {
  * an app wrote; the manager is the storage's one writer
  *
  * each `updates.getDifference` takes its `pts_total_limit` from [ptsTotalLimit], asked with true until the catch up after the
- * start got through (telegram android sends 1000 on mobile data and 5000 on wifi for that one), null for telegram's own. a
- * `differenceTooLong` right after another waits before the next request, 1 s doubling to 60 s (telegram ios'
- * `consecutiveResetDelay`). a short message counts as complete when every user it names, mentions by name included, came
+ * start got through (1000 suits mobile data, 5000 wifi), null for telegram's own. a
+ * `differenceTooLong` right after another waits before the next request, 1 s doubling to 60 s. a short message counts as
+ * complete when every user it names, mentions by name included, came
  * with an update or result or is kept by the [PeerCache] started with this manager
  *
  * the updates of a result are delivered like pushed ones: the sends that answer `Updates`
@@ -544,7 +544,7 @@ public class UpdatesManager(
                 if (known) {
                     needDifference = true
                     // pushes of an open channel lost with the old connection: its poll comes right after the common difference, not
-                    // after the timeout telegram gave last (telegram android loads the open chat's difference on a reconnect too)
+                    // after the timeout telegram gave last (the open chat is what the user looks at)
                     polled.keys.forEach {
                         polled[it] = now()
                         catchUp(it)
@@ -1013,8 +1013,7 @@ public class UpdatesManager(
      * queues the channel of [update] for `updates.getChannelDifference`; false if it cannot be fetched (no access hash). a
      * channel without a pts is not started at the update's: that is telegram's current pts, a difference from it is empty and
      * skips what the channel missed without a word. a [UpdateEvent.ChannelResync] asks the app to reload it instead, and the
-     * dialog's pts ([rememberChannel]) starts it (telegram android's `loadUnknownChannel`, ios' reset with
-     * `messages.getPeerDialogs`)
+     * dialog's pts ([rememberChannel]) starts it (`messages.getPeerDialogs` gives it)
      */
     private fun channelTooLong(update: UpdateChannelTooLong): Boolean {
         val id = update.channelId
@@ -1056,7 +1055,7 @@ public class UpdatesManager(
     /**
      * a short message is applied only if every user and chat it names (sender, chat, forward source, via bot, mentions by
      * name) was seen before; otherwise it is incomplete and the difference brings it with them
-     * (https://core.telegram.org/api/updates#recovering-gaps, telegram android's `missingData`)
+     * (https://core.telegram.org/api/updates#recovering-gaps)
      */
     private fun short(message: Message, pts: Int, count: Int) {
         val mentioned = message.entities.orEmpty().filterIsInstance<MessageEntityMentionName>().map { PeerUser(it.userId) }
@@ -1203,7 +1202,7 @@ public class UpdatesManager(
 
     private fun accept(update: TypeUpdate, users: List<TypeUser>, chats: List<TypeChat>) {
         see(users, chats)
-        // telegram moved a dc: the client dials the new addresses next (telegram desktop's `addFromList`, android's `updateDcSettings`)
+        // telegram moved a dc: the client dials the new addresses next
         if (update is UpdateDcOptions) client.mergeDcOptions(update.dcOptions)
         outUpdates += update
         users.forEach { user -> userId(user)?.let { outUsers[it] = user } }

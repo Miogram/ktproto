@@ -624,7 +624,7 @@ class FakeServerSessionTest {
         val started = System.nanoTime()
         assertEquals(server.dcId, withTimeout(10_000) { session.invoke(GetNearestDc) }.thisDc)
         val millis = (System.nanoTime() - started) / 1_000_000
-        // telegram android dials again a second after such a connection; growing waits would be 0.2 + 0.4 + 0.8 + 1.6 + 3.2 s
+        // the session dials again a second after such a connection; growing waits would be 0.2 + 0.4 + 0.8 + 1.6 + 3.2 s
         assertTrue(millis < 3_000, "answered $millis ms after the start")
         val waits = synchronized(log) { log.filter { it.startsWith("next connect in") } }
         assertEquals(List(5) { "next connect in 200 ms, attempt ${it + 2}" }, waits)
@@ -1141,9 +1141,9 @@ class FakeServerSessionTest {
     fun aPathThatNeverAnswersIsDialedAgainAfterAFixedSecondByTheMainSession() = test { server ->
         val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100, maxReconnectDelayMillis = 800)
         val (waits, timeouts) = neverAnswered(server, config)
-        // the floor, 2 s more after each connection that got no answer, at most 16 s (telegram android's 4 to 16 s)
+        // the floor, 2 s more after each connection that got no answer, at most 16 s
         assertEquals(listOf(4_000L, 6_000L, 8_000L, 10_000L, 12_000L, 14_000L, 16_000L, 16_000L), timeouts)
-        // the main session dials again after the fixed first step, like telegram android's generic connection: a growing
+        // the main session dials again after the fixed first step: a growing
         // wait left a tester's client waiting 16 to 36 s after the radio came back
         assertTrue(waits.all { waitMillis(it) == 100L }, waits.toString())
     }

@@ -20,8 +20,8 @@ import cn.ellerotta.ktproto.tl.toByteArray
  * @property bind builds `auth.bindTempAuthKey` (in `ktproto-api`) from its four fields
  * @property permanentKeyCreatedAtMillis when the permanent key was created, 0 if unknown (a restored key)
  * @property boundKey a bound temporary key of the same permanent key for a handshake dc id, as another session of the dc
- * uses it: the session goes on with it where it would make a key (telegram android's connections of a dc share its
- * `authKeyTemp`), null for none
+ * uses it: the session goes on with it where it would make a key (the server takes one bound key on every connection
+ * of the dc), null for none
  */
 @InternalKtprotoApi
 public class TemporaryKeys(

@@ -12,10 +12,10 @@
 
 ## why
 
-the comparison of the update handling with telegram's own apps (owner's report of 24 november 2026, d11, recommendation 9):
+the review of the update handling (owner's report of 24 november 2026, d11, recommendation 9):
 the client learned dc addresses from `help.getConfig` (at start, when it expires, after `MTPROTO_CLUSTER_INVALID`) and from
-a push's `DC_UPDATE` only, and ignored `updateDcOptions`, which telegram sends when it moves a dc. telegram desktop merges
-it (`dcOptions().addFromList`), android fetches the config again (`updateDcSettings`). merging needs no request and keeps
+a push's `DC_UPDATE` only, and ignored `updateDcOptions`, which telegram sends when it moves a dc. the update itself carries
+the new addresses. merging needs no request and keeps
 the addresses telegram did not name; the next `help.getConfig` replaces the list as before
 
 the hook sits in the updates manager because the manager decodes the updates; a client without one (an app that reads
@@ -24,8 +24,6 @@ the hook sits in the updates manager because the manager decodes the updates; a 
 ## based on
 
 - https://core.telegram.org/constructor/updateDcOptions, https://core.telegram.org/api/datacenter
-- telegram desktop `api_updates.cpp` (`mtpc_updateDcOptions` → `dcOptions().addFromList`), telegram android
-  `MessagesController` (`updateDcOptions` → `updateDcSettings`)
 
 ## verification
 

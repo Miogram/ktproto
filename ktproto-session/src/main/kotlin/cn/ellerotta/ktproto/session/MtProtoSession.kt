@@ -123,7 +123,7 @@ public data class SessionConfig(
 /**
  * a bound temporary key with its salts, taken from a session ([MtProtoSession.boundKey]) so the
  * next session of the same permanent key goes on with it instead of a new key exchange, also after
- * a restart when the client stores it (telegram android keeps its `authKeyTemp` the same way)
+ * a restart when the client stores it
  *
  * @property handshakeDcId the dc id of `p_q_inner_data_temp_dc` it was made with: negative for media addresses
  * @property expiresAtMillis local time at which the server forgets it
@@ -571,7 +571,7 @@ public class MtProtoSession(
     /**
      * the network may be back, e.g. the default network gained internet again: a reconnect wait
      * ends now, an open connection stays and the backoff goes on growing if the attempt fails
-     * (like telegram android's `setNetworkAvailable`, which connects only what waits). only a call
+     * (only what waits is connected). only a call
      * during the failed attempt or the wait after it counts, and the attempt it starts comes at least
      * [SessionConfig.reconnectDelayMillis] after the one before
      */
@@ -636,7 +636,7 @@ public class MtProtoSession(
                         wake.tryReceive()
                     } else if (!worked && unansweredConnection == id) {
                         // the session ended it after a call's ping got no answer. the main session dials again after a fixed
-                        // second like telegram android's generic connection (a growing wait left it waiting 16 to 36 s after
+                        // second (a growing wait left it waiting 16 to 36 s after
                         // the radio came back); file sessions back off, so the many of a throttled dc do not all dial
                         backoff = if (config.fileSession) pause(backoff) else pauseAfterSilence()
                     } else if (!worked && current.transport.bytesRead == 0L) {
@@ -905,8 +905,8 @@ public class MtProtoSession(
      * the wait after a connection that connected and ended before a single byte came back: [SessionConfig.reconnectDelayMillis],
      * and the backoff starts over, which it returns. a vpn that takes every tcp connect on the phone and ends some of them
      * when its upstream fails does that to a share of all connections, and the next one mostly works: a growing wait would
-     * leave the session waiting 16 or 30 s for nothing. telegram android dials again after a fixed second after such a
-     * connection (`Connection::onDisconnectedInternal`, `reconnectTimer->setTimeout(1000)`), and the dialer tries the next
+     * leave the session waiting 16 or 30 s for nothing, so the session dials again after a fixed second after such a
+     * connection, and the dialer tries the next
      * address first. a connect that fails, a connection that got bytes but never a message that decrypted (junk, -404) and
      * one the session ended because a call got no answer still back off ([pause])
      */
@@ -984,8 +984,8 @@ public class MtProtoSession(
 
     /**
      * the key in use was made for the other kind of address (media or regular) than the one just
-     * dialed: telegram keeps the temporary keys of media addresses apart (`authKeyMediaTemp` in
-     * telegram android's `Datacenter`), so the address gets a key of its own or the one bound there already
+     * dialed: telegram keeps the temporary keys of media addresses apart, so the address gets a key
+     * of its own or the one bound there already
      */
     private fun madeForOtherAddress(keys: TemporaryKeys): Boolean {
         val made = temporaryDcId
@@ -1738,7 +1738,7 @@ public class MtProtoSession(
                 return
             }
         }
-        // like telegram android's tgnet, nothing is sent again on the connection it went out on: tcp loses no bytes on a
+        // nothing is sent again on the connection it went out on: tcp loses no bytes on a
         // connection that lives, and a copy of a part only waited behind the first on a choked uplink (four copies of each
         // 128 kb part in a tester's log). what the server took ([Pending.acked]) on a connection that ended since is not sent
         // again while its answer may still come, which after a stall waits in the tunnel behind everything written before it:
@@ -2162,7 +2162,7 @@ public class MtProtoSession(
 
     /**
      * the msg_id window of https://core.telegram.org/mtproto/description#message-identifier-msg-id for the
-     * outer message, once the clock is synced. like tdlib's `AuthData::check_packet` a later server time
+     * outer message, once the clock is synced. a later server time
      * moves the clock forward first, so a message from the future is taken and only one older than
      * [MAX_PAST_SECONDS] is refused; RecentIds still drops its replays
      */

@@ -47,27 +47,17 @@ runs in the layer saved with the key (the old-layer constructors of 0247 and 024
 `InvokeWithLayer > InitConnection > GetFile` followed by bare `GetFile` parts and no such error. 0247 brought the error,
 ktproto main up to b99a528 has it
 
-### what other clients do
-
-read from the sources (Telegram Android `TMessagesProj/jni/tgnet` `ConnectionsManager.cpp`, `Request.cpp`,
-`Datacenter.cpp`; tdlib `td/telegram/net/Session.cpp`, `td/mtproto/AuthData.h`, `AuthKey.h`, `CryptoStorer.h`; Telegram
-Desktop `mtproto/session_private.cpp`, `session.cpp`, `details/mtproto_dcenter.cpp`, `mtp_instance.cpp`), master
-branches of 6 december 2026:
+### the rule
 
 | | what carries initConnection | when it counts as done | what makes it needed again | `CONNECTION_LAYER_INVALID` / `CONNECTION_NOT_INITED` |
 |---|---|---|---|---|
-| android (tgnet) | every request (`wrapInLayer`, `needInitRequest`) while the dc's `lastInitVersion` (media: `lastInitMediaVersion`) is not the app's version | the first answer that is no error to a request that carried it (`isInitRequest`), saved with the config | a new temporary key, a new app version (how an update moves users to its layer), the system language, the proxy secret | nothing of its own |
-| android (opt-in engine, `SharedConfig.mtprotoRustEngine`) | the engine itself, from a hash of version, layer, language, proxy and more (`engineFillEnvironment`); it is prebuilt, its source is not in the repository | not readable | a changed hash, sent with a `help.getConfig` | not readable |
-| tdlib | every query, the header (`invokeWithLayer(initConnection(...))`) put in front by `CryptoStorer` while `need_header()` | the first `rpc_result` that is no error (`on_api_response`), and only once logged in; the header goes on for 3 s more | a new key | `on_connection_not_inited`: the header again, the error made a 500, which resends the query |
-| desktop | every request while `!connectionInited()` | the first `rpc_result` that is no error (`notifyConnectionInited`) | a new temporary key, a destroyed key, new options (`prepareReInitConnection`) | `setConnectionNotInited`, the request sent again with the layer |
 | ktproto 0.5.1 to b99a528 | the first call; the others in `invokeWithLayer` alone until its answer | the answer to that one call | a new session, key or binding, an old-layer reset | `CONNECTION_NOT_INITED` sent once more, `CONNECTION_LAYER_INVALID` to the caller |
 | ktproto now | every call until done | the first answer that is no error to a call that carried it | a new session, key or binding, an old-layer reset, either error | init again, the call sent once more |
 
-all three wrap every request until an answer that is no error, which is what the session does now. ktproto stays more
-careful than android about when it is needed: every new session (each process start, each new connection's session)
-sends it again, where android keeps the dc's state across restarts. tdlib's 3 s after the first answer and its header
-before login are not taken: a call that leaves after the answer arrived goes after `initConnection` ran, and the one
-resend with `initConnection` covers a server that still says otherwise
+every call is wrapped until an answer that is no error, so no call can reach the server before the connection is
+initialized. every new session (each process start, each new connection's session) sends it again. a call that leaves
+after the answer arrived goes after `initConnection` ran, and the one resend with `initConnection` covers a server that
+still says otherwise
 
 ## based on
 

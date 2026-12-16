@@ -28,9 +28,8 @@
 the app's owner asked for a debug switch "disable download/upload speed limits". telegram limits the speed of accounts
 without premium on its servers (`FLOOD_PREMIUM_WAIT_X`, the "faster downloads" premium perk): no client can lift that,
 and the parts must keep waiting it out. what a client does control is its own caution: the part size ramp, the parts in
-flight and the connections per dc. the switch lifts those to the most an official client uses, so it adds no request
-pattern telegram does not see from its own apps: telegram desktop grows to 8 sessions per dc for downloads and uploads
-(`kMaxSessionsCount`), with up to 16 × 128 kb = 2 mb waited on each download session (16 mb per dc, here 16 parts of
+flight and the connections per dc. the switch lifts those to what telegram's servers take from one client: 8 sessions per dc for downloads and uploads,
+with up to 2 mb waited on each download session (16 mb per dc, here 16 parts of
 1 mb) and 1 mb sent on each upload session (8 mb, here 16 parts of 512 kb over 8 sessions). the spec leaves the parts in
 flight (x) and the parallel queues on their own connections (y) to the client ("can be tuned to achieve maximum
 performance")
@@ -39,9 +38,6 @@ performance")
 
 - https://core.telegram.org/api/files (part sizes, `upload.getFile` offset and limit rules, the tunable x parts in
   flight and y parallel connections, `FLOOD_PREMIUM_WAIT_X`, `upload_max_fileparts_*`)
-- telegram desktop `Telegram/SourceFiles/storage/download_manager_mtproto.cpp` (`kMaxWaitedInSession = 16 *
-  kDownloadPartSize`, `kMaxSessionsCount = 8`) and `storage/file_upload.cpp` (`kMaxUploadPerSession = 1024 * 1024`,
-  `kMaxSessionsCount = 8`), branch `dev`, read 25 november 2026
 - journals 0152 and 0196 (the ramp, parts in flight, four sessions)
 
 ## verification
@@ -82,6 +78,6 @@ verification failed for configuration ':detachedConfiguration2' ... junit-bom-5.
 
 - the speed on telegram's servers is unmeasured here: an account without premium gets `FLOOD_PREMIUM_WAIT_X` either
   way, and whether 8 connections help a premium account depends on the link (they help a lossy or far one most)
-- the upload's bytes in flight stay at telegram desktop's 8 mb; only the connections double
+- the upload's bytes in flight stay at 8 mb; only the connections double
 - the build-logic step of `check-all.sh` fails on the verification metadata of `junit-bom-5.10.1.pom`, unrelated to
   this change

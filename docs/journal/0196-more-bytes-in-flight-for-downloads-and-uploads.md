@@ -59,14 +59,9 @@ first, on the owner's pixel 10 pro (cellular through a vpn, miogram 0.2.4-86ba5a
   0.39 s by the line above, 0.64 mb/s, under the 1 mb/s that brings 512 kb parts, so a video on
   this link streamed at about 0.64 mb/s and never got larger parts
 
-telegram android (`FileLoadOperation.java`, `FileUploadOperation.java`, master of november 2026):
-downloads of a big file use 128 kb parts (512 kb with its experimental parameters) and, with its
-download byte budget, 2 mb in flight over 2 connections (premium: 16 mb over 8 connections,
-`ConnectionsManager.DownloadConnectionsCount`); uploads of a big file use 512 kb parts with 8 mb in
-flight (`maxUploadingKBytes`) over 4 upload connections (premium 8), each part on the connection
-with the fewest parts in flight. tdlib also uploads over several sessions. so 8 mb in flight is
-between its download budgets and equal to its upload budget, and four sessions each stay below its
-premium connection counts
+8 mb in flight over four sessions, each part on the session with the fewest in flight, keeps a fast link busy and
+stays within what telegram's servers take from one client (https://core.telegram.org/api/files leaves the parts in
+flight and the parallel connections to the client)
 
 model, `throughput = bytes in flight / (0.37 s + bytes in flight / 11 mb/s)`:
 
@@ -88,10 +83,6 @@ deadline
   inside one 1 mb chunk), https://core.telegram.org/api/files#uploading-files (512 kb parts, big
   files above 10 mb with `upload.saveBigFilePart`)
 - https://core.telegram.org/cdn (hashes per 128 kb)
-- telegram android `TMessagesProj/src/main/java/org/telegram/messenger/FileLoadOperation.java`
-  (`updateParams`, `updateDownloadByteBudget`), `FileUploadOperation.java` (`maxUploadingKBytes`,
-  `uploadConnectionsCount`, the connection with the fewest parts), `tgnet/ConnectionsManager.java`
-  (`DownloadConnectionsCount`, `UploadConnectionsCountPremium`)
 
 ## verification
 
@@ -135,9 +126,9 @@ against this library. not run: `./gradlew build`, `scripts/check-all.sh`
 - the phone's next log: the app's "download done" and "upload done" lines now tell the speed, the
   part sizes and the parts in flight (miogram journal 0863)
 - the server could cap a connection rather than the link; a protocol log that names the session
-  of each result would tell. more sessions (telegram android's premium 8) only if it does
+  of each result would tell. more sessions (8) only if it does
 - `rpc_drop_answer` for the parts of a closed stream: after a seek up to 4 mb of the old position
   are still on their way on the connections (about 0.36 s at 11 mb/s)
 - uploads still do not resume: a stopped upload starts again with a new file id
-- premium accounts could take a larger budget, as telegram android's 16 mb; the library does not
+- premium accounts could take a larger budget (16 mb); the library does not
   know whether the account is premium

@@ -8,7 +8,7 @@
   domain (fake tls)
 - `MtProtoTransport.connect(..., dcId)`: through an mtproxy the obfuscation init carries the
   handshake dc id and its keys are hashed with the secret; `dd` and `ee` use padded intermediate;
-  `ee` wraps everything in fake tls (`FakeTlsConnection`: telegram android's client hello with
+  `ee` wraps everything in fake tls (`FakeTlsConnection`: the client hello of a common tls client with
   grease, x25519 and ml-kem shaped keys and ech, signed with hmac-sha256 and the time, the server
   answer checked, records of at most 2878 bytes). through socks5 the handshake (no auth or
   username/password, `CONNECT` by ip or name) comes before the mtproto transport
@@ -29,7 +29,6 @@ secret and nothing used it
 - https://core.telegram.org/mtproto/mtproto-transports#transport-obfuscation
 - https://core.telegram.org/api/links#proxy-links
 - https://www.rfc-editor.org/rfc/rfc1928, https://www.rfc-editor.org/rfc/rfc1929
-- telegram android `tgnet/ConnectionSocket.cpp`, `TLSHello.cpp`, `Connection.cpp`
 
 ## verification
 

@@ -23,7 +23,7 @@
 
 ## why
 
-secret chats, step 5 of the contract: official clients require pfs ("your client must support
+secret chats, step 5 of the contract: telegram requires pfs ("your client must support
 forward secrecy in secret chats to be compatible")
 
 ## based on

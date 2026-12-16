@@ -8,8 +8,8 @@ import javax.crypto.spec.SecretKeySpec
 
 /**
  * the fake tls of mtproxy `ee` secrets: a tls 1.3 client hello signed with the secret's key, the
- * server's answer checked against it, then every byte inside tls application data records. built
- * like telegram android's (`TLSHello.cpp`, `ConnectionSocket.cpp` in DrKLO/Telegram's `tgnet`)
+ * server's answer checked against it, then every byte inside tls application data records. the
+ * hello is shaped like that of a common tls client, so the connection looks like ordinary https
  */
 internal class FakeTlsConnection private constructor(private val inner: Connection) : Connection {
     private var first = true
@@ -91,7 +91,7 @@ internal class FakeTlsConnection private constructor(private val inner: Connecti
             return mac.doFinal(data)
         }
 
-        /** the client hello telegram android sends (`TLSHello::getDefault`), its random field zero */
+        /** the client hello sent to the proxy, its random field zero */
         internal fun clientHello(domain: String, random: RandomSource): ByteArray {
             val grease = greaseValues(random)
             val name = domain.toByteArray(Charsets.UTF_8).let { if (it.size > 253) it.copyOf(253) else it }

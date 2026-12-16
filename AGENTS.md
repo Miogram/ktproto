@@ -196,8 +196,8 @@ every change updates, in the same commit:
   in `check` fails on it (journal 0233); the app's lint does not see these modules
 - the auth key page and the schema disagree on `string` vs `bytes` and on `Server_DH_Params`;
   the schema wins (NOTES, "spec discrepancies")
-- the test dc addresses and test rsa key are not on core.telegram.org; they come from tdlib and
-  are documented in NOTES
+- the test dc addresses and test rsa key are not on core.telegram.org; they are shown on my.telegram.org and
+  documented in NOTES
 - telegram does not let accounts log in on the test servers (journal 0017, NOTES "blockers");
   `ClientIT.loginMessagesAndFiles` is skipped for that reason. do not "fix" it by changing the
   code logic, it is a server side limit. logged-in paths are proven against `FakeCluster`

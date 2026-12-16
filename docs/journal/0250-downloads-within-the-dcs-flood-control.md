@@ -47,7 +47,6 @@ normal files, 65 to 70 at once, ahead of the album's own sizes
 - https://core.telegram.org/api/errors#420-flood: `FLOOD_WAIT_X`, wait before the method may be called again
 - https://core.telegram.org/api/files#downloading-files: `limit` divisible by 4 kb, 1 mb divisible by `limit`, the range
   within one 1 mb chunk; a 512 kb call at offset 0 fits
-- telegram android's `FileLoader` priorities (`PRIORITY_HIGH`, `PRIORITY_NORMAL`, `PRIORITY_LOW` for preloads)
 
 ## verification
 

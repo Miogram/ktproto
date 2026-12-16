@@ -16,7 +16,7 @@ import cn.ellerotta.ktproto.transport.TransportOptions
  * @property dcs addresses for the first connection; replaced by `help.getConfig` later
  * @property defaultDcId dc used when no session is stored
  * @property floodWaitThresholdSeconds flood waits (`FLOOD_WAIT_X`, `FLOOD_PREMIUM_WAIT_X`) a call
- *   waits out in total before the error goes to its caller, like tdlib's 60 s; after such an error
+ *   waits out in total before the error goes to its caller (60 s by default); after such an error
  *   every call of the same method waits until the wait is over (or fails at once when the rest is
  *   over this) instead of being sent. `SLOWMODE_WAIT_X` always goes to the caller
  * @property perfectForwardSecrecy encrypt with temporary keys bound to the stored permanent keys,

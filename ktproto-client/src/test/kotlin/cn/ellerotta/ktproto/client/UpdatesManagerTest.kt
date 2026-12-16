@@ -1026,7 +1026,7 @@ class UpdatesManagerTest {
                 assertEquals(listOf("short"), h.texts(1))
                 h.quiet(800)
                 assertEquals(asked, cluster.updates.differenceRequests.size, "a getDifference for a user the peer cache knows")
-                // a mention of a user nobody saw makes a short message incomplete (telegram android's missingData)
+                // a mention of a user nobody saw makes a short message incomplete
                 h.updates.message(7, "hi you", entities = listOf(MessageEntityMentionName(0, 2, 9)))
                 assertEquals(listOf("hi you"), h.texts(1))
                 assertEquals(asked + 1, cluster.updates.differenceRequests.size)
@@ -1075,7 +1075,7 @@ class UpdatesManagerTest {
             assertEquals(3, events.count { it == UpdateEvent.Resync }, events.toString())
             val times = h.updates.differenceTimes.toList()
             assertEquals(4, times.size, "$times")
-            // the first too long is followed at once, the next ones after 1 s and 2 s (telegram ios' consecutiveResetDelay)
+            // the first too long is followed at once, the next ones after 1 s and 2 s
             assertEquals(
                 listOf("(2 in a row): the next request in 1 s", "(3 in a row): the next request in 2 s"),
                 lines.filter { "difference too long again" in it }.map { it.substringAfter("again ") },

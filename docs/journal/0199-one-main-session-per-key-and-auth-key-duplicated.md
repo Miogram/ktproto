@@ -46,17 +46,14 @@ for dc -2, dialed dc 2: making one for it" 30 times, "for dc 2, dialed dc -2" 23
 connect (`198.18.0.1`, `fc00::1`) and black-holes some, "sent nothing on the last connection, trying the next address
 first" moves a session on, and a file session on a regular address is a second session talking to the main dc. the main
 session went over ipv6 and ipv4 in turns, and a vpn may send the two out different ways, so file sessions on the other
-ip version than the main session's are the key in two places. telegram android's download connections take the
-download addresses of a dc whenever it has some (`Connection::connect`, `getCurrentAddress(TcpAddressFlagDownload)`) and
-every connection of an account one ip version (`lastProtocolIsIpv6`)
+ip version than the main session's are the key in two places. download connections belong on the
+download addresses of a dc whenever it has some, and every connection of an account on one ip version
 
 ## based on
 
 - https://core.telegram.org/api/errors#406-not-acceptable
 - https://core.telegram.org/api/files (media dcs for file transfers)
 - https://core.telegram.org/constructor/dcOption (`media_only`, `ipv6`)
-- telegram android's tgnet `Connection.cpp` (address choice of download connections), `Datacenter.cpp` (`getAuthKey`,
-  `authKeyMediaTemp`), `ConnectionsManager.cpp` (`AUTH_KEY_DUPLICATED` drops the dc's keys before a login)
 
 ## verification
 

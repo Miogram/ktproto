@@ -31,15 +31,12 @@ said media loads very slowly. his protocol log (`/tmp/medialog/protocol-log.txt`
 
 0199's reason stays: the main session and its file sessions in one ip version, as a vpn may route the two out different
 ways. only a connection makes the main session use a version; an address that never connected used none.
-telegram android goes ipv4 only whenever the phone has an ipv4 address (`ConnectionsManager.getIpStrategy`), and its
-download connections take the download addresses of that one version (`Connection::connect`), so it never tries ipv6 on
-this phone at all
+going ipv4 only whenever the phone has an ipv4 address, with download connections on the download addresses of
+that one version, would never try ipv6 on this phone at all
 
 ## based on
 
 - the tester's log above; https://core.telegram.org/constructor/dcOption (`ipv6`, `media_only`)
-- telegram android: `ConnectionsManager.java` (`getIpStrategy`), tgnet `Connection.cpp` (`connect`: ip strategy,
-  `TcpAddressFlagDownload` with the fall back to ipv4)
 - journal 0199 (the rule this narrows), rfc 8305 (the race)
 
 ## verification
@@ -64,4 +61,4 @@ with the fix: `./gradlew --continue :ktproto-transport:test :ktproto-session:tes
 - the overlap 0199 avoided while the main session dialed is now the moment between its connect over the new version and
   the file sessions' close; the 150 ms check of 0199's test holds
 - dials still start ipv6 addresses on a phone without ipv6; they fail at once and cost nothing. ipv4 only while the
-  phone has ipv4 (telegram android's rule) would need the device's addresses, which only the app or `ktproto-android` sees
+  phone has ipv4 would need the device's addresses, which only the app or `ktproto-android` sees

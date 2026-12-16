@@ -47,8 +47,7 @@ internal class CdnCheckException(message: String) : MtProtoException(message)
  * the parts of one file redirected to a cdn dc by `upload.fileCdnRedirect`: fetched with
  * `upload.getCdnFile`, decrypted with aes-256-ctr and checked against the sha-256 hashes from
  * the master dc [masterDc] before they are returned. the hashes and reuploads are asked for on the
- * master dc's main session, as telegram android does (`FileLoadOperation.requestFileOffsets`,
- * `ConnectionTypeGeneric`): on the download sessions telegram answered every
+ * master dc's main session: on the download sessions telegram answered every
  * `upload.getCdnFileHashes` with `VOLUME_LOC_NOT_FOUND`
  *
  * see https://core.telegram.org/cdn

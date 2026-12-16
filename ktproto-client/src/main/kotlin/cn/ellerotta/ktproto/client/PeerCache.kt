@@ -213,7 +213,7 @@ public class PeerCache(
     /**
      * the input peer to download [peer]'s profile photo with (`inputPeerPhotoFileLocation`): a
      * user known only as min by its own min access hash, which telegram accepts there and nowhere
-     * else (https://core.telegram.org/constructor/user, like tdlib's profile photo locations), else
+     * else (https://core.telegram.org/constructor/user), else
      * [inputPeer]; null if neither is known
      */
     public fun photoPeer(peer: TypePeer): TypeInputPeer? = synchronized(lock) {
@@ -419,7 +419,7 @@ public class PeerCache(
 
     /**
      * remembers where peers without a full access hash were seen, see https://core.telegram.org/api/min:
-     * every peer the message names, like tdlib's `get_message_user_ids`
+     * every peer the message names: sender, via bot, forward and reply sources, mentioned users
      */
     private fun rememberContext(message: TypeMessage) {
         val (id, chat) = when (message) {

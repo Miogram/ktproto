@@ -15,11 +15,11 @@
 
 ## why
 
-the comparison of the update handling with telegram's own apps (owner's report of 24 november 2026, d6, recommendation 3).
+the review of the update handling (owner's report of 24 november 2026, d6, recommendation 3).
 the `pts` of an `updateChannelTooLong` is the channel's current pts on the server: a channel started there gets an empty
 difference, and the messages, edits and deletions it missed are skipped without anything telling the app to reload it. the
-spec allows a first channel state from the update, but telegram android (`loadUnknownChannel`) and ios (never the hint:
-`messages.getPeerDialogs`, a reset) both end up refreshing the dialog. in Miogram it showed for channels forgotten after
+spec allows a first channel state from the update, but the hint is no state to start from: refreshing the dialog
+(`messages.getPeerDialogs`) gives one. in Miogram it showed for channels forgotten after
 `PERSISTENT_TIMESTAMP_INVALID` or a refusal (`forgetChannel`) and for channels beyond the loaded dialog pages
 
 rejected: calling `messages.getPeerDialogs` in the manager and starting the channel at the dialog's pts. the app has to
@@ -31,8 +31,6 @@ its pts: it carries the update itself, nothing before it is owed
 ## based on
 
 - https://core.telegram.org/api/updates (first channel state, `updateChannelTooLong`)
-- telegram android `MessagesController.loadUnknownChannel`; telegram ios `docs/state-sync.md` ("recovery requests": the
-  `updateChannelTooLong` pts hint never becomes the poll pts)
 
 ## verification
 

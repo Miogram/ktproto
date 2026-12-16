@@ -11,7 +11,7 @@ part of `check`). credentials come from `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` 
 - https://core.telegram.org/api/auth (test dcs, test phone numbers)
 - https://core.telegram.org/api/obtaining_api_id ("we have included a sample api id with the
   code ... not suitable for apps released to end-users")
-- tdesktop `docs/api_credentials.md` (published test-only credentials, used locally only)
+- published test-only api credentials, used locally only
 
 ## verification
 

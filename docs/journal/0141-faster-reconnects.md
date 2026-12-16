@@ -65,10 +65,9 @@ where the time went and what changed:
 ## why
 
 the owner asked for faster reconnects where it is safe, the way telegram's clients do it:
-telegram desktop races its test connections over ipv4 and ipv6 and restarts a connection that
-gets no answer within a few seconds after a request, tdlib pings and disconnects on short,
-rtt-based timeouts while the app is online, and the android client keeps its temporary keys
-(even across restarts) instead of making a new one per connection
+racing connections over ipv4 and ipv6, restarting a connection that gets no answer within a few
+seconds after a request (short, rtt-based timeouts while the app is online), and keeping temporary
+keys (even across restarts) instead of making a new one per connection
 
 ## based on
 

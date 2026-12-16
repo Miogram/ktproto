@@ -37,7 +37,7 @@ internal fun candidates(known: List<DcAddress>, dcId: Int, media: Boolean): List
 /**
  * the addresses of [all] a file session dials: those of the ip version [ipv6] of the main session when there are any (a
  * vpn may route ipv4 and ipv6 out different ways, and telegram would see the login in two places), of those the
- * `media_only` ones when there are any, as telegram android's download connections take a dc's download addresses
+ * `media_only` ones when there are any, since telegram wants download connections on a dc's download addresses
  * whenever it has some: parallel sessions belong on media dcs, the main dc takes one main session per login
  * (https://core.telegram.org/api/errors#406-not-acceptable). with [regular] the regular ones of that ip version instead,
  * for a file session whose media addresses do not work ([MediaRoute])
@@ -60,8 +60,8 @@ internal fun silent(transport: MtProtoTransport): Boolean = transport.bytesRead 
 /**
  * the addresses one file session of [dcId] takes: the dc's media ones, or its regular ones ([regular]) after
  * [FALLBACK_AFTER] dials in a row onto a media address failed or gave a connection that ended before a byte came back (a
- * network or vpn that breaks the media ips leaves every download stalled while the main session works; telegram desktop
- * falls back from the media cluster the same way). a connection that read nothing after a large write ([QUEUED_WRITE_BYTES])
+ * network or vpn that breaks the media ips leaves every download stalled while the main session works, and the regular
+ * addresses of the same dc serve files as well). a connection that read nothing after a large write ([QUEUED_WRITE_BYTES])
  * counts half: an uplink that stalls under an upload part ends such connections on every address alike, a black hole behind
  * the media address too. a media connection that read a byte starts the count over. the switch holds for the session: the
  * next one, after the idle file sessions closed, starts on the media addresses again. on the regular address the session
@@ -118,7 +118,7 @@ internal class MediaRoute(private val dcId: Int, private val log: (String) -> Un
     }
 
     private companion object {
-        // telegram desktop's kMediaConnectTimeoutsBeforeFallback
+        // two failed media dials are enough to tell a broken media path from a passing hiccup
         const val FALLBACK_AFTER = 2
     }
 }
@@ -130,8 +130,8 @@ internal class MediaRoute(private val dcId: Int, private val log: (String) -> Un
  * one before failed or did not connect within [attemptDelayMillis], the first connection wins and
  * the others are closed, as is every connection of a dial given up. an address whose last
  * connection never received a byte ([silent]: a vpn or proxy that accepts any tcp connect and then resets
- * it, a black hole behind it) is tried after the others, as telegram android moves on to the next
- * address of a dc after a connection that failed
+ * it, a black hole behind it) is tried after the others, so a dial after a failed connection moves on to the next
+ * address of the dc
  */
 internal class Dialer(
     private val addresses: () -> List<DcAddress>,

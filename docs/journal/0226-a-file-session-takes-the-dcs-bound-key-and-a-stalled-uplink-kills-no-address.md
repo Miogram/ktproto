@@ -10,8 +10,8 @@
   "temporary key of dc N taken up, expires at …". not a key the server lost under this session (-404,
   `AUTH_KEY_PERM_EMPTY`: `keyLost` keeps its id), nor one within the last minute of its life. `TelegramClient` hands the
   stored key of that handshake dc id (`boundTemporaryKey`, the lookup the session's start used already). so a file session
-  that leaves a dead media address (0214) goes on with the regular key the main session bound, as telegram android's
-  generic, download and upload connections of a dc share its `authKeyTemp`; it makes a key only when none is bound
+  that leaves a dead media address (0214) goes on with the regular key the main session bound, which every
+  connection of the dc may use; it makes a key only when none is bound
 - `MtProtoTransport.bytesWritten`: the bytes of the frames whose write returned (the kernel or a vpn on the phone took
   them). nothing judges a connection alive by it. `silent(transport)` (`DcAddresses.kt`): nothing read and at most
   `QUEUED_WRITE_BYTES` (16 kb) written. the dialer's "sent nothing on the last connection, trying the next address
@@ -48,8 +48,6 @@ the fall back after them costs no key exchange now
 
 - the plan and logs above; journals 0153 (temporary keys per handshake dc id, kept and resumed), 0210 (silent
   connections), 0214 (media fall back), 0216 (answer timeout), 0218 (a write's time counts against nothing)
-- telegram android `Datacenter`: `authKeyTemp` shared by the generic, download and upload connections, `authKeyMediaTemp`
-  for media (read for the plan, `agent://BeelinePlan.TgnetFacts`)
 - https://core.telegram.org/api/pfs, https://core.telegram.org/method/auth.bindTempAuthKey,
   https://core.telegram.org/mtproto/description (session ids per auth key)
 

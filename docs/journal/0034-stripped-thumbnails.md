@@ -14,8 +14,8 @@ downloads; every client needs this, so it belongs in the library
 
 ## based on
 
-- https://core.telegram.org/api/files#stripped-thumbnails, which points to tdesktop's
-  `ExpandInlineBytes` for the header bytes
+- https://core.telegram.org/api/files#stripped-thumbnails and the example code it links
+  for the header bytes
 
 ## verification
 

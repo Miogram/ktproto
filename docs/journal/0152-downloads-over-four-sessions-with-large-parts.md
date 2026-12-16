@@ -21,7 +21,7 @@
 
 ## why
 
-the owner: a 114 mb file took about a minute (≈2 mb/s) where telegram android took 5–8 s on the
+the owner: a 114 mb file took about a minute (≈2 mb/s) where the link allowed 5–8 s on the
 same phone and network. measured first:
 
 - the owner's protocol log of 10 november (`~/miogram/.qa/log1110/protocol-log.txt`, miogram
@@ -33,8 +33,8 @@ same phone and network. measured first:
   one connection
 - the same log: every cdn redirect failed on its first `upload.getCdnFileHashes` with
   `400 VOLUME_LOC_NOT_FOUND` (seven times, then "continuing on dc 2"), so popular files never came
-  from a cdn. telegram android sends that call, and `upload.reuploadCdnFile`, with
-  `ConnectionTypeGeneric` (`FileLoadOperation.requestFileOffsets`), not on a download connection
+  from a cdn. the master dc answers that call, and `upload.reuploadCdnFile`, on the
+  main session, not on a download connection
 - the pixel 3a, before (miogram 0.1.9-8db1e17 as installed): the 79 mb `Telegram.apk` 13.2.0 of
   @TAndroidAPK (wifi, a vpn on), `wlan0` rx bytes sampled every 0.2 s from `/proc/net/dev`: 82.7 mb
   received in 29.0 s between 1 % and 99 %, 2.8 mb/s, flat between 2.2 and 3.6 mb/s each second
@@ -47,14 +47,8 @@ same phone and network. measured first:
   unbuffered `write` and no fsync, the atomic storage writes of l15 are for session files only;
   one progress event per part. nothing there to change
 
-telegram android (`FileLoadOperation.java`, master of november 2026): `updateParams` uses 512 kb
-parts with 8 requests in flight under its experimental parameters (128 kb × 4 otherwise), and its
-download byte budget spreads the requests of a big file over `downloadConnectionsCount`
-connections (2, premium 8 = `ConnectionsManager.DownloadConnectionsCount`), choosing the
-connection per request as `ConnectionTypeDownload | (requestsCount & (count - 1)) << 16`;
-tgnet keeps `DOWNLOAD_CONNECTIONS_COUNT` download connections per datacenter (`Defines.h`,
-`Datacenter::getDownloadConnection`), each with its own session. tdlib's `FileDownloader` also
-asks for parts in parallel on download sessions, up to its resource limit
+https://core.telegram.org/api/files leaves the parts in flight and the parallel connections to the client; parts
+spread over several download sessions, each with its own session, get past one connection's queue
 
 four sessions instead of two: the log shows one connection topping out near 4 mib/s with 16
 requests outstanding, and the 3a decrypts about 14 mib/s per session. 512 kb parts only on a fast
@@ -72,11 +66,6 @@ checked against the master's hashes in constant time
 - https://core.telegram.org/api/files#downloading-files (offset and limit rules, 512 kb parts at
   512 kb offsets stay inside one 1 mb chunk)
 - https://core.telegram.org/cdn (`upload.getCdnFileHashes`, `upload.reuploadCdnFile` on the master dc)
-- telegram android `TMessagesProj/src/main/java/org/telegram/messenger/FileLoadOperation.java`
-  (`updateParams`, `updateDownloadByteBudget`, `requestFileOffsets`, the connection type of each
-  request), `TMessagesProj/jni/tgnet/Defines.h` (`DOWNLOAD_CONNECTIONS_COUNT`),
-  `Datacenter.cpp` (`getDownloadConnection`), `ConnectionsManager.java` (`DownloadConnectionsCount`)
-- tdlib `td/telegram/files/FileDownloader.cpp`
 
 ## verification
 
@@ -120,7 +109,7 @@ not run: `./gradlew build`, `scripts/check-all.sh`
   seen in a log from the owner's phone
 - `AesIge` calls the cipher once per 16 byte block (13.9 mib/s per core on the 3a); four sessions
   spread it over four threads. faster needs a native or hardware path that stays constant time
-- premium accounts could use more sessions and a bigger budget (telegram android: 8 connections,
+- premium accounts could use more sessions and a bigger budget (8 connections,
   16 mb); the library does not know whether the account is premium
 
 ## addendum: review of this change

@@ -10,7 +10,7 @@ https://core.telegram.org/api/pfs: a client may encrypt with temporary keys (cre
 `p_q_inner_data_temp_dc` and an `expires_in`) bound to the permanent key with
 `auth.bindTempAuthKey`. without it every message of every session is encrypted with the
 permanent key, so whoever gets that key later (a stolen session file, a compromised server
-store) can decrypt recorded traffic. the official apps and tdlib use temporary keys. the cost is
+store) can decrypt recorded traffic. telegram recommends temporary keys (https://core.telegram.org/api/pfs). the cost is
 one more key exchange and one binding rpc per connection and per key renewal
 
 ## decision

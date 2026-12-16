@@ -14,7 +14,7 @@
     `messages.discardEncryption`; `ENCRYPTION_ALREADY_ACCEPTED`, `ENCRYPTION_ALREADY_DECLINED`,
     `ENCRYPTION_DECLINED` and `CHAT_ID_INVALID` discard the chat locally; `delete` forgets it
   - a ready chat announces layer 144 with `decryptedMessageActionNotifyLayer`; messages go out
-    with the lower of both layers (at least 73, like tdlib) and in constructors that layer knows
+    with the lower of both layers (at least 73, the first layer of mtproto 2.0) and in constructors that layer knows
     (`decryptedMessageMediaDocument45` before 143, no underline, strike and blockquote before 101,
     no spoiler and custom emoji before 144)
   - sending: `sendText` (entities, reply, silent, no webpage, ttl), `sendMedia` (media without a
@@ -76,8 +76,6 @@ step) and re-keying (the step after)
 - https://core.telegram.org/api/end-to-end#working-with-an-update-box
 - https://core.telegram.org/api/end-to-end#updating-to-new-layers
 - https://core.telegram.org/constructor/decryptedMessageLayer (at least 15 random bytes)
-- tdlib `SecretChatActor.cpp` (current layer as the lower of both and at least 73, 31 random
-  bytes, resend answered at once and only once)
 
 ## verification
 

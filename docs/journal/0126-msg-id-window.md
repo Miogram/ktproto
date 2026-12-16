@@ -19,9 +19,8 @@ checked for parity and against the recent ids only, a replay with a future id wa
 `docs/PROTOCOL.md` listed no window. the description asks a client to ignore msg_ids more than
 30 s in the future or 300 s in the past "only if it is certain of its time"
 
-the future side follows tdlib's `AuthData::check_packet` (td/mtproto/AuthData.cpp): it moves
-`server_time_difference` forward to every later packet's msg_id before the check
-(`update_server_time_difference`), so its 30 s bound never refuses a packet, and only the 300 s
+the future side moves the server time
+offset forward to every later packet's msg_id before the check, so the 30 s bound never refuses a packet, and only the 300 s
 bound does. refusing future messages would stall the session for good after the device clock goes
 back (every server message would look early and nothing would set the clock again: 16 and 17 only
 come for msg_ids the client sends, and those would be late, not early). with the clock moved
@@ -31,9 +30,9 @@ and by the session_id check after a new session
 
 the past side is exempt for 16 and 17: after the device clock jumps ahead every server message,
 the notification about the client's late ids included, looks old, and dropping that one too would
-stall the session. tdlib counts its offset from a monotonic clock (`Time::now`), which a device
-clock change does not move; `MessageIdGenerator` uses the wall clock, so it needs the exemption.
-like tdlib only the outer msg_id is checked: a fresh container may carry older messages the server
+stall the session. an offset counted from a monotonic clock would not move with a device
+clock change; `MessageIdGenerator` uses the wall clock, so it needs the exemption.
+only the outer msg_id is checked: a fresh container may carry older messages the server
 sends again
 
 the window is off until the clock is synced. with pfs every connection runs a temporary key
@@ -45,8 +44,6 @@ the clock with 16 or 17, since the local clock alone is not a time the client is
 - https://core.telegram.org/mtproto/description#message-identifier-msg-id
 - https://core.telegram.org/mtproto/security_guidelines#mtproto-encrypted-messages
 - https://core.telegram.org/mtproto/service_messages_about_messages#notice-of-ignored-error-message
-- tdlib `td/mtproto/AuthData.cpp` (`check_packet`, `update_server_time_difference`,
-  `is_valid_inbound_msg_id`) and `td/mtproto/SessionConnection.cpp` (`on_raw_packet`, 17)
 
 ## verification
 

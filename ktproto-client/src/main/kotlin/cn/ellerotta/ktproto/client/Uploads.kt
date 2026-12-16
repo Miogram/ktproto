@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * upload part size: 128 kb, the part telegram android's `FileUploadOperation` starts from, which a slow uplink gets through
+ * upload part size: 128 kb, which a slow uplink gets through
  * within the session's answer timeout; larger only for a file that would need more than [MAX_UPLOAD_PARTS] parts
  */
 public const val UPLOAD_PART_SIZE: Int = 128 * 1024
@@ -49,7 +49,7 @@ public const val MAX_UPLOAD_PARTS: Int = 4000
  */
 public const val MAX_PARALLEL_UPLOADS: Int = 64
 
-/** the part size on a slow uplink: 32 kb, as telegram android's `FileUploadOperation` uses on a slow network */
+/** the part size on a slow uplink: 32 kb, small enough to land within an answer timeout at a few kb/s */
 internal const val SLOW_UPLOAD_PART_SIZE: Int = 32 * 1024
 
 /** an uplink that carries less than this, 32 kb/s, is slow: its uploads go in [SLOW_UPLOAD_PART_SIZE] parts */
@@ -120,8 +120,8 @@ public class UploadResume(public val fileId: Long, public val partSize: Int, pub
 
 /**
  * uploads [source] as [name] to the home dc on the four upload sessions (connections) of the dc, each part on the session
- * with the fewest parts of the file in flight, as telegram android spreads them over its upload connections
- * (`FileUploadOperation`): `upload.saveFilePart` with an md5 for files up to [BIG_FILE_SIZE], `upload.saveBigFilePart`
+ * with the fewest parts of the file in flight, so no connection's queue grows while another idles:
+ * `upload.saveFilePart` with an md5 for files up to [BIG_FILE_SIZE], `upload.saveBigFilePart`
  * above. the parts are [UPLOAD_PART_SIZE], larger only to stay within [MAX_UPLOAD_PARTS]; 32 kb on an uplink known to
  * carry less than 32 kb/s, and for a file up to 1 mb while that is not known yet ([Uplink.partSize]). up to [parallel]
  * parts are in flight, as many as the uplink of the dc carries in about two seconds with the other uploads of the dc, at

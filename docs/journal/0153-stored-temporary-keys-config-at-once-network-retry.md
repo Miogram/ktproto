@@ -42,16 +42,13 @@ network line):
   connected 3.5 s after wifi came back, at the end of a 4 s backoff. the vpn also accepts every tcp
   connect at once and resets it later, so the dialer kept choosing the address that "connected"
 
-what telegram android does (DrKLO/Telegram, `TMessagesProj/jni/tgnet`):
+what the protocol allows (https://core.telegram.org/api/pfs):
 
-- `Datacenter::serializeToStream` writes `authKeyTemp` and `authKeyMediaTemp` with their ids, and
-  `lastInitVersion`, so a restart sends its first request on the stored temporary key; the key is
-  handed to `onHandshakeComplete` only after `auth.bindTempAuthKey` returned true, with
-  `TEMP_AUTH_KEY_EXPIRE_TIME` 24 h (`Defines.h`, `Handshake.cpp`)
-- `Datacenter::getAuthKey`: the generic, download and upload connections of a dc share
-  `authKeyTemp`; media connections of a dc with a media address use `authKeyMediaTemp`
-- `ConnectionsManager::setNetworkAvailable` connects the datacenters that wait as soon as the
-  network is back; tgnet moves to the next address of a dc after a failed connection
+- a bound temporary key stays valid until `expires_at`, so it can be stored and used again after a
+  restart, the first request sent on it
+- one bound key serves every connection of a dc of the same kind (media addresses apart)
+- a session can connect as soon as the network is back, and move to the next address of a dc after
+  a failed connection
 
 the changes:
 
@@ -81,13 +78,12 @@ ran loads no session and logs out. the format and the new api (`retryNow`, the s
 the pfs tradeoff: a temporary key used to live in the process's memory only; now it is also in
 the encrypted session file until it expires, at most 24 h (`SessionConfig.temporaryKeySeconds`).
 whoever gets the device's disk and its keystore, and has recorded the traffic, reads back to the
-start of the stored key instead of nothing. the permanent key still never encrypts a message.
-this is what telegram android does with `authKeyTemp`
+start of the stored key instead of nothing. the permanent key still never encrypts a message
 
 ## why
 
 about 1 s of every cold start and of every new file session was a key exchange and a binding
-that the official app does once a day; one more round trip was `help.getConfig`; and behind a
+that a stored key needs once a day; one more round trip was `help.getConfig`; and behind a
 vpn a network change waited out the backoff
 
 ## based on
@@ -96,9 +92,6 @@ vpn a network change waited out the backoff
 - https://core.telegram.org/api/invoking#saving-client-info (`initConnection` with the first call)
 - https://core.telegram.org/api/datacenter (`help.getConfig`)
 - https://www.rfc-editor.org/rfc/rfc8305 (happy eyeballs)
-- DrKLO/Telegram `TMessagesProj/jni/tgnet/Datacenter.cpp` (`serializeToStream`, `getAuthKey`,
-  `onHandshakeComplete`), `Handshake.cpp` (`auth.bindTempAuthKey` before the key is kept),
-  `ConnectionsManager.cpp` (`setNetworkAvailable`), `Defines.h` (`TEMP_AUTH_KEY_EXPIRE_TIME`)
 
 ## verification
 
@@ -255,7 +248,7 @@ SecretChatsRepositoryTest 8, 0 failed (aRestartKeepsTheChatAndItsMessages 2.4 s)
 ## left
 
 - the server time offset is not stored: a phone whose clock is off by more than telegram's
-  window pays one `bad_msg_notification` round trip on a warm start (tgnet stores `timeDifference`)
+  window pays one `bad_msg_notification` round trip on a warm start (the time offset is not stored)
 - a -404 on a stored key waits out the first reconnect delay (1 s) before the new key: the l5
   backoff stays as it is, a server restart is rare
 - a new session's dialer still starts with the first address of the dc even when another

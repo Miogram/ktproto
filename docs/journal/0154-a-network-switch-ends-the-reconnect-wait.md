@@ -29,14 +29,13 @@ the change here, for the case the watcher misses or comes late:
 
 ## why
 
-the owner waited 30 s after the vpn was back; the official app connects on the network callback (`ConnectionsManager::setNetworkAvailable`)
+the owner waited 30 s after the vpn was back; the network callback is the moment to connect
 
 ## based on
 
 - `man 2 connect` / `recv`: `ECONNABORTED`, "software caused connection abort"
 - https://developer.android.com/reference/android/net/ConnectivityManager#registerDefaultNetworkCallback(android.net.ConnectivityManager.NetworkCallback)
   (a per-app vpn is the default network of the apps it covers)
-- DrKLO/Telegram `TMessagesProj/jni/tgnet/ConnectionsManager.cpp` (`setNetworkAvailable`)
 
 ## verification
 

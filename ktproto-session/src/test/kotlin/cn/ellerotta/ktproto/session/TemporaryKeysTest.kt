@@ -210,7 +210,7 @@ class TemporaryKeysTest {
         withTimeout(5_000) { while (main.boundKey() == null) delay(10) }
         val shared = assertNotNull(main.boundKey())
         // a file session starts on the media address with a key of its own, then has to dial the regular one (its media
-        // connections fail): it goes on with the main session's key, as telegram android's connections of a dc share it
+        // connections fail): it goes on with the main session's key, which every connection of the dc may use
         var media = true
         val regularDc = server.address.handshakeDcId
         val keys = TemporaryKeys(

@@ -11,15 +11,14 @@
 
 ## why
 
-the comparison of the update handling with telegram's own apps (owner's report of 24 november 2026, d5/d8, recommendation 8):
+the review of the update handling (owner's report of 24 november 2026, d5/d8, recommendation 8):
 the difference loop answered every `differenceTooLong` with the next request at once, up to 100 rounds, each a `Resync` that
-makes the app reload its dialogs. telegram ios backs repeated resets off 1, 2, 4 … 60 s (`consecutiveResetDelay`,
-`AccountStateManager.swift`); a server that keeps answering too long (trouble on its side, a state that cannot catch up)
+makes the app reload its dialogs. backing repeated resets off 1, 2, 4 … 60 s helps: a server that keeps answering too long (trouble on its side, a state that cannot catch up)
 then costs a request a minute instead of a burst of resets
 
 ## based on
 
-- telegram ios `AccountStateManager.swift` (`consecutiveResetDelay`), `docs/state-sync.md`
+- https://core.telegram.org/api/updates (`updates.differenceTooLong`)
 
 ## verification
 

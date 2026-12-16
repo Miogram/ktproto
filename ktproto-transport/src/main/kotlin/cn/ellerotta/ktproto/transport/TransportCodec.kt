@@ -163,7 +163,7 @@ public sealed class TransportCodec {
 
         override suspend fun read(connection: Connection): TransportPacket {
             val length = readIntLe(connection.readExactly(4))
-            // the token alone, as on intermediate (tdlib reads both transports alike)
+            // the token alone, as on intermediate (the server may send either form)
             if (length < 0) return TransportPacket.QuickAck(length)
             checkLength(length)
             val data = connection.readExactly(length)

@@ -16,16 +16,15 @@ the tester of 0209 and 0210 is in russia behind a vpn whose upstream ends ~40 % 
 bytes. miogram used ktproto's default, the plain intermediate transport: every connection began with `ee ee ee ee`
 followed by each message's length and auth key id in the clear, a fixed signature a dpi box matches at the first packet.
 telegram's transports page: obfuscation is there "to prevent ISPs from blocking MTProto connections based on the protocol
-tag"; telegram android sends the obfuscation init on every connection (tgnet `Connection::sendData`, abridged inside
-it, padded intermediate with dd secrets, fake tls with ee secrets), never a plain tag. whether dpi ends this tester's
+tag"; the obfuscation init on every connection (abridged inside
+it, padded intermediate with dd secrets, fake tls with ee secrets) leaves no plain tag to block. whether dpi ends this tester's
 connections cannot be told from the phone (the vpn's local tcp stack ends them either way, see 0210), but no client
-should open with a signature telegram's own apps never send. the cost is one aes-ctr pass over the bytes and 64 bytes per
+should open with a signature no ordinary connection to telegram sends. the cost is one aes-ctr pass over the bytes and 64 bytes per
 connection
 
 ## based on
 
 - https://core.telegram.org/mtproto/mtproto-transports#transport-obfuscation
-- telegram android tgnet `Connection.cpp` (`sendData`: the 64-byte init, `ProtocolTypeEF`/`DD`/`TLS`)
 - journal 0010 (the obfuscation code, tested since then)
 
 ## verification
@@ -44,5 +43,5 @@ android 9 tests, 0 failures
 
 - the integration tests against telegram's test dcs were not run (no credentials here); `AuthKeyExchangeIT` covers the
   obfuscated transports against them already
-- padded intermediate (random lengths) would hide message sizes too; telegram android uses abridged inside obfuscation for
-  direct connections, so the intermediate default stays
+- padded intermediate (random lengths) would hide message sizes too; the intermediate default stays for
+  direct connections

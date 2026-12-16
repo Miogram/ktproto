@@ -13,7 +13,7 @@
     when the uplink is known to be slow), until that call has waited 10 s. `TelegramClient.invokeOn` counts each call
     of a main session from `session.call` to its end (`mainCallStarted`, `mainCallEnded`)
 - part size, chosen when an upload starts and the same for all its parts but the last, so always one telegram takes
-  (a power of two from 1 kb dividing 512 kb): 32 kb (`SLOW_UPLOAD_PART_SIZE`, telegram android's size on a slow network)
+  (a power of two from 1 kb dividing 512 kb): 32 kb (`SLOW_UPLOAD_PART_SIZE`)
   when the dc's uplink is known to carry less than 32 kb/s, and for a file up to 1 mb while the pace is not known yet
   (32 small parts cost a fast uplink nothing); else 128 kb as before; doubled past 4000 parts either way
   (`uploadPartSize(size, slow)`)
@@ -58,8 +58,6 @@ path with a long round trip look slow.
 - the plan and the logs above; journal 0218 (128 kb parts, the window, resume), 0215 (unthrottled), 0216 (`gettingThrough`)
 - https://core.telegram.org/api/files#uploading-files (part_size % 1024 = 0 and 524288 % part_size = 0, all parts of a
   file one size but the last, at most 4000 parts, the file id chosen by the client)
-- telegram android's `FileUploadOperation` (32 kb parts and one request at a time on a slow network) [from the plan's
-  tgnet notes; not re-read here]
 - bbr's delivery rate samples: https://datatracker.ietf.org/doc/html/draft-cheng-iccrg-delivery-rate-estimation
 
 ## verification

@@ -5,14 +5,14 @@
 - `MediaRoute` (`DcAddresses.kt`), one per file session (download and upload): counts the session's dials onto a media
   address that failed (no address connected) or gave a connection that read nothing before it ended (judged by the dial
   after it, `MtProtoTransport.bytesRead == 0`, the rule of the dialer's "sent nothing" and of 0210). after 2 in a row
-  (telegram desktop's `kMediaConnectTimeoutsBeforeFallback`) the session dials the dc's regular addresses
+  the session dials the dc's regular addresses
   (`fileAddresses(…, regular = true)`: the same ip version rule as 0209) for the rest of its life, with the log line
   "the media address of dc N failed 2 times in a row (nothing read | no connect): this file session goes over the regular
   address, with a temporary key of its own". a media connection that read a byte starts the count over. a dial whose
   connection the session closes at once because the main session moved to the other ip version counts for nothing
 - the next session starts on the media addresses again: the file sessions close after `fileSessionIdleMillis` without a
-  call (60 s by default), so the next download after a pause tries media first, as telegram desktop's counter lives in
-  its session too
+  call (60 s by default), so the next download after a pause tries media first: the counter lives in
+  the session
 - the temporary keys: nothing new. `MtProtoSession` already makes a key of its own for an address of the other kind than
   the one its key was made for (`madeForOtherAddress`, "the temporary key is for dc -2, dialed dc 2: making one for it")
   and binds it to the dc's permanent key with `auth.bindTempAuthKey`; the stored keys are per handshake dc id, so the
@@ -31,9 +31,8 @@ regular temporary key) so that file sessions stay off the main dc, and 0209/0210
 fast they redial. what was left: a network or vpn that blocks the media ips or ends every connection to them (the
 testers of 0209/0210 and `/tmp/conndrop.md`: a sing-box style vpn ending ~40 % of all connections silently, media and
 regular alike) leaves the file sessions dialing the media address once a second for as long as it stays dead, every
-download stalled while the main session works. telegram desktop's patch 0347 ("stalled media downloads fall back to
-the regular connection") does the same after two connect timeouts on a `MediaCluster` dc, with a fresh temporary key on
-the regular route and the counter reset by a connection on the media one. ktproto counts silent connections too: a vpn
+download stalled while the main session works. falling back after two failed dials, with a fresh temporary key on
+the regular route and the counter reset by a connection on the media one, ends that. ktproto counts silent connections too: a vpn
 on the phone takes every tcp connect, so a connect alone proves nothing there (0210), and every connection gets an
 answer to something (a probe ping after a working connection, else the key exchange or the first call), so one that
 read nothing within its life was not answered. two in a row keeps 0210's single silent closes on a working media path
@@ -41,8 +40,6 @@ from moving a session (the healthy test below)
 
 ## based on
 
-- https://raw.githubusercontent.com/nitreojs/tele/main/patches/tdesktop/0347-fix-stalled-media-downloads-fall-back-to-the-regular.patch
-  (`SessionPrivate::waitConnectedFailed`, `realDcTypeChanged`, `onConnected`)
 - https://core.telegram.org/api/files (media dcs), https://core.telegram.org/constructor/dcOption (`media_only`),
   https://core.telegram.org/api/pfs (a temporary key per connection bound to the permanent key)
 - journals 0199 (the fall back it removed), 0209 (ip version), 0210 (silent connections), 0153 (temporary keys per
@@ -80,11 +77,10 @@ left on device` (the mac's disk had 550 mb left); `./gradlew :ktproto-client:tes
 ## left
 
 - the switch holds for the session's life: a media path that comes back is used again only by the next session (after
-  `fileSessionIdleMillis` without calls). a session busy for hours stays on the regular address; telegram desktop's
-  stays too
+  `fileSessionIdleMillis` without calls). a session busy for hours stays on the regular address
 - a file session on the regular address is a second session of the login talking to the main dc, which 0199 avoided.
   telegram's 406 page names file sessions on media dcs as exempt and says nothing of file sessions on regular ones;
-  telegram desktop and android open download sessions on regular addresses whenever a dc has no media ones, so
+  download sessions go to regular addresses whenever a dc has no media ones, so
   `AUTH_KEY_DUPLICATED` is not expected from them [INFERENCE: not observed against telegram]. the fake's
   `rejectParallelMainSessions` exempts file transfers likewise
 - each new session spends its two failures before it falls back: about 2 s of silent connections on a vpn that ends

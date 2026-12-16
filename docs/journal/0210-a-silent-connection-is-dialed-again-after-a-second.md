@@ -22,16 +22,12 @@ connect in 16 s, attempt 6`, `20:51:50.721 8 s, attempt 5`, `20:51:59.028 16 s, 
 the same in the older log (`20:10:45.625 temporary key exchange failed: connection closed by peer`, `next connect in 2 s`,
 then `4 s`).
 
-telegram android: a connection that connected and closed with no data (`reason == 2 && wasConnected &&
-!hasSomeDataSinceLastConnect`) moves to the next port or address at once and the current dc's connection reconnects after
-a fixed second (`reconnectTimer->setTimeout(1000, false)`); only `ECONNRESET` and `EHOSTUNREACH` back off, 50 ms doubling
-to 400 ms. ktproto's dialer already moves on to the next address after such a connection (journal 0153, `Dialer`); the
-growing wait was the difference left. a tcp connect that went through says the network is up, so the backoff starts over
+a connection that connected and closed with no data says nothing about the next one: moving to the next address at once
+and dialing again after a fixed second recovers fastest, while a refused or unreachable address still backs off
 
 ## based on
 
 - the tester's logs (`/tmp/medialog/protocol-log.txt`, `protocol-log-previous.txt`, logcat)
-- telegram android tgnet `Connection.cpp` (`onDisconnectedInternal`, `connect`)
 - journals 0141 (`STABLE_CONNECTION_MILLIS`), 0149 L5 (only a message that decrypted proves a connection), 0195 (the
   wait lines)
 
@@ -48,7 +44,6 @@ BackOffToTheCap` among them
 
 ## left
 
-- a path that ends every connection silently gets a dial a second for as long as the session is open, as telegram android
-  does; miogram closes its connections 15 s after it goes to the background
+- a path that ends every connection silently gets a dial a second for as long as the session is open; miogram closes its connections 15 s after it goes to the background
 - through a socks5 proxy the proxy's own reply counts as bytes read, so a silent target still backs off there, as the
   dialer's "sent nothing" does not see it either

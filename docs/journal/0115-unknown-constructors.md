@@ -37,9 +37,8 @@ got the message
 what was feasible: TL has no lengths except for `gzip_packed` (the whole result, already
 unpacked) and `msg_container` (whole mtproto messages), so an unknown object can never be skipped
 by its size, and replacing it by `messageMediaUnsupported` / `messageActionEmpty` /
-`messageEntityUnknown` would need its end just the same. telegram android's native decoder stops
-reading a vector at the element it cannot read (`if (object == nullptr) return;` in
-`tgnet/ApiScheme.cpp`), which keeps the elements before it but silently loses the rest of the
+`messageEntityUnknown` would need its end just the same. a decoder that stops
+reading a vector at the element it cannot read keeps the elements before it but silently loses the rest of the
 object, users and chats included. the search instead keeps everything it can prove: an end is
 only accepted when the remaining bytes decode as the remaining elements, the following vectors
 and fields, with the right counts, to the exact end of the result. a wrong guess would need the
@@ -64,8 +63,6 @@ trade-offs:
   vectors are `vector#1cb5c415` with a count, no object carries its length
 - https://core.telegram.org/mtproto/service_messages#packed-object, `msg_container`: the only
   framed lengths
-- telegram android `TMessagesProj/jni/tgnet/ApiScheme.cpp`: vector reads return at the first
-  element that deserializes to null
 
 ## verification
 

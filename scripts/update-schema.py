@@ -110,7 +110,7 @@ def secret_schema(text: str):
     """the end-to-end page lists constructors under the layer that added or changed them (`===N===`).
 
     one flat file comes out: the newest form of a constructor keeps its name, older forms get the
-    layer they come from appended (`decryptedMessage8`, as tdlib names them), and only constructors
+    layer they come from appended (`decryptedMessage8`), and only constructors
     reachable from decryptedMessageLayer stay (the page also carries group call types). the layer is
     the newest one that changed a kept constructor
     """

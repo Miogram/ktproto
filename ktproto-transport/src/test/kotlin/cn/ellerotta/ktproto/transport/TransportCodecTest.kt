@@ -119,7 +119,7 @@ class TransportCodecTest {
             a.write(codec.encodeQuickAck(token))
             assertEquals(TransportPacket.QuickAck(token), codec.read(b), protocol.name)
         }
-        // padded intermediate also takes the bare token of intermediate, as tdlib reads both alike
+        // padded intermediate also takes the bare token of intermediate
         val (a, b) = PipeConnection.pair()
         a.write(intLe(token))
         assertEquals(TransportPacket.QuickAck(token), TransportCodec.PaddedIntermediate(random).read(b))

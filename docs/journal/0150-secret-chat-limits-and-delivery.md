@@ -129,8 +129,6 @@ explicit miller-rabin of journal 0148 lives behind it
 - https://core.telegram.org/api/end-to-end/seq_no (order, gaps, resend requests, abort)
 - https://core.telegram.org/api/end-to-end#sending-a-request (`g_a`)
 - https://core.telegram.org/api/end-to-end/pfs (commit as the last message under the old key)
-- telegram android `SecretChatHelper.java` (master): `arr.size() >= 4` aborts on the 5th held
-  message of a hole, `resendMessages` skips ranges in `requested_holes` and ranges over 10000
 
 ## verification
 

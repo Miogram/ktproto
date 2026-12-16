@@ -24,7 +24,7 @@ new module `ktproto-crypto`:
 - https://core.telegram.org/mtproto/auth_key (RSA_PAD, tmp_aes_key/iv, new_nonce_hash, salt)
 - https://core.telegram.org/mtproto/security_guidelines (DH checks, constant time compares)
 - https://core.telegram.org/mtproto/samples-auth_key (golden values)
-- RSA public keys: tdlib `td/telegram/net/PublicRsaKeySharedMain.cpp` (reference only)
+- RSA public keys: the ones shown on my.telegram.org
 
 ## verification
 

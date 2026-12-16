@@ -5,8 +5,8 @@ package cn.ellerotta.ktproto.session
  * quick acks of its small payloads and the steps of its key exchanges, and the waits taken from it. one slow answer moves
  * the mean by an eighth and the variation by a quarter, and no wait goes past [cap]: a single answer of 11 s once made
  * every session of a dc wait 44 s for the next. each session keeps its own, a file session's answers behind 128 kb parts
- * say nothing about the main session's path. like telegram android's connections (4 s, 2 s more after each timeout, at most
- * 16 s), every stall in a row adds [STALL_STEP_MILLIS] until an answer comes
+ * say nothing about the main session's path. every stall in a row adds [STALL_STEP_MILLIS] (4 s, 2 s more after each
+ * timeout, at most 16 s) until an answer comes
  */
 internal class RoundTripTimes(private val floor: Long, cap: Long) {
     private val cap = maxOf(cap, floor)

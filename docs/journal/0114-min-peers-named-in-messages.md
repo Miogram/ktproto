@@ -33,9 +33,8 @@ could not be downloaded either, since `inputPeer` had nothing to give for it
   related access_hash is only suitable to use in inputPeerPhotoFileLocation, to directly download
   the profile pictures of users, everywhere else a inputPeer*FromMessage constructor will have to be
   generated"
-- tdlib `MessagesManager::get_message_user_ids` (sender, `via_bot_user_id`, forward info, the
-  content's `get_message_content_min_user_ids`: text entities' mention names, a contact's user,
-  chat create, add and delete users; the replied message's `get_min_user_ids`), registered by
+- the peers a message names (sender, `via_bot_user_id`, forward info, text entities' mention
+  names, a contact's user, chat create, add and delete users, the replied message's), registered by
   `UserManager::register_message_users` and used by `UserManager::get_input_user` as
   `inputUserFromMessage` while `is_min_access_hash`; profile photos are located with
   `u->access_hash` whatever its kind (`get_profile_photo(..., u->access_hash, ...)`)

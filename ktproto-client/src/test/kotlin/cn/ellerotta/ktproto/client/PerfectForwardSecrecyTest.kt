@@ -100,8 +100,7 @@ class PerfectForwardSecrecyTest {
         val dc2 = permanentKeyId(storage, 2)
         assertTrue(cluster.isAuthorized(dc2), "the imported authorization belongs to dc 2's permanent key")
         val bound = cluster.dc(2).boundKeys()
-        // dc 2 has no media address here: the download session goes on with the key its main session bound,
-        // as telegram android's connections of a dc share `authKeyTemp`
+        // dc 2 has no media address here: the download session goes on with the key its main session bound
         assertEquals(1, bound.size, "the main and the download session of dc 2 share one temporary key")
         assertEquals(setOf(dc2), bound.values.toSet())
         client.close()

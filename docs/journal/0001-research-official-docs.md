@@ -29,8 +29,8 @@ IDs and byte layouts
   `g_b`, `auth_key` and `new_nonce_hash1`
 - `RSA_PAD` output in the sample cannot be reproduced because the random `temp_key` is not
   published; RSA_PAD is tested by round trip against a locally generated key instead
-- test DC addresses are not on core.telegram.org (they are shown on my.telegram.org). tdlib is
-  used as a reference; see [NOTES.md](../NOTES.md)
+- test DC addresses are not on core.telegram.org (they are shown on my.telegram.org). see
+  [NOTES.md](../NOTES.md)
 - the MTProto schema page uses `bytes` where the auth key page says `string` (same wire format)
 
 ## verification

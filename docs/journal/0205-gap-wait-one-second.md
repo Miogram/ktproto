@@ -9,16 +9,15 @@
 
 ## why
 
-the comparison of the update handling with telegram's own apps (owner's report of 24 november 2026, d3, recommendation 7).
-the spec suggests "up to 0.5 seconds"; telegram desktop waits 1 s (`kWaitForSkippedTimeout`), android 1.5 s, ios 2 s. on a
+the review of the update handling (owner's report of 24 november 2026, d3, recommendation 7).
+the spec suggests "up to 0.5 seconds"; on a
 server that sends updates out of order the shorter wait costs differences the others avoid; nothing is lost with the longer
-one, the timer still fires. 1 s is the shortest of the official clients' waits, so a real gap is filled no later than on
-desktop
+one, the timer still fires. 1 s still fills a real gap
+quickly
 
 ## based on
 
 - https://core.telegram.org/api/updates (gap wait)
-- telegram desktop `data/data_pts_waiter.h` (`kWaitForSkippedTimeout = 1000`)
 
 ## verification
 

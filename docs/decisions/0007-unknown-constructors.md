@@ -17,8 +17,7 @@ options:
 
 - skip by length: impossible, only `gzip_packed` (the whole result) and `msg_container` (whole
   messages) carry lengths, vectors and objects do not
-- stop at the bad element like telegram android's native decoder (`if (object == nullptr)
-  return;` in `tgnet/ApiScheme.cpp`): keeps the elements before it but loses the rest of the
+- stop at the bad element: keeps the elements before it but loses the rest of the
   object, the users and chats included, with no sign that anything is missing
 - replace the unknown object by an "unsupported" constructor of its type
   (`messageMediaUnsupported`, `messageActionEmpty`): needs its end, which is the same problem

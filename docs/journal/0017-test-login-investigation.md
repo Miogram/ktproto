@@ -7,9 +7,9 @@ returns `400 PHONE_CODE_INVALID` on the test servers
 
 attempts:
 
-1. code `22222` on dc2 with the tdesktop test-only api id: invalid
+1. code `22222` on dc2 with a published test-only api id: invalid
 2. codes of length 5 and 6 (`22222`, `222222`, `11111`, `111111`) on dc1 and dc2: invalid
-3. the tdlib example api id (94575): invalid, once `PHONE_CODE_EXPIRED` for `11111` on dc1
+3. another published example api id: invalid, once `PHONE_CODE_EXPIRED` for `11111` on dc1
 4. dc1, dc2, dc3 with 0 s, 3 s and 15 s between `sendCode` and `signIn`: invalid every time
 5. full protocol log of one attempt: one `auth.sendCode`, one `auth.signIn`, correct flags and
    field order, answer `sentCodeTypeSms(length=5)`; no duplicate requests from the session
@@ -17,7 +17,7 @@ attempts:
 ## based on
 
 - https://core.telegram.org/api/auth#test-phone-numbers
-- tdlib issues 1524 and 1830, gramjs issues 70 and 734 (code length changed several times)
+- public bug reports of other libraries (the test code length changed several times)
 - https://core.telegram.org/api/obtaining_api_id (sample ids are limited on the server side)
 
 ## conclusion

@@ -327,7 +327,7 @@ class DownloadTest {
         // a thumbnail runs at once; the last normal file that ran waits before its next part
         val thumb = queue.enter(DownloadPriority.High)
         assertEquals(listOf(true, true, false, false), running(thumb, first, second, third))
-        // the newest high one goes first, as telegram android counts each PRIORITY_HIGH load up
+        // the newest high one goes first: what the screen shows last is what the user waits for
         val sticker = queue.enter(DownloadPriority.High)
         assertEquals(listOf(true, true, false), running(sticker, thumb, first))
         queue.leave(sticker)
@@ -566,7 +566,7 @@ class DownloadTest {
 
     @Test
     fun aMediaFallbackGoesOnWithTheRegularKeyTheMainSessionBound() {
-        // telegram android's generic, download and upload connections of a dc share its `authKeyTemp`: a file session that
+        // the generic, download and upload connections of a dc can share its bound temporary key: a file session that
         // leaves a dead media address takes the dc's bound regular key instead of a key exchange over a failing path, which
         // took a tester 84 to 91 s (four round trips with a 15 s timeout each and the backoff after it)
         val storage = InMemorySessionStorage(keepsTemporaryKeys = true)

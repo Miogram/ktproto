@@ -50,7 +50,7 @@ of it ticks while a write is under way, and after it a counter moves only by the
 every 20 s into the socket's buffer of a dead connection would have moved such a counter and kept that connection alive for
 good. the time spent in a write is the network taking bytes: only that is not held against the connection.
 
-telegram android uploads in 128 kb parts (`FileUploadOperation`), fewer at a time on a slow network.
+128 kb parts, fewer at a time on a slow network, get through a slow uplink.
 
 ## based on
 

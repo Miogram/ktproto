@@ -20,15 +20,14 @@
 
 ## why
 
-the comparison of the update handling with telegram's own apps (owner's report of 24 november 2026, item d1,
+the review of the update handling (owner's report of 24 november 2026, item d1,
 recommendation 1) found that `run()` emitted a batch into a `MutableSharedFlow` with 1024 free slots, which returns
 without waiting for any collector, and then saved the state when a second had passed. an app's database writer was just
 another collector in its own coroutine. a process killed after the save and before the write (swiped away, out of memory,
 a crash) started from the newer pts and never fetched those updates again: new messages, edits, deletions and reads of
 chats not loaded again were wrong for good.
 
-telegram android posts `putMessages` and then `saveDiffParams` on one serial storage queue, ios writes the pts in the
-same postbox transaction as the messages. the library has no database of its own, so it waits for the app's: a sink whose
+the pts belongs in storage no earlier than the messages it covers. the library has no database of its own, so it waits for the app's: a sink whose
 return is the acknowledgement, the shape `SecretChats` already takes for its `onEvent` (journal 0150, l12)
 
 rejected:
@@ -48,8 +47,6 @@ rejected:
 ## based on
 
 - https://core.telegram.org/api/updates (the stored state is where the next `updates.getDifference` starts)
-- telegram android `MessagesController.java` (`putMessages` before `saveDiffParams` on `MessagesStorage`'s
-  `storageQueue`), telegram ios `docs/state-sync.md` ("the replay": state and data in one postbox transaction)
 
 ## verification
 

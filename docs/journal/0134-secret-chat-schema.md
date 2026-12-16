@@ -7,11 +7,11 @@
   layer that added or changed them (`===8===` to `===144===`); the script flattens it to one file:
   the newest form of a constructor keeps its name, older forms get the layer they come from appended
   (`decryptedMessage8`, `decryptedMessage17`, `decryptedMessage45`, `decryptedMessageMediaDocument45`
-  with its 32-bit size, `documentAttributeAudio23` and so on, as tdlib's `secret_api.tl` names them),
+  with its 32-bit size, `documentAttributeAudio23` and so on),
   so messages of older clients still decode. only constructors reachable from `decryptedMessageLayer`
   stay: the page also carries the json and group call types of layer 216, which are not secret chat
   contents. the header records the source and `// LAYER 144`, the newest layer that changed a kept
-  constructor, the layer tdlib speaks too (`SecretChatLayer::Current`)
+  constructor, the current secret chat layer
 - `ktproto-secret`: a new module that applies `ktproto.tl-schema` to `schema/secret.tl` with the
   base package `cn.ellerotta.ktproto.secret`, so `messageEntityBold`, `sendMessageTypingAction` and
   the other names it shares with the api schema do not clash: 81 constructors, 0 skipped,
@@ -32,8 +32,6 @@ are tl objects of their own schema, not of the api schema
 
 - https://core.telegram.org/schema/end-to-end
 - https://core.telegram.org/api/end-to-end
-- tdlib `td/generate/scheme/secret_api.tl` and `td/telegram/SecretChatLayer.h` (cross-check of the
-  names of old constructors and of layer 144 as the current one)
 
 ## verification
 

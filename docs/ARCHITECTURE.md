@@ -80,8 +80,8 @@ them, and that answer completes the request (journal 0144). a request its caller
 went out keeps its ids with its name in the log's memory (the newest 256), so its late answer logs
 as `<- rpc_result for cancelled <name>`, not as an unknown request (journal 0223)
 
-nothing is sent twice on one connection, as telegram android's tgnet never resends on the
-connection a request went out on. every payload with a content message asks for a quick ack
+nothing is sent twice on one connection: tcp loses no bytes on a connection that lives, so a
+copy would only wait behind the first. every payload with a content message asks for a quick ack
 (https://core.telegram.org/mtproto/mtproto-transports#quick-ack): a message the server confirmed
 (quick ack or `msgs_ack`) is not sent again when its connection ends, its answer comes on the next
 one. once that connection answers, and again every `resendAfterMillis` without the answer, the
@@ -166,8 +166,7 @@ the actor hands what it emits and the states to save to one writer coroutine, in
 writer gives each event to the durable consumers (`addDurableConsumer`: an app's database writer,
 `SecretChats`) and waits for them, then to `events`; a state reaches `UpdateStateStorage` only
 after every event before it was written, so a process killed in between fetches those updates
-again on its next start (the order telegram android keeps with its one storage queue and ios with
-one transaction). the writer is the storage's only writer: saves, the clear of a log out and the
+again on its next start (the state is never ahead of the stored messages). the writer is the storage's only writer: saves, the clear of a log out and the
 state shown in `state` all go through it. a consumer that throws stops the saves until `close`
 
 an update state belongs to one login and has one writer in the process: one `UpdatesManager`

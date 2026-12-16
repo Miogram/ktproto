@@ -11,10 +11,9 @@
 
 ## why
 
-the comparison of the update handling with telegram's own apps (owner's report of 24 november 2026, d4, recommendation 5):
-the manager sent `updates.getDifference(pts, date, qts)` only. telegram android sends `pts_total_limit` 5000 on wifi and
-1000 otherwise on the first sync after a start (`MessagesController.getDifference`), ios the app config's
-`pts_total_limit` (default 10000, `DifferencePolicy.swift`). a limit tells the server to answer `differenceTooLong` rather
+the review of the update handling (owner's report of 24 november 2026, d4, recommendation 5):
+the manager sent `updates.getDifference(pts, date, qts)` only. a `pts_total_limit` on the first sync after a start
+(5000 on wifi, 1000 otherwise, suit those links) bounds what one answer brings. a limit tells the server to answer `differenceTooLong` rather
 than a long list of slices after a long time offline: the app reloads its dialogs instead of downloading every change on
 mobile data. the network and the app config are the app's to know, so the library asks a function; Miogram passes
 the app config's value, else android's numbers (its journal 0974)
@@ -22,7 +21,6 @@ the app config's value, else android's numbers (its journal 0974)
 ## based on
 
 - https://core.telegram.org/method/updates.getDifference (`pts_total_limit`)
-- telegram android `MessagesController.getDifference`; telegram ios `Sync/DifferencePolicy.swift`
 
 ## verification
 

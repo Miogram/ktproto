@@ -11,8 +11,8 @@
   the connection that went away showed up only at that poll, unless a later push of the channel revealed the pts gap.
   `updates.getDifference` covers the common box only
 - `UpdatesManager` now schedules the poll of every open channel for right after the common difference whenever the client reports
-  a gap (`ClientEvent.UpdatesGap`: a new connection, a new session, `connect` after `disconnect`), as telegram android loads the
-  difference of the open chat on a reconnect
+  a gap (`ClientEvent.UpdatesGap`: a new connection, a new session, `connect` after `disconnect`): the open chat is what the user
+  looks at
 
 ## why
 

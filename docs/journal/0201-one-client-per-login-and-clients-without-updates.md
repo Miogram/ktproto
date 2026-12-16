@@ -20,14 +20,13 @@
 
 ## why
 
-the comparison of the update handling with telegram's own apps (owner's report of 24 november 2026, d2, recommendation 2
+the review of the update handling (owner's report of 24 november 2026, d2, recommendation 2
 and section 6). telegram ends a login whose main session talks to its non-media dc over two connections at once
 (`406 AUTH_KEY_DUPLICATED`); journal 0199 kept one main session per key and dc in the process by closing the other
 client's, which hides a client left open: the two take turns, each reconnect claims the session back, the server may
-still see them as parallel, and both run their catch-up. the official clients make a second main session impossible
-instead: one network stack per account per process (android `AccountInstance`, tdesktop's single instance), and ios'
-extensions are "supplementary": `disableUpdates`, every call in `invokeWithoutUpdates`
-(`MTRequestMessageService.m`), no update sink. refusing turns a leak into an error the app sees at once; Miogram now
+still see them as parallel, and both run their catch-up. a second main session should be impossible
+instead: one network stack per account per process, and helpers that take no updates send every call in
+`invokeWithoutUpdates`. refusing turns a leak into an error the app sees at once; Miogram now
 keeps one client per account (its journal 0972), so a refusal is a bug to fix, not a turn to take
 
 rejected:
@@ -42,8 +41,6 @@ rejected:
 
 - https://core.telegram.org/api/errors#406-not-acceptable, https://core.telegram.org/api/updates#subscribing-to-updates,
   https://core.telegram.org/method/invokeWithoutUpdates
-- telegram ios `Network.swift` (`disableUpdates = supplementary`), `MTRequestMessageService.m` (the
-  `invokeWithoutUpdates` wrap); telegram android `AccountInstance`
 
 ## verification
 

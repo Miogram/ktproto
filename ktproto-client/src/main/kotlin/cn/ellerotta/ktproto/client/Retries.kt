@@ -12,8 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * far, or rethrows [e] when it is not transient or [retries] failures were counted before.
  * transient: server errors (5xx and every code that is not a client error, such as -503,
  * https://core.telegram.org/api/errors#other-error-codes), transport errors and flood waits up
- * to the threshold. the wait grows by half a second per failure up to 10 s, as tgnet's
- * `ConnectionsManager` waits a second more per server failure up to 10. `FLOOD_PREMIUM_WAIT_X`
+ * to the threshold. the wait grows by half a second per failure up to 10 s. `FLOOD_PREMIUM_WAIT_X`
  * is always waited out (up to 5 minutes) and not counted: the part must be repeated after X
  * seconds (https://core.telegram.org/api/files); the first one of a transfer emits
  * [ClientEvent.PremiumSpeedLimited] through [premium]

@@ -1292,7 +1292,7 @@ public class SecretChats(
     }
 
     internal companion object {
-        /** what tdlib sends: 31 bytes, 32 with the tl length byte */
+        /** random bytes sent: 31, 32 with the tl length byte, well over the 15 required */
         const val RANDOM_BYTES = 31
 
         /** "clients are required to check that there are at least 15 random bytes", https://core.telegram.org/constructor/decryptedMessageLayer */

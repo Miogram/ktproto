@@ -45,7 +45,7 @@ of journal 0141 ended nearly every connection before its answer could come, 0210
 once, and the main session and the file sessions did so in parallel: about one new connection a second to dc 2's
 addresses, each sending its ping and calls again, while the network throttled them all
 
-tdlib and telegram desktop take a few seconds while online, rtt-based. tcp's retransmission timeout grows the same way
+an rtt-based timeout of a few seconds while online fits; tcp's retransmission timeout grows the same way
 (rfc 6298: the smoothed rtt plus four times its variance, doubled after a timeout, bounded)
 
 ## based on

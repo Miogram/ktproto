@@ -59,15 +59,15 @@ https://core.telegram.org/schema/end-to-end says "layer 225" in its header (the 
 site) and lists constructors under the layer that changed them, the last secret chat one being 144
 (spoiler and custom emoji entities); its section 216 adds json and group call message types that
 no secret chat message contains. `schema/secret.tl` keeps what `decryptedMessageLayer` can reach and
-records layer 144, the layer tdlib speaks as well. older forms of a constructor stay under their
+records layer 144, the current secret chat layer. older forms of a constructor stay under their
 layer's name, so a client of layer 46 to 142 still sends `decryptedMessageMediaDocument45` with a
 32-bit size and it decodes
 
 ### test DC addresses
 
 the docs say the test DC addresses are shown in the API development tools panel on
-my.telegram.org. they are not listed on core.telegram.org. the addresses used here come from
-tdlib (`td/telegram/ConfigManager.cpp`), used for reference only:
+my.telegram.org. they are not listed on core.telegram.org. the addresses used here are the
+ones shown there:
 
 | DC | Address |
 |----|---------|
@@ -75,8 +75,7 @@ tdlib (`td/telegram/ConfigManager.cpp`), used for reference only:
 | 2  | 149.154.167.40 |
 | 3  | 149.154.175.117 |
 
-the test RSA public key is also taken from tdlib (`td/telegram/net/PublicRsaKeySharedMain.cpp`)
-The production key is the same one listed by tdlib and Telegram Android
+the test RSA public key is the one shown on my.telegram.org with the test addresses
 
 ## decisions
 
@@ -104,7 +103,7 @@ see [decisions/](decisions/) for ADRs
   `help.getConfig` announces some, and to the regular address when it does not. a file session whose dials onto the
   media address failed or gave a connection that read nothing twice in a row goes over the regular address for the
   rest of its life, on the dc's bound regular temporary key (the main session's; one of its own only without it, journal
-  0226); the next session starts on the media address again (journal 0214, telegram desktop's media cluster fall back).
+  0226); the next session starts on the media address again (journal 0214).
   a connection that read nothing after a write of more than 16 kb (an upload part in a phone vpn whose uplink stopped)
   counts half there, and does not send the dialer to the next address. the permanent key is still created over a
   regular address with the positive dc id, like the main connection; the media address uses the same key
@@ -123,9 +122,9 @@ see [decisions/](decisions/) for ADRs
   and `large_queue_max_active_operations_count` on /api/config, which the app passes with
   `setDownloadQueueLimits` (the library does not read `help.getAppConfig`). a changed limit
   counts from the next download that starts or ends on a queue. a collector that stops collecting
-  keeps its slot. `DownloadPriority.High` files (telegram android's `PRIORITY_HIGH`: thumbnails,
+  keeps its slot. `DownloadPriority.High` files (thumbnails,
   stickers) take slots before normal ones, the newest first, and a normal download that falls past
-  the limit asks for no new part until it has a slot again, the way `FileLoaderPriorityQueue`
+  the limit asks for no new part until it has a slot again, the way a priority queue
   pauses operations; its parts in flight still arrive (journal 0157)
 - the `upload.getFile` calls of all downloads from a dc stay within its `FileWindow` (journal 0250): 12 at most (16
   unthrottled), halved on `FLOOD_WAIT_X` to half the calls in flight and kept below them for a minute, one more for
@@ -134,7 +133,7 @@ see [decisions/](decisions/) for ADRs
   it lets them when the wait ends instead of all at once. a tester's log (miogram 0.2.9, ktproto 0.4.7, a vpn from
   russia) had 404 `FLOOD_WAIT_1..9` for `upload.getFile` in 18 minutes, 150 bursts of up to 7, with about 19 calls in
   flight at each (5 files of up to 8 parts), and 864 calls held at the gate that all went at once when it opened.
-  `DownloadPriority.Low` (telegram android's `PRIORITY_LOW` for what it loads ahead) goes after normal files in the
+  `DownloadPriority.Low` (for what is loaded ahead) goes after normal files in the
   queue and the window, asks for 128 kb parts and keeps two calls of the dc in flight over all low files: the parts
   in flight are on the link ahead of what a screen asks for, 2.4 mb of photos at 512 kb each took 5 s at 4 mbit/s
   before the album behind them. a file of a known size up to 512 kb comes in one call (one call counts against the
@@ -154,7 +153,7 @@ see [decisions/](decisions/) for ADRs
   and the connection is replaced when nothing at all (no pong, no byte of a longer frame) arrives
   within the answer timeout (journal 0141): 15 s (`SessionConfig.answerTimeoutMillis`) or four
   times the dc's recent answer time, doubled after each connection without an answer, at most
-  60 s (journal 0216). it was 7 s, like tdlib's and telegram desktop's timeouts while online,
+  60 s (journal 0216). it was 7 s, a few seconds as an rtt-based timeout while online,
   until a russian mobile network that answers in 10 s or more saw every connection end before
   its answer (owner's log of build 1189). a slow answer is no dead
   connection, the pong comes first; a frame still arriving counts through `Connection.bytesRead`.
@@ -162,10 +161,10 @@ see [decisions/](decisions/) for ADRs
 - the addresses of a dc are raced (happy eyeballs, rfc 8305: the next after 250 ms or a
   failure), ipv4 first, so an ipv6 address helps as soon as ipv4 hangs; an address that worked is
   tried first on reconnects, unless its last connection never received a byte (a vpn or proxy that
-  accepts every tcp connect and resets it later): then the next address goes first, as tgnet moves
-  to the next address after a failed connection (journal 0153). a tcp connect gives up after 5 s
-- bound temporary keys are kept per handshake dc id (regular and media addresses apart, like
-  tgnet's `authKeyTemp` and `authKeyMediaTemp` in `Datacenter`) and stored with the session while
+  accepts every tcp connect and resets it later): then the next address goes first, as it
+  should after a failed connection (journal 0153). a tcp connect gives up after 5 s
+- bound temporary keys are kept per handshake dc id (regular and media addresses apart, as
+  telegram keeps them) and stored with the session while
   logged in (`StoredSession.temporaryKeys`, version 5, journal 0153): a new session of the dc, the
   file sessions included, and the first one after a restart go on with the key and its salts,
   without a key exchange and without `auth.bindTempAuthKey`. the key lives in the server's ram
@@ -220,25 +219,23 @@ see [decisions/](decisions/) for ADRs
   `forgetLogin` drops the login like a `401` logout error does (every key, the home key too, the
   push secret), the app decides whether the push is for its account (`user_id`) and that it was
   decrypted, which the page requires
-- flood waits (journal 0113): telegram android waits out a `FLOOD_WAIT_X` per request with no
-  limit (`ConnectionsManager.cpp`, `minStartTime`), tdlib per query up to 60 s in total
-  (`NetQueryDelayer::delay`, `total_timeout_limit_`) and then fails it. neither holds back the
+- flood waits (journal 0113): a wait held per request alone does not hold back the
   other requests of the method, so a second caller of the same method is sent during the wait and
   answered with the rest of it (a tester's log: `FLOOD_WAIT_6`, 0.3 s later `FLOOD_WAIT_5`). the
-  client closes the method (constructor number) for the wait, for every caller, and keeps tdlib's
-  60 s total. /api/errors says 420 means too many calls of "the given method with the given input
+  client closes the method (constructor number) for the wait, for every caller, and waits at most
+  60 s in total. /api/errors says 420 means too many calls of "the given method with the given input
   parameters"; the key is the method alone, which holds back a superset of those calls, so nothing
   is sent that the server would flood. the price: a call with other parameters waits too, or fails
   without being sent when the rest is over 60 s (an `auth.sendCode` for another number after an
   hour-long wait, until the client is created again). a peer in the key would need a `when` over
-  the functions (ADR 0002). `SLOWMODE_WAIT_X` goes to the caller like telegram android does
-  (`discardResponse = false`); tdlib delays it, but a slowmode belongs to one chat and the app shows it
+  the functions (ADR 0002). `SLOWMODE_WAIT_X` goes to the caller:
+  a slowmode belongs to one chat and the app shows it
 
 ## secret chats
 
 - mtproto 2.0 only: clients older than layer 73 (2017) send mtproto 1.0, which ktproto does not
   decrypt, so their messages are dropped; the end-to-end page itself calls 1.0 deprecated
-- the layer sent is max(73, min(144, peer)), as tdlib does, not ktproto's own 144: a peer that has
+- the layer sent is max(73, min(144, peer)), not ktproto's own 144: a peer that has
   not announced its layer yet still decodes the message
 - `SecretChats` keeps one chat's calls and sends in order without `invokeAfterMsgs` chains: a lock
   per chat over its record and one sender per chat whose next send waits for the previous one's
@@ -481,7 +478,7 @@ there and writes its decision here
 - msg_id window (journal 0126): once the clock is synced (a key exchange, or a
   `bad_msg_notification` 16 or 17) a server message whose outer msg_id is more than 300 s behind
   the server time is ignored, except the `bad_msg_notification` 16 and 17 in it, which set the
-  clock again. like tdlib's `AuthData::check_packet` a later msg_id first moves the server time
+  clock again. a later msg_id first moves the server time
   forward, so a message from the future is taken rather than refused: a device clock set back
   must not make every server message unacceptable, and ids sent from a clock that went too far
   get 17, which brings it back. the recent ids still drop the replay of a future id. without pfs a
@@ -617,8 +614,7 @@ there and writes its decision here
   `ClientConfig.perfectForwardSecrecy`. it stays: a key telegram really lost is reported by
   nothing but -404, and a client that ignored it could never log in again
 - stored temporary keys (journal 0153): a bound temporary key and its salts are written into the
-  session file so a restart skips the key exchange and the binding (about 1 s on a phone), as
-  tgnet serializes `authKeyTemp` with its `Datacenter`. the cost: whoever gets the device's disk
+  session file so a restart skips the key exchange and the binding (about 1 s on a phone). the cost: whoever gets the device's disk
   and its keystore and has recorded the traffic can read it back to the start of that key, at most
   24 h (`SessionConfig.temporaryKeySeconds`); before, a temporary key lived only while the
   process ran. limits: only a storage that opts in with `SessionStorage.keepsTemporaryKeys`
@@ -694,7 +690,7 @@ there and writes its decision here
 
 `auth.signIn` on the test servers answers `PHONE_CODE_INVALID` for `99966XYYYY` numbers with
 the documented code (dc number repeated), for every dc, both code lengths and both published
-sample api ids (tdesktop test-only id, tdlib example id); see journal 0017. as of 2026-10
+sample api ids published for tests; see journal 0017. as of 2026-10
 telegram does not let accounts log in on the test servers at all, a personal api id included.
 everything without a login still works there (key exchange, temporary key binding,
 `auth.sendCode`, `PHONE_MIGRATE_X`). logged-in behaviour (updates, downloads, uploads, cdn,

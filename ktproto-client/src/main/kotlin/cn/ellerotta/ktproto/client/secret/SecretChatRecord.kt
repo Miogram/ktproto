@@ -108,7 +108,7 @@ internal class SecretChatRecord(
     /** messages that came before `updateEncryption` made the chat ready, decrypted once it is */
     val early: MutableList<Early> = mutableListOf(),
 ) {
-    /** the layer messages are sent with, as tdlib does: the lower of both, at least the first one of mtproto 2.0 */
+    /** the layer messages are sent with: the lower of both, at least the first one of mtproto 2.0 */
     val layer: Int get() = maxOf(MIN_LAYER, minOf(LAYER, peerLayer))
 
     fun toChat(): SecretChat = SecretChat(

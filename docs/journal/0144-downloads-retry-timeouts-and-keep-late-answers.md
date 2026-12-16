@@ -25,11 +25,9 @@ the app's device qa (miogram journal 0644, its protocol log): a 21 mb file never
 about 7.3 mb dc 2 answered `rpc_error -503 Timeout for GetFile` to two parts in a row every ~6 s;
 the fourth for one part was over `retries = 3`, `downloadFile` threw, its workers were cancelled
 and the other part's answer, sent by telegram a moment later, came as `rpc_result for unknown
-request` (19:06:13.999 and 19:06:14.491). telegram android never gives up on such errors: tgnet's
-`ConnectionsManager` repeats a request answered with 500 or a negative code after
-`min(serverFailureCount, 10)` seconds unless it is flagged to fail on server errors, which
-`FileLoadOperation`'s `upload.getFile` is not, and it holds `FLOOD_WAIT_X` requests until the wait
-is over. a late answer to an id the session gave up is the server's work and is used now instead of
+request` (19:06:13.999 and 19:06:14.491). -503 says the request may be repeated, so a
+download has no reason to give up on it: a part is asked for again with a growing wait, and
+`FLOOD_WAIT_X` is waited out. a late answer to an id the session gave up is the server's work and is used now instead of
 being thrown away
 
 ## based on
@@ -37,8 +35,6 @@ being thrown away
 - https://core.telegram.org/api/errors#other-error-codes (-503 `Timeout`: the request may be
   repeated, the server may still answer)
 - https://core.telegram.org/mtproto/service_messages_about_messages
-- telegram android `TMessagesProj/jni/tgnet/ConnectionsManager.cpp` (`serverFailureCount`,
-  `RequestFlagFailOnServerErrors`, `FLOOD_WAIT_`), `FileLoadOperation.java` (request flags)
 
 ## verification
 
@@ -61,5 +57,5 @@ after the third retry. not run: `./gradlew build`, `scripts/check-all.sh`
 
 ## left
 
-- a cancelled call is only forgotten, no `rpc_drop_answer` goes to the server (tgnet sends one), so
+- a cancelled call is only forgotten, no `rpc_drop_answer` goes to the server, so
   telegram still sends the answer of a cancelled file part

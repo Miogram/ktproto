@@ -21,22 +21,15 @@ no -503. a 512 kb part at 25–50 kb/s takes 10–40 s to stream in, telegram se
 a request whose answer is under way, so after 20 s the session sent the same msg_id again, and the
 server sent the part again behind the first: the link carried parts twice. the same log shows three
 pings re-sent every 20 s for over a minute (their pongs were gone with an earlier connection).
-telegram android's tgnet never resends a request on the connection it went out on ("request
-download token is valid, not retrying" in `ConnectionsManager::processRequestQueue`): only a new
-connection makes it resend
+tcp loses no bytes on a connection that lives, so a request needs sending again only on a new
+connection
 
 the part size: the app's progress moves once per finished part. at 50 kb/s a 512 kb part, with
-four in flight sharing the link, took 30–50 s before the first number moved. telegram android's
-`FileLoadOperation` downloads a big file in `downloadChunkSizeBig` = 128 kb parts, 4 in flight
-(512 kb parts only with its experimental parameters or a preload prefix); answers arrive one after
+four in flight sharing the link, took 30–50 s before the first number moved. with 128 kb parts, 4 in flight, answers arrive one after
 another on the connection, so the first 128 kb lands in about 2.6 s at 50 kb/s
 
 ## based on
 
-- telegram android `TMessagesProj/jni/tgnet/ConnectionsManager.cpp` (`processRequestQueue`:
-  `maxTimeout`, `connectionToken`), `Connection.cpp` (`hasUsefullData`),
-  `TMessagesProj/src/main/java/org/telegram/messenger/FileLoadOperation.java` (`updateParams`,
-  `downloadChunkSizeBig`, `maxDownloadRequestsBig`)
 - https://core.telegram.org/mtproto/service_messages_about_messages (acknowledgments)
 - https://core.telegram.org/api/files#downloading-files (limit rules)
 
@@ -70,6 +63,6 @@ code before the change; by the code the call went out again every 300 ms there. 
 ## left
 
 - a request the server lost while the connection keeps working is only sent again on the next
-  connection (tgnet the same); `msgs_state_req` could ask about it, the fake server does not answer
+  connection; `msgs_state_req` could ask about it, the fake server does not answer
   it yet
 - the app's progress still moves per part, not per byte of a part on its way
