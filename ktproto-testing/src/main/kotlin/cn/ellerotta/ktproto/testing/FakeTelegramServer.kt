@@ -227,6 +227,16 @@ public class FakeTelegramServer(
 
     internal fun sessionState(sessionId: Long): FakeSessionState = sessions.getOrPut(sessionId) { FakeSessionState() }
 
+    // per session the connection its last message came on: the one telegram answers it over
+    private val sessionConnections = ConcurrentHashMap<Long, ServerConnection>()
+
+    internal fun sessionUses(sessionId: Long, connection: ServerConnection) {
+        sessionConnections[sessionId] = connection
+    }
+
+    /** the open connection [sessionId] uses now, null when it has none */
+    internal fun connectionOf(sessionId: Long): ServerConnection? = sessionConnections[sessionId]?.takeIf { !it.closed && it in connections }
+
     private var lastMessageId = 0L
 
     /** a server msg_id from the clock, above every one given out before on any connection: unique within each session */

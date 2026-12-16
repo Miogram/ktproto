@@ -286,7 +286,10 @@ exits with status 1 if anything failed
   or never while `silent`): an uplink stall while pushes keep coming moves the call to a second connection at the 4 s
   timeout, and the main session closes the first once the second answered; with `rejectParallelMainSessions` a call made
   while the second connection had not answered yet waits for that instead of going over it beside the first, and the fake
-  ends no login (journal 0258); an answer to a call written before the probe, coming after it, holds the stall
+  ends no login (journal 0258); a call the fake holds keeps the next call's ping unanswered on that connection, the main
+  session switches to a second one and closes the first, and the held call's answer, let go with no clock moving, comes
+  on the second at once (`answer delivered on another connection of the session`, journal 0260); an answer to a call
+  written before the probe, coming after it, holds the stall
   seen only one recheck longer: 5 s, not 8 s (journal 0257); with no uplink at all the connection that receives is never closed in 60 s of the
   test clock (at most one beside it) and the call is answered once the uplink is back; a slow but live connection is
   closed once the second answered, its 20 kb part goes again there and the server runs it once (journal 0258); after one answer of 10 s the

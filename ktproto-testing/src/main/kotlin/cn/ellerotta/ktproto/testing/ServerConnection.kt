@@ -241,6 +241,7 @@ internal class ServerConnection(
                 sendEncrypted(outgoing(info.toByteArray(), contentRelated = true, response = false))
             }
         }
+        server.sessionUses(message.sessionId, this)
         // like telegram, the session's answers that found no connection go out on the one it uses now
         val waiting = server.sessionState(message.sessionId).let { state -> synchronized(state) { state.undelivered.toList().also { state.undelivered.clear() } } }
         for (result in waiting) {
@@ -419,6 +420,13 @@ internal class ServerConnection(
             return
         }
         if (behaviour.answerDelayMillis > 0) delay(behaviour.answerDelayMillis)
+        // telegram answers the session over the connection it uses now, which need not be the one the call came on
+        // (https://core.telegram.org/mtproto/description#session): a client that left this one for another gets it there
+        val current = server.connectionOf(sessionKey)
+        if (current != null && current !== this) {
+            server.events += "answer delivered on another connection of the session"
+            return current.deliverAnswer(sessionKey, w.toByteArray())
+        }
         if (closed) return undelivered(sessionKey, w.toByteArray())
         val answer = outgoing(w.toByteArray(), contentRelated = true, response = true)
         try {
@@ -433,6 +441,15 @@ internal class ServerConnection(
         } catch (e: java.io.IOException) {
             undelivered(sessionKey, w.toByteArray())
             throw e
+        }
+    }
+
+    /** sends [result], the answer to a call of [session] that came on another connection; kept for the next one if this one is gone */
+    suspend fun deliverAnswer(session: Long, result: ByteArray) {
+        try {
+            sendEncrypted(outgoing(result, contentRelated = true, response = true))
+        } catch (e: java.io.IOException) {
+            undelivered(session, result)
         }
     }
 

@@ -339,13 +339,13 @@ class FakeServerSessionTest {
         val session = openSession(server, SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100, resendAfterMillis = 300), log = log)
         val call = async { session.invoke(SaveFilePart(1L, 0, ByteArray(1024))) }
         withTimeout(5_000) { while ((server.executions[SaveFilePart.CONSTRUCTOR_ID] ?: 0) < 1 || synchronized(log) { log.none { it.startsWith("<- quick ack for msg") } }) delay(20) }
-        // the server ends the connection while it runs the call, so the answer waits for the session's next one
+        // the server ends the connection while it runs the call, so the answer goes on the session's next one
         server.dropConnections()
         assertEquals(true, withTimeout(10_000) { call.await() })
         val lines = synchronized(log) { log.toList() }
         assertEquals(1, server.executions[SaveFilePart.CONSTRUCTOR_ID])
         assertTrue(server.events.contains("msgs_state_req"), server.events.toString())
-        assertTrue(server.events.contains("answer delivered on a later connection"), server.events.toString())
+        assertTrue(server.events.any { it == "answer delivered on a later connection" || it == "answer delivered on another connection of the session" }, server.events.toString())
         assertTrue(server.events.none { it == "duplicate request, cached answer" }, server.events.toString())
         assertTrue(lines.any { it.startsWith("asking the server about 1 calls") }, lines.toString())
         assertTrue(lines.none { it.startsWith("re-sending") }, lines.toString())
@@ -969,6 +969,49 @@ class FakeServerSessionTest {
         assertTrue(server.events.none { it.startsWith("parallel main sessions") }, "${server.events} $lines")
         assertTrue(first.closed, "the stalled connection closes once the second answers: $lines")
         pushing.cancel()
+        session.close()
+    }
+
+    @Test
+    fun aCallTheServerHoldsIsAnsweredOnTheConnectionTheSessionSwitchedTo() = test { server ->
+        // an app test held messages.getCustomEmojiDocuments: the fake answered nothing more on that connection, the ping of
+        // the next call went unanswered, the main session switched to a second connection and closed the first, and the
+        // answer, ready after that, went out on the closed one: the client had it only 20 s later, after asking the server
+        // twice. telegram answers a session over the connection it uses now (journal 0260)
+        val config = SessionConfig(fetchFutureSalts = false, reconnectDelayMillis = 100)
+        val clock = TestClock()
+        val log = mutableListOf<String>()
+        val reached = CompletableDeferred<Unit>()
+        val held = CompletableDeferred<Unit>()
+        val configHandler = assertNotNull(server.rpc.handler(GetConfig.CONSTRUCTOR_ID))
+        server.rpc.on(GetConfig.CONSTRUCTOR_ID) { request ->
+            reached.complete(Unit)
+            held.await()
+            with(configHandler) { handle(request) }
+        }
+        val (session, connections) = pathSession(server, config, clock, log)
+        assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        delay(200)
+        val slow = async { session.invoke(GetConfig) }
+        withTimeout(5_000) { reached.await() }
+        delay(300)
+        // the next call's ping waits behind the held call on the first connection
+        val next = async { session.invoke(GetNearestDc) }
+        delay(300)
+        fun switched() = synchronized(log) { log.any { "connection 2 answered: connection 1 closes" in it } }
+        var advanced = 0L
+        while (!switched() && advanced < 3 * config.answerTimeoutMillis) {
+            clock.advance(500)
+            advanced += 500
+            delay(100)
+        }
+        assertTrue(switched(), synchronized(log) { log.toList() }.toString())
+        assertTrue(connections.first().closed)
+        assertEquals(server.dcId, withTimeout(5_000) { next.await() }.thisDc)
+        held.complete(Unit)
+        // no clock moves from here: nothing the session times would send another message
+        assertEquals(server.dcId, withTimeout(5_000) { slow.await() }.thisDc)
+        assertTrue(server.events.contains("answer delivered on another connection of the session"), server.events.toString())
         session.close()
     }
 

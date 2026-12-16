@@ -246,6 +246,9 @@ every change updates, in the same commit:
   call for the auth key (journal 0080): a test that pushes must make a call first, and after a
   reconnect wait for the client's catch-up (`FakeUpdates.differenceRequests`,
   `stateRequests`) or `FakeTelegramServer.updatesConnections()`; pings do not count
+- the fake answers a call over the connection its session's last message came on, not always the one the call came on
+  (journal 0260), but runs the messages of one connection one after another: a call a test holds keeps that connection's
+  pongs back, so after the answer timeout a main session dials a second connection and closes the first
 
 ## next steps
 
