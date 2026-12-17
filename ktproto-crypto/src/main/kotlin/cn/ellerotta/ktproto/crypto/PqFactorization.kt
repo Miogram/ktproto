@@ -99,18 +99,47 @@ public object PqFactorization {
     /** `(a + b) mod n` for `0 <= a, b < n < 2^63`, without overflow */
     private fun addMod(a: Long, b: Long, n: Long): Long = if (a >= n - b) a - (n - b) else a + b
 
-    /** `(a * b) mod n` for `0 <= a, b < n < 2^63` by double-and-add */
+    /** `(a * b) mod n` for `0 <= a, b < n < 2^63`: the 126-bit product by [Math.multiplyHigh], then its remainder */
     internal fun mulMod(a: Long, b: Long, n: Long): Long {
-        var result = 0L
-        var x = a % n
-        var y = b % n
-        while (y > 0) {
-            if (y and 1L == 1L) result = addMod(result, x, n)
-            x = addMod(x, x, n)
-            y = y shr 1
+        val x = a % n
+        val y = b % n
+        val high = Math.multiplyHigh(x, y)
+        val low = x * y
+        return if (high == 0L && low >= 0L) low % n else remainder(high, low, n)
+    }
+
+    /**
+     * `(high * 2^64 + low) mod n` for `0 <= high < n < 2^63`, [low] unsigned: two 32-bit digits of a long division by
+     * [n] shifted to its top bit (knuth's algorithm d, the `divlu` of hacker's delight)
+     */
+    private fun remainder(high: Long, low: Long, n: Long): Long {
+        val shift = n.countLeadingZeroBits()
+        val d = (n shl shift).toULong()
+        val dHigh = d shr 32
+        val dLow = d and DIGIT_MASK
+        // shift is 1 to 63 for 0 < n < 2^63, and high < n keeps top below d
+        val top = ((high shl shift) or (low ushr (64 - shift))).toULong()
+        val bottom = (low shl shift).toULong()
+        val rest = digit(top, bottom shr 32, d, dHigh, dLow)
+        return (digit(rest, bottom and DIGIT_MASK, d, dHigh, dLow) shr shift).toLong()
+    }
+
+    /** `(top * 2^32 + next) mod d` for `top < d`, [d] with its top bit set, `next < 2^32` */
+    private fun digit(top: ULong, next: ULong, d: ULong, dHigh: ULong, dLow: ULong): ULong {
+        var q = top / dHigh
+        var rest = top - q * dHigh
+        // the estimate is at most 2 too large
+        while (q >= DIGIT_BASE || q * dLow > (rest shl 32) + next) {
+            q--
+            rest += dHigh
+            if (rest >= DIGIT_BASE) break
         }
-        return result
+        return (top shl 32) + next - q * d
     }
 
     private tailrec fun gcd(a: Long, b: Long): Long = if (b == 0L) a else gcd(b, a % b)
 }
+
+private const val DIGIT_BASE: ULong = 0x1_0000_0000uL
+
+private const val DIGIT_MASK: ULong = 0xFFFF_FFFFuL

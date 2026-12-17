@@ -117,6 +117,38 @@ class PrimitivesTest {
     }
 
     @Test
+    fun mulModAgreesWithBigInteger() {
+        val random = Random(263)
+        val moduli = listOf(2L, 3L, 7L, 0xFFFF_FFFFL, 0x1_0000_0001L, 1L shl 32, 1L shl 62, (1L shl 62) + 1, Long.MAX_VALUE, Long.MAX_VALUE - 24) +
+            List(1_000) { random.nextLong(2, Long.MAX_VALUE) } + List(300) { random.nextLong(2, 1L shl random.nextInt(2, 63)) }
+        for (n in moduli) {
+            val operands = listOf(0L, 1L, n - 1, n / 2, n - 2).filter { it >= 0 } + List(20) { random.nextLong(0, n) }
+            for (a in operands) for (b in operands) {
+                val expected = BigInteger.valueOf(a).multiply(BigInteger.valueOf(b)).mod(BigInteger.valueOf(n)).toLong()
+                assertEquals(expected, PqFactorization.mulMod(a, b, n), "$a * $b mod $n")
+            }
+        }
+    }
+
+    @Test
+    fun pqFactorsOfKnownNumbers() {
+        // telegram's kind (the auth key sample's pq), squares, and numbers of more factors, whose first factor found
+        // depends on every step of rho: the values pin the walk of the double-and-add mulmod it replaced
+        val known = mapOf(
+            3358800871349344843L to PqFactorization.Factors(1786331737L, 1880278339L),
+            1786331737L * 3037000493L to PqFactorization.Factors(1786331737L, 3037000493L),
+            2147483647L * 2147483647L to PqFactorization.Factors(2147483647L, 2147483647L),
+            4294967291L * 2147483629L to PqFactorization.Factors(2147483629L, 4294967291L),
+            1000003L * 1000033L * 7919L to PqFactorization.Factors(7919L, 1000036000099L),
+            9L * 1000003L * 1000033L to PqFactorization.Factors(9L, 1000036000099L),
+            4052555153018976267L to PqFactorization.Factors(9L, 450283905890997363L), // 3^39
+            307444891294245705L to PqFactorization.Factors(3L, 102481630431415235L), // the odd primes to 47
+            Long.MAX_VALUE to PqFactorization.Factors(511L, 18049651735527937L),
+        )
+        for ((pq, factors) in known) assertEquals(factors, PqFactorization.factorize(pq), "$pq")
+    }
+
+    @Test
     fun dhParameterChecks() {
         val p = DhChecks.KNOWN_SAFE_PRIME
         DhChecks.checkDhParams(3, p)

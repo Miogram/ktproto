@@ -191,7 +191,8 @@ exits with status 1 if anything failed
   (tmp key/iv, answer decryption, client data encryption, g_b, auth_key, new_nonce_hash1, pq)
 - `PrimitivesTest`: AES-IGE OpenSSL vectors, AES-CTR NIST vector and streaming, SHA vectors,
   pq factorization (a prime and a number rho cannot split within its step limit refused at once),
-  overflow-safe mulmod, DH parameter and range checks, production key
+  overflow-safe mulmod, mulmod against `BigInteger` for edge and random operands and moduli below 2^63 and pinned factors
+  of known pq values, squares and numbers of three and more primes (journal 0263), DH parameter and range checks, production key
   fingerprint, RSA_PAD round trip with a generated key and tamper detection, MTProto 2.0 key
   derivation vectors, `AuthKey` basics (its `toString` shows no key id)
 - `PrimalityTest` (journal 0148): `millerRabin` passes telegram's and rfc 3526's safe primes and
@@ -228,6 +229,12 @@ exits with status 1 if anything failed
 - `ReadGrowingTest`: 100 bytes of a frame announced as 16 mib allocate less than 256 kib (the
   thread's allocation counter) before the end of the stream fails the read; lengths around the
   64 kib start and its doublings arrive whole from a stream giving 4093 bytes a read
+- `TcpReadTest` (journal 0263): over loopback, a read cancelled mid header or mid body ends with its timeout and leaves
+  the connection closed, a peer closing mid header or mid body ends the read with "connection closed by peer" and the
+  `EOFException`, a blocked read ends with `TransportClosedException` when the connection closes, 2000 frames sent
+  together arrive whole and in order with `bytesRead` counting them; on a recording socket, bytes already here are read
+  on the caller's thread, a read that may block leaves it, and a cancelled caller with its bytes here gets its
+  cancellation and the socket closes
 - `ProxyTransportTest`: socks5 through `FakeSocks5Proxy` (credentials, address forms), mtproxy
   secrets (hex, base64url, `dd`, `ee`), fake tls signed with the key and a forged answer refused;
   a socks5 and an `ee` proxy that stay silent end `MtProtoTransport.connect` at its 500 ms

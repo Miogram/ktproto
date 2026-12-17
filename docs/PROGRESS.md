@@ -415,3 +415,11 @@ BUILD SUCCESSFUL in 1m 33s
 TL api.tl: 1788 constructors, 908 functions, 0 skipped
 LegacyConstructorTest 4/0, ApiSchemaTest 7/0, SchemaWireFormatTest 1/0, UnknownConstructorTest 6/0
 ```
+
+## reads without a hop, mulmod by multiply high (journal 0263)
+
+```
+/tmp/standalone-gradle.sh /Users/ian/miogram/wt/ktp-fixes :ktproto-transport:test :ktproto-crypto:test :ktproto-session:test --continue
+BUILD SUCCESSFUL in 2m 14s
+ktproto-transport 42/0, ktproto-crypto 47/0, ktproto-session 119/0
+```

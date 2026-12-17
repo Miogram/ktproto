@@ -7,6 +7,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.EOFException
 import java.io.FilterInputStream
@@ -16,6 +21,7 @@ import java.io.OutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import kotlin.coroutines.resume
 
 /** a bidirectional byte stream (a TCP socket, possibly wrapped by obfuscation) */
 @InternalKtprotoApi
@@ -76,14 +82,29 @@ public class TcpConnection private constructor(private val socket: Socket, priva
         }
     }
 
-    override suspend fun readExactly(count: Int): ByteArray = blocking {
-        try {
-            readGrowing(input, count)
-        } catch (e: EOFException) {
-            throw TransportClosedException("connection closed by peer", e)
-        } catch (e: IOException) {
-            throw TransportClosedException("read failed: ${e.message}", e)
+    override suspend fun readExactly(count: Int): ByteArray {
+        if (arrived() < count) return blocking { read(count) }
+        // a frame's body mostly comes with its header: bytes already here are read on the caller's thread, no hop
+        if (!currentCoroutineContext().isActive) {
+            close()
+            currentCoroutineContext().ensureActive()
         }
+        return read(count)
+    }
+
+    private fun read(count: Int): ByteArray = try {
+        readGrowing(input, count)
+    } catch (e: EOFException) {
+        throw TransportClosedException("connection closed by peer", e)
+    } catch (e: IOException) {
+        throw TransportClosedException("read failed: ${e.message}", e)
+    }
+
+    /** bytes a read takes without blocking: those buffered and those the socket holds; 0 once it is closed */
+    private fun arrived(): Int = try {
+        input.available()
+    } catch (_: IOException) {
+        0
     }
 
     override val bytesRead: Long get() = counting.count
@@ -95,17 +116,27 @@ public class TcpConnection private constructor(private val socket: Socket, priva
         }
     }
 
-    /** runs the blocking [block] on [Dispatchers.IO]; cancelling the caller closes the socket, which ends the block at once */
-    private suspend inline fun <T> blocking(crossinline block: () -> T): T = coroutineScope {
-        // the block never fails the scope: a cancelled caller gets its cancellation, not the error of the closed socket
-        val running = async(Dispatchers.IO) { runCatching { block() } }
-        try {
-            running.await()
+    /**
+     * runs the blocking [block] on [Dispatchers.IO], without a hop when the caller is there already; cancelling the
+     * caller closes the socket, which ends the block at once
+     */
+    private suspend inline fun <T> blocking(crossinline block: () -> T): T {
+        val result = try {
+            withContext(Dispatchers.IO) {
+                // the continuation is cancellable while the block runs: its handler closes the socket from the cancelling
+                // thread, and a cancelled caller gets its cancellation, not the error of the closed socket
+                suspendCancellableCoroutine<Result<T>> { running ->
+                    running.invokeOnCancellation { close() }
+                    running.resume(runCatching { block() })
+                }
+            }
         } catch (e: CancellationException) {
+            // also one cancelled as the block returned: what it read or wrote is lost, the stream is out of step
             close()
             throw e
         }
-    }.getOrThrow()
+        return result.getOrThrow()
+    }
 
     public companion object {
         /**

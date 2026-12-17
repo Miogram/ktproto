@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - docs: the code comments, api reference, guides, notes and journals describe each behaviour on its own merits and the spec it follows, without naming other telegram clients or telegram's own apps; no code changes (journal 0261)
+- transport: a tcp read of bytes already arrived (a frame's body that came with its header, a burst of small frames) runs on the caller's thread without a dispatch, and a read that may block switches to `Dispatchers.IO` only when the caller is elsewhere, instead of a scope, a child job and two dispatches for every header and every body; cancellation, the peer's close and the read errors behave as before (journal 0263)
+- crypto: the pq of a key exchange is factorized with a mulmod of `Math.multiplyHigh` and a 128 by 64 bit remainder instead of 64 doublings, about 22 times faster on the jvm, with the same factors (journal 0263)
 
 ### Fixed
 
