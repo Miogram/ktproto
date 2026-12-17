@@ -101,7 +101,7 @@ runs the JUnit Platform tests of every module. results are written to
 - `KotlinGeneratorTest`: generated layout, namespaces, generic functions, transitive skipping of
   `Object`, keyword escaping, clash detection, sample coverage, the `Undecodable` stand-in of a
   recoverable type (fixed offsets of `id` and `out`) and `followedByVector` of its vector fields,
-  secret fields printed through `tlHidden` and phones through `tlMaskPhone` in `toString`, file
+  secret fields marked hidden and phones masked in the field table (`tlFields`) that the shared `toString` reads, file
   keys and ivs of secret media hidden while `key:string` stays visible; invite hashes and links,
   payloads, match codes, the beginning of a login word and every name ending in `slug` (journal 0190);
   a schema line with `*/`, a backtick, quotes or `$` refused by the generator itself (journal 0193);
@@ -133,6 +133,11 @@ exits with status 1 if anything failed
 `./gradlew :ktproto-api:test`
 
 - `GeneratedRoundTripTest`: 4303 samples, every API constructor and non-generic function
+- `GeneratedMembersTest` (journal 0265): `toString` of 17 values (nested, vectors of objects and of bytes, bytes longer
+  than the preview, empty bytes and vectors, flags, nulls, doubles, a generic wrapper, fieldless objects, hidden fields
+  and a masked phone) as the classes printed them before the shared `toString`; equal values equal and hash alike,
+  bytes and `Vector<bytes>` by content, any field or another constructor with the same fields tells values apart,
+  doubles compare as numbers (`0.0` is `-0.0`, `NaN` is not itself)
 - `ApiSchemaTest`: layer constant, generic wrappers, flags, shared flag bits, `Bool` and vector
   results, decoder dispatch, `toString`
 - `LegacyConstructorTest`: bytes of layers 225 to 229 decode as layer 236's constructors: a hand-built
@@ -878,4 +883,5 @@ scripts/tree-shaking-report.py
 ```
 
 fails if r8 keeps classes that the probe does not use (messages, updates, files, config) or
-drops the one method it calls
+drops the one method it calls; a class r8 merged into another or inlined counts as kept, the mapping names its members
+with it

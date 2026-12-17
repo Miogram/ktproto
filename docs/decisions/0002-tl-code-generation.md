@@ -15,7 +15,11 @@ method ships the whole schema
 
 the generator (`build-logic`, task `generateTlSources`) emits:
 
-- one top-level class per constructor (`data object` when it has no fields);
+- one top-level class per constructor (an `object` when it has no fields);
+- every constructor and function extends the runtime's `TlCombinator`, which prints, compares and hashes it from the
+  field table the class gives (`tlFields`: the class and field names with the fields to hide, then the values), so
+  the classes carry no `toString`, `equals` or `hashCode` of their own; the base holds no state, an object is no
+  larger for it (journal 0265);
 - one `sealed interface Type<Name>` per type with more than one constructor; a type with a
   single constructor is represented directly by its constructor class;
 - one class per function implementing `TlFunction<R>`; generic functions such as

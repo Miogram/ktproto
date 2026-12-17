@@ -9,6 +9,12 @@ class KotlinGeneratorTest {
     private fun generate(tl: String) = KotlinGenerator(TlParser.parse(tl), "p", "test.tl")
     private fun generate(tl: String, legacy: String) = KotlinGenerator(TlParser.parse(tl), "p", "test.tl", legacy = TlParser.parse(legacy).constructors)
 
+    // the marks of the fields in the field table of [className] in [code]: `#` hidden, `+` a phone, empty when printed as it is
+    private fun fieldMarks(code: String, className: String): Map<String, String> {
+        val shape = requireNotNull(Regex("kotlin\\.arrayOf\\(\"$className\\(([^\"]*)\"").find(code)) { "no field table of $className" }
+        return shape.groupValues[1].split(',').associate { it.trimStart('#', '+') to it.takeWhile { c -> c == '#' || c == '+' } }
+    }
+
     @Test
     fun aLegacyConstructorOfASealedTypeDecodesAsTheCurrentOne() {
         val code = generate("a#1 flags:# x:flags.0?int y:flags.1?int = T;\nb#2 = T;", "a#9 flags:# x:flags.0?int = T;").generate().getValue("p/types/TypeT.kt")
@@ -65,8 +71,10 @@ class KotlinGeneratorTest {
         val files = generate("a#1 = T;\nb#2 x:long = T;").generate()
         val code = files.getValue("p/types/TypeT.kt")
         assertTrue("public sealed interface TypeT" in code)
-        assertTrue("public data object A" in code)
-        assertTrue("public class B(" in code)
+        assertTrue("public object A : cn.ellerotta.ktproto.tl.TlCombinator(), p.types.TypeT, TlDecoder<A>" in code, code)
+        assertTrue("override fun tlFields(): kotlin.Array<kotlin.Any?> = kotlin.arrayOf(\"A\")" in code)
+        assertTrue("public class B(\n    public val x: kotlin.Long,\n) : cn.ellerotta.ktproto.tl.TlCombinator(), p.types.TypeT {" in code)
+        assertTrue("override fun tlFields(): kotlin.Array<kotlin.Any?> = kotlin.arrayOf(\"B(x\", this.x)" in code)
         assertTrue("p.types.B.CONSTRUCTOR_ID -> p.types.B.decodeBare(reader)" in code)
     }
 
@@ -74,7 +82,7 @@ class KotlinGeneratorTest {
     fun functionsGoToNamespacePackages() {
         val files = generate("a#1 = A;\n---functions---\nhelp.getA#2 = A;\nfoo#3 {X:Type} q:!X = X;").generate()
         val help = files.getValue("p/functions/help/FunctionsHelp.kt")
-        assertTrue("public data object GetA : cn.ellerotta.ktproto.tl.TlFunction<p.types.A>" in help)
+        assertTrue("public object GetA : cn.ellerotta.ktproto.tl.TlCombinator(), cn.ellerotta.ktproto.tl.TlFunction<p.types.A>" in help)
         val root = files.getValue("p/functions/Functions.kt")
         assertTrue("public class Foo<X>(" in root)
         assertTrue("this.q.decodeResult(reader)" in root)
@@ -126,7 +134,7 @@ class KotlinGeneratorTest {
         assertTrue("public interface WithUsers {" in iface)
         assertTrue("public val users: kotlin.collections.List<p.types.TypeUser>" in iface)
         val users = files.getValue("p/types/ns/Users.kt")
-        assertTrue(") : cn.ellerotta.ktproto.tl.TlObject, p.types.WithUsers {" in users)
+        assertTrue(") : cn.ellerotta.ktproto.tl.TlCombinator(), p.types.WithUsers {" in users)
         assertTrue("override val users: kotlin.collections.List<p.types.TypeUser>," in users)
         assertTrue("WithUsers" !in files.getValue("p/types/Maybe.kt"))
         assertTrue("WithUsers" !in files.getValue("p/types/Ids.kt"))
@@ -166,20 +174,15 @@ class KotlinGeneratorTest {
     fun secretFieldsAreHiddenAndPhonesMaskedInToString() {
         val code = generate("login#1 flags:# phone:string phone_code_hash:string token:flags.0?bytes file_reference:bytes id:long = Login;")
             .generate().getValue("p/types/Login.kt")
-        assertTrue("sb.append(\"phone=\").append(cn.ellerotta.ktproto.tl.tlMaskPhone(this.phone))" in code)
-        assertTrue("sb.append(\", phoneCodeHash=\").append(cn.ellerotta.ktproto.tl.tlHidden(this.phoneCodeHash))" in code)
-        assertTrue("sb.append(\", token=\").append(cn.ellerotta.ktproto.tl.tlHidden(this.token))" in code)
-        assertTrue("sb.append(\", fileReference=\").append(cn.ellerotta.ktproto.tl.tlHidden(this.fileReference))" in code)
-        assertTrue("sb.append(\", id=\").append(this.id)" in code)
+        val table = "kotlin.arrayOf(\"Login(+phone,#phoneCodeHash,#token,#fileReference,id\", this.phone, this.phoneCodeHash, this.token, this.fileReference, this.id)"
+        assertTrue(table in code, code)
     }
 
     @Test
     fun fileKeysOfSecretMediaAreHiddenButNamedKeysAreNot() {
         val code = generate("media#1 key:bytes iv:bytes size:int = Media;\nentry#2 key:string = Entry;").generate()
-        val media = code.getValue("p/types/Media.kt")
-        assertTrue("sb.append(\"key=\").append(cn.ellerotta.ktproto.tl.tlHidden(this.key))" in media)
-        assertTrue("sb.append(\", iv=\").append(cn.ellerotta.ktproto.tl.tlHidden(this.iv))" in media)
-        assertTrue("sb.append(\"key=\").append(this.key)" in code.getValue("p/types/Entry.kt"))
+        assertEquals(mapOf("key" to "#", "iv" to "#", "size" to ""), fieldMarks(code.getValue("p/types/Media.kt"), "Media"))
+        assertEquals(mapOf("key" to ""), fieldMarks(code.getValue("p/types/Entry.kt"), "Entry"))
     }
 
     @Test
@@ -195,15 +198,14 @@ class KotlinGeneratorTest {
             payments.assign#5 receipt:bytes = Invite;
         """.trimIndent()
         val code = generate(tl).generate().values.joinToString("\n")
-        fun hidden(name: String, first: Boolean = false) =
-            "sb.append(\"${if (first) "" else ", "}$name=\").append(cn.ellerotta.ktproto.tl.tlHidden(this.$name))" in code
-        assertTrue(hidden("encryptionKey") && hidden("encryptionIv"), "the key and iv of a cdn file")
-        assertTrue(hidden("hash", first = true), "an invite hash")
-        assertTrue("sb.append(\"hash=\").append(this.hash)" in code, "a list hash is no secret")
-        assertTrue(hidden("slug", first = true) && hidden("giftCodeSlug"), "gift slugs")
-        assertTrue(hidden("startParam"), "a bot start parameter")
-        assertTrue(hidden("codes", first = true), "login codes")
-        assertTrue(hidden("receipt", first = true), "a store receipt")
+        fun hidden(className: String, vararg names: String) = names.all { fieldMarks(code, className)[it] == "#" }
+        assertTrue(hidden("FileCdnRedirect", "encryptionKey", "encryptionIv"), "the key and iv of a cdn file")
+        assertTrue(hidden("Invite", "hash"), "an invite hash")
+        assertEquals("", fieldMarks(code, "List")["hash"], "a list hash is no secret")
+        assertTrue(hidden("Gift", "slug", "giftCodeSlug"), "gift slugs")
+        assertTrue(hidden("StartBot", "startParam"), "a bot start parameter")
+        assertTrue(hidden("InvalidateSignInCodes", "codes"), "login codes")
+        assertTrue(hidden("Assign", "receipt"), "a store receipt")
     }
 
     @Test
@@ -220,15 +222,14 @@ class KotlinGeneratorTest {
             messages.checkUrlAuthMatchCode#8 url:string match_code:string = UrlAuth;
         """.trimIndent()
         val code = generate(tl).generate().values.joinToString("\n")
-        fun hidden(name: String, first: Boolean = false) =
-            "sb.append(\"${if (first) "" else ", "}$name=\").append(cn.ellerotta.ktproto.tl.tlHidden(this.$name))" in code
-        assertTrue(hidden("inviteLink", first = true) && hidden("inviteHash", first = true), "a group call invite")
-        assertTrue(hidden("chatInviteHash", first = true), "a chat invite hash")
-        assertTrue(hidden("invoiceslug"), "a slug without an underscore")
-        assertTrue(hidden("payload", first = true) && hidden("botPayload"), "invoice and bot payloads")
-        assertTrue(hidden("digitalCredentialPayload", first = true), "a digital credential request")
-        assertTrue(hidden("matchCodes", first = true) && hidden("matchCode"), "url login match codes")
-        assertTrue(hidden("beginning", first = true), "the first letters of a login word")
+        fun hidden(className: String, vararg names: String) = names.all { fieldMarks(code, className)[it] == "#" }
+        assertTrue(hidden("GroupCall", "inviteLink") && hidden("JoinGroupCall", "inviteHash"), "a group call invite")
+        assertTrue(hidden("Subscription", "chatInviteHash"), "a chat invite hash")
+        assertTrue(hidden("Subscription", "invoiceslug"), "a slug without an underscore")
+        assertTrue(hidden("Payment", "payload", "botPayload"), "invoice and bot payloads")
+        assertTrue(hidden("Intent", "digitalCredentialPayload"), "a digital credential request")
+        assertTrue(hidden("UrlAuth", "matchCodes") && hidden("CheckUrlAuthMatchCode", "matchCode"), "url login match codes")
+        assertTrue(hidden("SentCodeTypeSmsWord", "beginning"), "the first letters of a login word")
     }
 
     @Test

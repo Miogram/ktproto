@@ -23,16 +23,15 @@ all_classes = sorted(
     for p in classes_dir.rglob("*.class")
 )
 api_classes = [c for c in all_classes if c.startswith("cn.ellerotta.ktproto.api.")]
-kept = sorted(
-    m.group(1)
-    for m in re.finditer(r"^(\S+) -> \S+:$", mapping.read_text(), re.M)
-    if m.group(1).startswith("cn.ellerotta.ktproto.api.")
+text = mapping.read_text()
+# a class is in the dex under its own name, or merged into another class or inlined, where the mapping names its members
+# with the class (`cn....GetNearestDc.decodeResult(...)`)
+members = "\n".join(line for line in text.splitlines() if line.startswith(" "))
+present = set(re.findall(r"^(\S+) -> \S+:$", text, re.M)) | set(
+    re.findall(r"\b(cn\.ellerotta\.ktproto\.[\w.$]+)\.[\w$<>]+(?=\(| ->)", members)
 )
-kept_secret = sorted(
-    m.group(1)
-    for m in re.finditer(r"^(\S+) -> \S+:$", mapping.read_text(), re.M)
-    if m.group(1).startswith("cn.ellerotta.ktproto.secret.")
-)
+kept = sorted(c for c in present if c.startswith("cn.ellerotta.ktproto.api."))
+kept_secret = sorted(c for c in present if c.startswith("cn.ellerotta.ktproto.secret."))
 top_level = lambda names: sorted({n.split("$")[0] for n in names})
 
 lines = [

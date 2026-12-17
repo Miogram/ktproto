@@ -184,7 +184,7 @@ class KotlinGenerator(
     }
 
     private val reservedMembers = setOf(
-        "constructorId", "serialize", "serializeBare", "decodeResult", "equals", "hashCode", "toString",
+        "constructorId", "serialize", "serializeBare", "decodeResult", "equals", "hashCode", "toString", "tlFields",
         "CONSTRUCTOR_ID", "Companion", "decode", "decodeBare", "writer", "reader", "methodName", "wrappedQuery",
     )
 
@@ -437,52 +437,26 @@ class KotlinGenerator(
         append("${indent}return $className($args)\n")
     }
 
-    private fun StringBuilder.equalsHashToString(className: String, typeArgs: String, fs: List<Field>, owner: TlCombinator) {
-        val props = fs.filter { !it.isFlags }
-        append("\n    /** @suppress */\n    override fun equals(other: kotlin.Any?): kotlin.Boolean {\n")
-        append("        if (this === other) return true\n")
-        append("        if (other !is $className$typeArgs) return false\n")
-        for (f in props) {
-            val t = propertyType(f, owner)
-            val cmp = when {
-                t.startsWith("kotlin.ByteArray") -> "this.${f.name}.contentEquals(other.${f.name})"
-                t.startsWith("kotlin.collections.List<kotlin.ByteArray>") ->
-                    "$runtimePackage.tlBytesListEquals(this.${f.name}, other.${f.name})"
-                else -> "this.${f.name} == other.${f.name}"
-            }
-            append("        if (!($cmp)) return false\n")
+    // the field table of the runtime's `TlCombinator`: the shape (the class name, then the fields' names, each marked
+    // when it prints otherwise), then the values, from which the runtime prints, compares and hashes every class alike
+    private fun StringBuilder.fieldTable(className: String, fs: List<Field>?, owner: TlCombinator) {
+        val props = fs?.filter { !it.isFlags }
+        val shape = StringBuilder(className)
+        if (props != null) props.joinTo(shape, ",", "(") { fieldMark(it, owner) + it.name.trim('`') }
+        val values = props.orEmpty().joinToString("") { ", this.${it.name}" }
+        append("\n    /** @suppress */\n    override fun tlFields(): kotlin.Array<kotlin.Any?> = kotlin.arrayOf(\"$shape\"$values)\n")
+    }
+
+    // `#` hidden, `+` a phone, nothing for a field printed as it is
+    private fun fieldMark(f: Field, owner: TlCombinator): String {
+        val t = propertyType(f, owner)
+        val tlName = f.param.name
+        return when {
+            hidden(tlName) || (tlName in hiddenBytesFields && t.startsWith("kotlin.ByteArray")) ||
+                (tlName in hiddenStringFields && t.startsWith("kotlin.String")) -> "#"
+            tlName in maskedPhones && t.startsWith("kotlin.String") -> "+"
+            else -> ""
         }
-        append("        return true\n    }\n")
-        append("\n    /** @suppress */\n    override fun hashCode(): kotlin.Int {\n")
-        append("        var h = CONSTRUCTOR_ID\n")
-        for (f in props) {
-            val t = propertyType(f, owner)
-            val hc = when {
-                t.startsWith("kotlin.ByteArray") -> "this.${f.name}.contentHashCode()"
-                t.startsWith("kotlin.collections.List<kotlin.ByteArray>") -> "$runtimePackage.tlBytesListHashCode(this.${f.name})"
-                t.endsWith("?") -> "(this.${f.name}?.hashCode() ?: 0)"
-                else -> "this.${f.name}.hashCode()"
-            }
-            append("        h = 31 * h + $hc\n")
-        }
-        append("        return h\n    }\n")
-        append("\n    /** @suppress */\n    override fun toString(): kotlin.String {\n")
-        append("        val sb = kotlin.text.StringBuilder(\"${className}(\")\n")
-        props.forEachIndexed { i, f ->
-            val sep = if (i == 0) "" else ", "
-            val t = propertyType(f, owner)
-            val tlName = f.param.name
-            val value = when {
-                hidden(tlName) || (tlName in hiddenBytesFields && t.startsWith("kotlin.ByteArray")) ||
-                    (tlName in hiddenStringFields && t.startsWith("kotlin.String")) -> "$runtimePackage.tlHidden(this.${f.name})"
-                tlName in maskedPhones && t.startsWith("kotlin.String") -> "$runtimePackage.tlMaskPhone(this.${f.name})"
-                t.startsWith("kotlin.ByteArray") -> "$runtimePackage.tlBytesToString(this.${f.name})"
-                t.startsWith("kotlin.collections.List<kotlin.ByteArray>") -> "$runtimePackage.tlBytesListToString(this.${f.name})"
-                else -> "this.${f.name}"
-            }
-            append("        sb.append(\"$sep${f.name.trim('`')}=\").append($value)\n")
-        }
-        append("        return sb.append(')').toString()\n    }\n")
     }
 
     // fields whose values never reach toString, and so no log: key material, login codes and hashes, tokens, passwords,
@@ -516,19 +490,21 @@ class KotlinGenerator(
 
     private val maskedPhones = setOf("phone", "phone_number")
 
-    private fun StringBuilder.combinatorClass(c: TlCombinator, supertypes: String, resultType: String?) {
+    private fun StringBuilder.combinatorClass(c: TlCombinator, supertype: String?, resultType: String?) {
         val className = if (c.isFunction) functionClass(c) else constructorClass(c)
         val kind = if (c.isFunction) "method" else "constructor"
         val fs = fields(c)
         val generic = c.typeParams.isNotEmpty()
         val typeArgs = if (generic) "<${c.typeParams.joinToString(", ")}>" else ""
-        val starArgs = if (generic) "<${c.typeParams.joinToString(", ") { "*" }}>" else ""
+        // a stateless base: a stored constructor number would grow every object by a field (journal 0265)
+        val base = "$runtimePackage.TlCombinator()"
         kdoc(c, kind)
         if (isObjectLike(c)) {
-            append("public data object $className : $supertypes, TlDecoder<$className> {\n")
-                        append("    /** @suppress */\n    public const val CONSTRUCTOR_ID: kotlin.Int = ${c.id}\n\n")
+            append("public object $className : ${listOfNotNull(base, supertype).joinToString(", ")}, TlDecoder<$className> {\n")
+            append("    /** @suppress */\n    public const val CONSTRUCTOR_ID: kotlin.Int = ${c.id}\n\n")
             append("    /** @suppress */\n    override val constructorId: kotlin.Int get() = CONSTRUCTOR_ID\n\n")
             append("    /** @suppress */\n    override fun serializeBare(writer: TlWriter) {}\n")
+            fieldTable(className, null, c)
             if (resultType != null) {
                 append("\n    /** @suppress */\n    override fun decodeResult(reader: TlReader): $resultType = ${resultExpr(c)}\n")
                 methodMembers(c)
@@ -550,7 +526,7 @@ class KotlinGenerator(
         }
         val implemented = fieldInterfacesOf(c)
         val overridden = implemented.map { it.field }.toSet()
-        val allSupertypes = (listOf(supertypes) + implemented.map { fieldInterfaceFq(it) }).joinToString(", ")
+        val allSupertypes = (listOfNotNull(base, supertype) + implemented.map { fieldInterfaceFq(it) }).joinToString(", ")
         append("public class $className$typeArgs(\n")
         for (f in fs.filter { !it.isFlags }) {
             val t = propertyType(f, c)
@@ -571,7 +547,7 @@ class KotlinGenerator(
             append("\n    /** @suppress */\n    override fun decodeResult(reader: TlReader): $resultType = ${resultExpr(c)}\n")
             methodMembers(c)
         }
-        equalsHashToString(className, starArgs, fs, c)
+        fieldTable(className, fs, c)
         if (generic) {
             append("\n")
             append("    /** @suppress */\n    public companion object {\n")
@@ -628,7 +604,7 @@ class KotlinGenerator(
             val sb = StringBuilder()
             sb.header(pkg)
             if (!single) sb.typeInterface(type, constructors)
-            val supertype = if (single) "$runtimePackage.TlObject" else typeInterfaceFq(type)
+            val supertype = if (single) null else typeInterfaceFq(type)
             for (c in constructors) sb.combinatorClass(c, supertype, null)
             val fileName = if (single) constructorClass(constructors.single()) else typeInterface(type)
             files[path(pkg, fileName)] = sb.toString()

@@ -47,6 +47,9 @@ TL classes are generated at build time from `schema/*.tl` by the `ktproto.tl-sch
 - one class per constructor and per function, a sealed interface per multi-constructor type;
 - decoders are companion objects that only reference the constructors of their own type;
 - every function decodes its own result (`TlFunction.decodeResult`);
+- every class extends `TlCombinator` (`ktproto-core`), whose one `toString`, `equals` and `hashCode` read the field
+  table the class gives (`tlFields`: class and field names, the fields to hide, then the values), so no class carries
+  those three methods; fieldless constructors and methods are `object`s;
 - no global registry, no reflection, no static initializers with side effects;
 - constructors with a required `users:Vector<User>`, `chats:Vector<Chat>` or
   `messages:Vector<Message>` field implement `WithUsers`, `WithChats` or `WithMessages`, so
@@ -328,7 +331,7 @@ usernames, hashes and slugs is left to the app
 
 ## tree-shaking result
 
-`samples/r8-probe` calls only `help.getNearestDc`. r8 keeps 79 of 2592 generated top-level api
-classes (132 of 5037 including companions); the dex shrinks from 11,960,056 to 327,124 bytes.
-`updates.getState` and `updates.State` are among them, for the subscription after a reconnect.
+`samples/r8-probe` calls only `help.getNearestDc`. r8 keeps 82 of 2956 generated top-level api
+classes (148 of 5748 including companions, those merged into other classes counted); the dex shrinks from 13,047,036 to
+410,144 bytes. `updates.getState` and `updates.State` are among them, for the subscription after a reconnect.
 see [ADR 0004](decisions/0004-tree-shaking-proof.md) and `scripts/tree-shaking-report.py`

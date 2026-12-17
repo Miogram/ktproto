@@ -20,25 +20,24 @@ public fun tlBytesToString(bytes: ByteArray?): String {
 
 private const val HEX = "0123456789abcdef"
 
-/** content equality of two lists of byte arrays, used by generated `equals` for `Vector<bytes>` */
-public fun tlBytesListEquals(a: List<ByteArray>?, b: List<ByteArray>?): Boolean {
+/** content equality of two `Vector<bytes>` values for [TlCombinator.equals] */
+internal fun tlBytesListEquals(a: List<*>?, b: List<*>?): Boolean {
     if (a === b) return true
     if (a == null || b == null || a.size != b.size) return false
-    for (i in a.indices) if (!a[i].contentEquals(b[i])) return false
+    for (i in a.indices) if (!(a[i] as ByteArray).contentEquals(b[i] as ByteArray)) return false
     return true
 }
 
-/** content hash of a list of byte arrays, used by generated `hashCode` for `Vector<bytes>` */
-public fun tlBytesListHashCode(list: List<ByteArray>?): Int {
-    if (list == null) return 0
+/** content hash of a `Vector<bytes>` value for [TlCombinator.hashCode] */
+internal fun tlBytesListHashCode(list: List<*>): Int {
     var h = 1
-    for (item in list) h = 31 * h + item.contentHashCode()
+    for (item in list) h = 31 * h + (item as ByteArray).contentHashCode()
     return h
 }
 
-/** string form of a list of byte arrays, used by generated `toString` for `Vector<bytes>` */
-public fun tlBytesListToString(list: List<ByteArray>?): String =
-    list?.joinToString(prefix = "[", postfix = "]") { tlBytesToString(it) } ?: "null"
+/** string form of a `Vector<bytes>` value for [TlCombinator.toString] */
+internal fun tlBytesListToString(list: List<*>): String =
+    list.joinToString(prefix = "[", postfix = "]") { tlBytesToString(it as ByteArray) }
 
 /** what generated `toString` prints instead of a secret field: `<hidden>`, `null` for an absent one */
 public fun tlHidden(value: Any?): String = if (value == null) "null" else "<hidden>"

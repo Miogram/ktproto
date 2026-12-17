@@ -47,7 +47,7 @@ generates kotlin classes from three of them at build time:
 
 the shape is the same in each:
 
-- one class per constructor in `types[.namespace]`, a `data object` when it has no fields
+- one class per constructor in `types[.namespace]`, an `object` when it has no fields
 - one sealed interface `Type<Name>` per type with several constructors; a type with one
   constructor is just that class
 - one class per method in `functions[.namespace]`, implementing `TlFunction<R>` with `R` the
