@@ -1,30 +1,19 @@
 # getting started
 
-this page takes a jvm or android app from an empty build to a logged in account: add the dependency, create a `TelegramClient`, log in with a phone code, send a message, receive updates and close the client again. every snippet on this page is compiled and runs in ktproto's own tests against the [fake server](/guide/testing), so it matches the api of @VERSION@.
+this page takes an android app from an empty build to a logged in account: add the dependency, create a `TelegramClient`, log in with a phone code, send a message, receive updates and close the client again. every snippet on this page is compiled and runs in ktproto's own tests against the [fake server](/guide/testing), so it matches the api of @VERSION@.
 
 ## add the dependency
 
 add jitpack for ktproto's group as [installation](/guide/installation#jitpack) shows (no account or token; github packages and an included build work too), then the bom and one module:
 
-::: code-group
-
-```kotlin [android]
+```kotlin
 dependencies {
     implementation(platform("com.github.Miogram.ktproto:ktproto-bom:v@VERSION@"))
     implementation("com.github.Miogram.ktproto:ktproto-android")
 }
 ```
 
-```kotlin [jvm]
-dependencies {
-    implementation(platform("com.github.Miogram.ktproto:ktproto-bom:v@VERSION@"))
-    implementation("com.github.Miogram.ktproto:ktproto-client")
-}
-```
-
-:::
-
-`ktproto-android` brings `ktproto-client` with it. both bring the generated schema of layer @LAYER@ (`cn.ellerotta.ktproto.api.functions.*` and `cn.ellerotta.ktproto.api.types.*`) and kotlinx-coroutines.
+`ktproto-android` brings `ktproto-client` and the native crypto library with it, and the generated schema of layer @LAYER@ (`cn.ellerotta.ktproto.api.functions.*` and `cn.ellerotta.ktproto.api.types.*`) and kotlinx-coroutines.
 
 you also need your own `api_id` and `api_hash` from [my.telegram.org](https://my.telegram.org). keep them out of the repository: read them from the environment, `local.properties` or `BuildConfig` fields filled in by ci.
 

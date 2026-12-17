@@ -3,10 +3,11 @@
 [![licence: gpl-3.0-only](https://img.shields.io/badge/licence-GPL--3.0--only-475d92)](LICENSE)
 [![tl layer 236](https://img.shields.io/badge/tl%20layer-236-535e78)](https://core.telegram.org/schema)
 [![android minSdk 31](https://img.shields.io/badge/android-minSdk%2031-535e78)](ktproto-android)
-[![jvm 17](https://img.shields.io/badge/jvm-17-535e78)](#install)
 
-a pure kotlin implementation of telegram's [mtproto 2.0](https://core.telegram.org/mtproto)
-for android (minSdk 31), built to be tree-shakeable
+a kotlin implementation of telegram's [mtproto 2.0](https://core.telegram.org/mtproto)
+for android (minSdk 31), built to be tree-shakeable. aes-ige, aes-ctr, whole message encryption and pbkdf2 run in a
+small rust library (`libktproto`, the rustcrypto crates) that `ktproto-android` ships for arm64-v8a, armeabi-v7a,
+x86_64 and x86
 
 - tl runtime and a code generator for the current schema (layer 236, 1788 constructors and 908
   methods), with no constructor registry and no reflection, so r8 keeps only what an app calls;
@@ -51,14 +52,14 @@ for android (minSdk 31), built to be tree-shakeable
 | module | content |
 |--------|---------|
 | `ktproto-core` | tl reader/writer, `TlObject`, `TlFunction`, gzip |
-| `ktproto-crypto` | aes-ige, aes-ctr, rsa_pad, pq factorization, dh checks, key derivation, secret chat encryption |
+| `ktproto-crypto` | aes-ige, aes-ctr and mtproto 2.0 messages (native, `src/main/rust`), rsa_pad, pq factorization, dh checks, key derivation, secret chat encryption |
 | `ktproto-transport` | transports, tcp, obfuscation |
 | `ktproto-mtproto` | generated mtproto service schema |
 | `ktproto-api` | generated telegram api schema |
 | `ktproto-secret` | generated end-to-end schema of secret chat contents |
 | `ktproto-session` | auth key exchange, encrypted session |
 | `ktproto-client` | `TelegramClient`, storage, updates, peer cache, downloads, secret chats |
-| `ktproto-android` | android library with device config, session and peer storage and a network watcher |
+| `ktproto-android` | android library with the native crypto library for every abi, device config, session and peer storage and a network watcher |
 | `ktproto-testing` | fake telegram dcs on loopback for the tests of ktproto and of apps built on it |
 | `ktproto-bom` | bill of materials: one version for every module |
 
@@ -66,7 +67,11 @@ see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/PROTOCOL.md](docs/PRO
 
 ## quick start
 
-requirements: jdk 17, android sdk with platform 37 (`sdk.dir` in `local.properties`)
+requirements: jdk 17, android sdk with platform 37 and ndk 29.0.14206865 (`sdk.dir` in `local.properties`), rust
+through rustup with the android targets
+(`rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android`); gradle
+finds cargo through `-Pcargo`, `$CARGO` or `~/.cargo/bin/cargo`. the tests load a build of the native library for the
+machine they run on (`:ktproto-crypto:cargoHost`), which no artifact contains
 
 ```
 ./gradlew build                 # all modules and unit/fake server tests
@@ -94,7 +99,7 @@ dependencyResolutionManagement {
 // build.gradle.kts
 dependencies {
     implementation(platform("com.github.Miogram.ktproto:ktproto-bom:v0.6.0"))
-    implementation("com.github.Miogram.ktproto:ktproto-android")     // ktproto-client on the jvm
+    implementation("com.github.Miogram.ktproto:ktproto-android")
     testImplementation("com.github.Miogram.ktproto:ktproto-testing")  // fake dcs for your tests
 }
 ```
@@ -103,7 +108,9 @@ the same artifacts are on github packages as `cn.ellerotta.ktproto:<module>:0.6.
 `read:packages` there even for public packages); maven central: not yet.
 
 every module ships a sources jar (without comments), a javadoc jar (dokka html), a pom with licence and scm, and
-gradle module metadata; `ktproto-android` is the release aar. the guide `docs-site/guide/installation.md` has the
+gradle module metadata; `ktproto-android` is the release aar, with `libktproto.so` for arm64-v8a, armeabi-v7a, x86_64
+and x86. ktproto runs on android only: the jvm modules need that library, and no artifact carries one for a desktop
+jvm. an app's jvm tests that run `ktproto-testing` load a host build of it, see `docs-site/guide/testing.md`. the guide `docs-site/guide/installation.md` has the
 version catalog and the github packages variant; `docs-site/guide/publishing.md` how a release is published.
 
 `./gradlew publishToMavenLocal` puts every artifact into `~/.m2`, and `scripts/check-published.sh` builds

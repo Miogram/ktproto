@@ -4,7 +4,7 @@ layout: home
 hero:
   name: ktproto
   text: telegram's mtproto 2.0 in pure kotlin
-  tagline: a client library for android and the jvm. coroutines from the socket up, every check of the security guidelines, and generated code that r8 shakes down to the calls your app makes
+  tagline: a client library for android. coroutines from the socket up, every check of the security guidelines, and generated code that r8 shakes down to the calls your app makes
   actions:
     - theme: brand
       text: get started
@@ -46,7 +46,7 @@ ktproto is open source and builds on [jitpack](https://jitpack.io/#Miogram/ktpro
 ```kotlin [build.gradle.kts]
 dependencies {
     implementation(platform("com.github.Miogram.ktproto:ktproto-bom:v@VERSION@"))
-    implementation("com.github.Miogram.ktproto:ktproto-android")   // or ktproto-client on the jvm
+    implementation("com.github.Miogram.ktproto:ktproto-android")
     testImplementation("com.github.Miogram.ktproto:ktproto-testing")
 }
 ```

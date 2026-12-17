@@ -185,16 +185,32 @@ exits with status 1 if anything failed
 
 ### ktproto-crypto
 
-`./gradlew :ktproto-crypto:test`
+`./gradlew :ktproto-crypto:test`; `cargo test` in `ktproto-crypto/src/main/rust` for the rust crate
+
+every `Test` task of the convention plugins depends on `:ktproto-crypto:cargoHost`, which builds the native library
+for the machine the tests run on (`ktproto-crypto/build/rustHost`), and names it with `-Dktproto.native.library`
+(journal 0262)
+
+- rust unit tests (`cargo test`, journal 0262): the aes-128-ige vectors of openssl's igetest, out-of-place ige
+  decryption in two calls equal to in place, partial blocks and bad key lengths refused; the nist aes-256-ctr vector
+  streamed in pieces of 5, 16 and 11 bytes from a misaligned state; the mtproto 2.0 key derivation vectors of the
+  published auth key; sealed messages of 0 bytes to 512 kb open in both directions and with a header of 28 or 0 bytes,
+  never with the other direction's keys; a flipped bit of `msg_key`, the body or the padding refused; a length that
+  leaves more than 1024 bytes of padding or (with whole words) is not a multiple of 4 refused; the quick ack token
 
 - `AuthKeySampleCryptoTest`: replays every crypto step of the official auth key sample
   (tmp key/iv, answer decryption, client data encryption, g_b, auth_key, new_nonce_hash1, pq)
-- `PrimitivesTest`: AES-IGE OpenSSL vectors, AES-CTR NIST vector and streaming, SHA vectors,
+- `PrimitivesTest`: AES-IGE OpenSSL vectors, aes-256-ige of 64 bytes, 16 kb and 512 kb against the output of the
+  kotlin aes-ige the library had before its native crypto (journal 0262), AES-CTR NIST vector and streaming, 200 000
+  bytes streamed in random pieces up to 5000 bytes equal to one call (journal 0262), `MessageCipher` round trips at 1
+  kb, 16 kb and 512 kb with the header and token back, the other direction and a tampered `msg_key` refused with the
+  header left untouched (journal 0262), SHA vectors,
   pq factorization (a prime and a number rho cannot split within its step limit refused at once),
   overflow-safe mulmod, mulmod against `BigInteger` for edge and random operands and moduli below 2^63 and pinned factors
   of known pq values, squares and numbers of three and more primes (journal 0263), DH parameter and range checks, production key
   fingerprint, RSA_PAD round trip with a generated key and tamper detection, MTProto 2.0 key
-  derivation vectors, `AuthKey` basics (its `toString` shows no key id)
+  derivation vectors (the msg_key `MessageCipher.seal` writes, and its ciphertext opened with the published aes_key and
+  aes_iv, journal 0262), `AuthKey` basics (its `toString` shows no key id)
 - `PrimalityTest` (journal 0148): `millerRabin` passes telegram's and rfc 3526's safe primes and
   their halves, classifies 0..200, refuses strong pseudoprimes to the first 4 to 13 prime bases,
   carmichael numbers and products of large primes; `checkDhParams` refuses a prime whose half is
@@ -206,7 +222,8 @@ exits with status 1 if anything failed
   verifier is the one of that salt, a bad g is refused
 - `RsaPemTest`: a pkcs#1 key parses, every truncation of it throws `IllegalArgumentException`
 - `SecretChatCryptoTest`: end-to-end encryption against a literal second implementation of the
-  spec (both directions, 0 to 1000 bytes), padding range, round trips, any changed byte, bad padding
+  spec (both directions, 0 to 1000 bytes), the exact bytes the kotlin implementation made for a fixed key, message and
+  random in both directions (journal 0262), padding range, round trips, any changed byte, bad padding
   and length with a valid msg_key, fingerprint, visualization, dh agreement and rejected public
   values and primes, the file fingerprint and part-wise aes-ige
 - `RecentPrimesTest`: 1000 primes through the cache of checked dh primes leave the last 8, a prime used again outlives an older one
@@ -253,7 +270,10 @@ exits with status 1 if anything failed
   `AuthKeyExchangeException`; the unknown key error names the count of fingerprints, not them
 - `EncryptedMessagesTest`: both directions, padding limits, 1 to 15 bytes after the last block
   dropped only with `paddedTransport` and refused otherwise, a cut block refused, tampering,
-  wrong direction, wrong key, msg_id parity
+  wrong direction, wrong key, msg_id parity; the exact payloads and quick ack tokens the kotlin implementation made for a
+  64 byte message in both directions with the published auth key and a counter random, decrypted back to their fields,
+  and the sha-256 and token of its 1 kb, 16 kb and 512 kb messages, which come back whole and fail on a flipped
+  `msg_key` bit (journal 0262)
 - `FakeServerSessionTest`: the session against the fake server over tcp: every transport,
   30 concurrent calls batched in containers and acknowledged, `bad_server_salt`, bad msg 16 and
   32, bad msg 17 from a clock 2 minutes fast (one new session, no loop; none at all after a key
@@ -758,7 +778,8 @@ simulated peer
   forbidden from `communities.getJoinedCommunities` as `InputChannel`s, and a supergroup joined
   through `messages.importChatInvite` (`messages.chatInviteJoinResultOk`); a format 1 peer file (300 kb under the key itself) read, written again in format 2, the next save without the key
 - `PushTest`: a payload encrypted by `encryptPushPayload` (`ktproto-testing`, written from
-  /api/push-updates#notification-encryption) decrypted into its typed fields, a push without a
+  /api/push-updates#notification-encryption) decrypted into its typed fields, a payload the kotlin implementation encrypted
+  decrypted to its json (journal 0262), a push without a
   `data` object and with `custom` as a json string, a flipped bit in `msg_key` or the
   ciphertext and a cut payload rejected as a `msg_key` mismatch, another secret rejected by its
   `auth_key_id`, length prefixes leaving fewer than 12 or more than 1024 bytes of padding

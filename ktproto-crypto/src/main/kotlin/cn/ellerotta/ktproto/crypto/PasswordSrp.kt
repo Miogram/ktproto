@@ -2,8 +2,6 @@ package cn.ellerotta.ktproto.crypto
 
 import cn.ellerotta.ktproto.InternalKtprotoApi
 import java.math.BigInteger
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
 
 /** `A` and `M1` for `inputCheckPasswordSRP`, 256 and 32 bytes */
 @InternalKtprotoApi
@@ -149,20 +147,9 @@ public object PasswordSrp {
 
     private fun sh(data: ByteArray, salt: ByteArray): ByteArray = sha256(salt, data, salt)
 
-    /** pbkdf2 with hmac-sha512, one 64 byte block */
+    /** pbkdf2 with hmac-sha512, one 64 byte block, in one native call */
     internal fun pbkdf2Sha512(password: ByteArray, salt: ByteArray, iterations: Int): ByteArray {
-        val mac = Mac.getInstance("HmacSHA512")
-        mac.init(SecretKeySpec(password, "HmacSHA512"))
-        mac.update(salt)
-        // one block for every round, zeroed at the end
-        val block = mac.doFinal(byteArrayOf(0, 0, 0, 1))
-        val out = block.copyOf()
-        repeat(iterations - 1) {
-            mac.update(block)
-            mac.doFinal(block, 0)
-            for (i in out.indices) out[i] = (out[i].toInt() xor block[i].toInt()).toByte()
-        }
-        block.fill(0)
-        return out
+        require(iterations >= 1) { "pbkdf2 needs at least one iteration" }
+        return ByteArray(64).also { NativeCrypto.pbkdf2Sha512(password, salt, iterations, it) }
     }
 }

@@ -76,6 +76,34 @@ class SecretChatCryptoTest {
     }
 
     @Test
+    fun knownMessagesOfTheKotlinImplementation() {
+        // made by the kotlin aes-ige and key derivation this library had before its native crypto: a key of (i * 11 + 3),
+        // a message of (i * 9 + 2) and random bytes (n * 13 + 5) for the n-th byte drawn
+        val chatKey = ByteArray(256) { (it * 11 + 3).toByte() }
+        val message = ByteArray(40) { (it * 9 + 2).toByte() }
+        val known = mapOf(
+            true to (
+                "c4ae6d24cc14a7ffe84d2ad084ba40c2a4e3aca49b1e7aa71f361c528c5cc94e0c92454eaecee7a260de7ff42e1c325b426d" +
+                "f8e8d963a46dca58c6c8a1f56446d9b66d87d2883da576b2d9908ab2f82cf45eef2076d73739cc576fe5241144981e89854a" +
+                "09d4b4ce226f2fa5a148574b705ddee03f66d90dcffe4b646254e9979cb4f5eaf7e0f2b8caabc078169894ddf5018a05be8f" +
+                "37c4280d4d0a902e58f0a42cf80dc630b478"
+                ),
+            false to (
+                "c4ae6d24cc14a7ff6187556984006ea3f65756e6dcc63f6d7ad300575875b264400e97ba4d8c7bd1b572bf45ee7546670f58" +
+                "29ce51777ba1db3e06b73f6f86683247a4133127fe46fb59945dddd111c41ef90a09e7dbbe077f6cf9bddff28ac5f287915f" +
+                "9211c512fd3778daa200f2b18ec5a3c9e90f6afb6b58133107b7528dbed4392ab2cb17ccd2450d2390aa1d83c1315fa11418" +
+                "a3a05b5bfdbdfe9156e746de76a975e36bb5"
+                ),
+        )
+        for ((fromCreator, hex) in known) {
+            var n = 0
+            val counter = RandomSource { bytes -> for (i in bytes.indices) bytes[i] = (n++ * 13 + 5).toByte() }
+            assertContentEquals(hex.hexToByteArray(), SecretChatCrypto.encrypt(chatKey, message, fromCreator, counter))
+            assertContentEquals(message, SecretChatCrypto.decrypt(chatKey, hex.hexToByteArray(), fromCreator))
+        }
+    }
+
+    @Test
     fun paddingIsTwelveTo1024BytesToWholeBlocks() {
         for (size in 0..200 step 4) {
             repeat(4) { seed ->
@@ -97,10 +125,10 @@ class SecretChatCryptoTest {
     }
 
     @Test
-    fun wipingTheKeyCopyLeavesTheCallersKey() {
+    fun encryptionLeavesTheCallersKey() {
         val chatKey = key.copyOf()
         val message = Random(7).nextBytes(32)
-        // each call zeroes the copy it made, never the key it was given
+        // the key the caller gave stays as it was
         val encrypted = SecretChatCrypto.encrypt(chatKey, message, fromCreator = true)
         assertContentEquals(key, chatKey)
         assertContentEquals(message, SecretChatCrypto.decrypt(chatKey, encrypted, fromCreator = true))

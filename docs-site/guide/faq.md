@@ -31,20 +31,21 @@ the fake cluster of `ktproto-testing`, see [testing](/guide/testing).
 
 ## is ktproto kotlin multiplatform?
 
-no. ktproto targets the jvm and android only. the protocol modules are plain kotlin/jvm
-libraries built on `javax.crypto`, `java.security`, `java.math.BigInteger` and java sockets, and
-`ktproto-android` is an android library. there are no ios, native or js targets.
+no. ktproto targets android only. the protocol modules are plain kotlin/jvm libraries built on
+`java.security`, `java.math.BigInteger` and java sockets, with their aes and pbkdf2 in a small
+rust library that `ktproto-android`, an android library, ships for arm64-v8a, armeabi-v7a, x86_64
+and x86. there are no ios, desktop jvm, native or js targets.
 
 ## which java and android versions does it need?
 
 | | minimum |
 |-|---------|
-| jvm | java 17 (the bytecode targets 17) |
 | android | minSdk 31 (android 12) |
+| java | 17 to build (the bytecode targets 17) |
 | kotlin | 2.4 or newer (the release is compiled with kotlin 2.4) |
 
 minSdk 31 is the floor `ktproto-android` is built and tested for; the protocol modules use only
-jdk apis that android 12 provides. on a plain jvm, `ktproto-client` runs anywhere java 17 does.
+jdk apis that android 12 provides.
 
 ## what does the licence mean for my app?
 

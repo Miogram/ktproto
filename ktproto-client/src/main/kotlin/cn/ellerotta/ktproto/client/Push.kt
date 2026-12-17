@@ -2,9 +2,8 @@ package cn.ellerotta.ktproto.client
 
 import cn.ellerotta.ktproto.api.functions.account.RegisterDevice
 import cn.ellerotta.ktproto.api.functions.account.UnregisterDevice
-import cn.ellerotta.ktproto.crypto.AesIge
 import cn.ellerotta.ktproto.crypto.AuthKey
-import cn.ellerotta.ktproto.crypto.MtProtoKdf
+import cn.ellerotta.ktproto.crypto.MessageCipher
 import cn.ellerotta.ktproto.crypto.SecureRandomSource
 import cn.ellerotta.ktproto.crypto.SecurityCheckException
 import cn.ellerotta.ktproto.crypto.constantTimeEquals
@@ -213,17 +212,9 @@ public data class PushNotification(
             val key = AuthKey(secret)
             if (bytes.size < HEADER + BLOCK || (bytes.size - HEADER) % BLOCK != 0) throw SecurityCheckException("push payload has a bad length")
             if (!constantTimeEquals(bytes.copyOfRange(0, 8), longToBytesLe(key.id))) throw SecurityCheckException("push auth_key_id does not match the secret")
-            val msgKey = bytes.copyOfRange(8, HEADER)
-            val (aesKey, aesIv) = MtProtoKdf.aesKeyIv(key, msgKey, fromServer = true)
-            val plain = AesIge.decrypt(bytes.copyOfRange(HEADER, bytes.size), aesKey, aesIv)
-            aesKey.fill(0)
-            aesIv.fill(0)
-            if (!constantTimeEquals(MtProtoKdf.messageKey(key, plain, fromServer = true), msgKey)) throw SecurityCheckException("push msg_key mismatch")
-            val length = (plain[0].toInt() and 0xff) or ((plain[1].toInt() and 0xff) shl 8) or
-                ((plain[2].toInt() and 0xff) shl 16) or ((plain[3].toInt() and 0xff) shl 24)
-            val padding = plain.size - 4 - length
-            if (length < 0 || padding !in MIN_PADDING..MAX_PADDING) throw SecurityCheckException("push length $length does not fit ${plain.size} bytes")
-            return plain.decodeToString(4, 4 + length)
+            val json = MessageCipher.open(secret, fromServer = true, bytes, bytes.size - HEADER, ByteArray(4), wholeWords = false)
+                ?: throw SecurityCheckException("push msg_key or length does not match")
+            return json.decodeToString()
         }
 
         /** reads a decrypted push; the fields may sit in a `data` object and `custom` may be an object or a json string */
@@ -274,8 +265,6 @@ public data class PushNotification(
 
         private const val HEADER = 24
         private const val BLOCK = 16
-        private const val MIN_PADDING = 12
-        private const val MAX_PADDING = 1024
     }
 }
 

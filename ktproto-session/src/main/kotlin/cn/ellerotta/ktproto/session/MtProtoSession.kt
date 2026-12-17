@@ -405,7 +405,7 @@ public class MtProtoSession(
 
     private class Pending(
         var body: ByteArray,
-        val description: String,
+        describe: () -> String,
         val decode: (TlReader) -> Any?,
         val deferred: CompletableDeferred<Any?>,
         // not content-related: no ack and no answer completes it, so it is sent once and forgotten
@@ -419,6 +419,9 @@ public class MtProtoSession(
         // takes the result on the receiving side, before the caller resumes
         val onAnswer: ((Any?) -> Unit)? = null,
     ) {
+        // the request as the log names it, made when a line first needs it: a request's text can be long
+        val description: String by lazy(describe)
+
         // the constructor of the request as made, before any initConnection wrapper; 0 for a built body
         val request: Int = if (body.size >= 4) TlReader(body).peekInt() else 0
         var messageId = 0L
@@ -497,13 +500,8 @@ public class MtProtoSession(
         // sent anyway, it would be sent again after every reconnect
         if (body.size > MAX_REQUEST_BYTES) throw RequestTooLargeException(body.size, MAX_REQUEST_BYTES)
         val deferred = CompletableDeferred<Any?>()
-        val description = when {
-            logger == null -> ""
-            config.logRequestBodies -> function.toString().take(MAX_LOG)
-            else -> requestName(function.toString())
-        }
         @Suppress("UNCHECKED_CAST")
-        val pending = Pending(body, description, { function.decodeResult(it) }, deferred, function = function, onAnswer = onAnswer?.let { take -> { value -> take(value as R) } })
+        val pending = Pending(body, { describe(function) }, { function.decodeResult(it) }, deferred, function = function, onAnswer = onAnswer?.let { take -> { value -> take(value as R) } })
         if (!events.trySend(Event.Send(pending)).isSuccess) throw SessionClosedException()
         try {
             @Suppress("UNCHECKED_CAST")
@@ -1441,7 +1439,7 @@ public class MtProtoSession(
     private fun enqueuePing(first: Boolean = false): Pending {
         lastPingAt = clock.nowMillis()
         val ping = PingDelayDisconnect(pingId = random.nextLong(), disconnectDelay = config.pingDisconnectDelaySeconds)
-        val pending = Pending(ping.toByteArray(), "ping_delay_disconnect", { Pong.decode(it) }, CompletableDeferred(), resend = false)
+        val pending = Pending(ping.toByteArray(), { "ping_delay_disconnect" }, { Pong.decode(it) }, CompletableDeferred(), resend = false)
         if (first) outbox.addFirst(pending) else outbox += pending
         return pending
     }
@@ -1462,7 +1460,7 @@ public class MtProtoSession(
             if (left >= MIN_FUTURE_SALTS) return
         }
         val request = GetFutureSalts(num = 32)
-        val pending = Pending(request.toByteArray(), "get_future_salts", { r -> FutureSalts.decode(r).also { storeSalts(it) } }, CompletableDeferred())
+        val pending = Pending(request.toByteArray(), { "get_future_salts" }, { r -> FutureSalts.decode(r).also { storeSalts(it) } }, CompletableDeferred())
         saltsRequest = pending
         saltsRequestedAt = now
         outbox.addFirst(pending)
@@ -1530,7 +1528,7 @@ public class MtProtoSession(
         val nonce = random.nextLong()
         val expiresAt = bindExpiresAt
         // the binding message repeats the msg_id and session of the request, so it is built when the msg_id is known
-        val pending = Pending(ByteArray(0), "auth.bindTempAuthKey", { it.readBool() }, CompletableDeferred(), build = { messageId ->
+        val pending = Pending(ByteArray(0), { "auth.bindTempAuthKey" }, { it.readBool() }, CompletableDeferred(), build = { messageId ->
             val inner = BindAuthKeyInner(nonce, temporary.id, authKey.id, sessionId, expiresAt)
             keys.bind(authKey.id, nonce, expiresAt, BindingMessages.encrypt(authKey, inner, messageId, random)).toByteArray()
         })
@@ -1762,7 +1760,7 @@ public class MtProtoSession(
     private fun askState(ids: List<Long>) {
         log("asking the server about ${ids.size} calls it took on a connection that ended, no answer since")
         for (chunk in ids.sorted().chunked(MAX_IDS)) {
-            val request = Pending(MsgsStateReq(chunk).toByteArray(), "msgs_state_req", { null }, CompletableDeferred(), contentRelated = false)
+            val request = Pending(MsgsStateReq(chunk).toByteArray(), { "msgs_state_req" }, { null }, CompletableDeferred(), contentRelated = false)
             stateRequests[request] = chunk
             outbox += request
         }
@@ -2017,6 +2015,13 @@ public class MtProtoSession(
             p.body = (if (wrap == Wrap.INIT) init.wrap(function) else function).toByteArray()
             p.wrap = wrap
         }
+    }
+
+    /** [function] as the log names it: its text with [SessionConfig.logRequestBodies], its name otherwise */
+    private fun describe(function: TlFunction<*>): String = when {
+        logger == null -> ""
+        config.logRequestBodies -> function.toString().take(MAX_LOG)
+        else -> requestName(function.toString())
     }
 
     /** the description of [p] as sent, with the `invokeWithLayer` and `initConnection` wrappers it carries */
@@ -2355,7 +2360,7 @@ public class MtProtoSession(
             MsgsStateReq.CONSTRUCTOR_ID -> {
                 val request = MsgsStateReq.decode(reader)
                 val info = ByteArray(request.msgIds.size) { i -> stateOf(request.msgIds[i]) }
-                outbox += Pending(MsgsStateInfo(messageId, info).toByteArray(), "msgs_state_info", { null }, CompletableDeferred(), contentRelated = false)
+                outbox += Pending(MsgsStateInfo(messageId, info).toByteArray(), { "msgs_state_info" }, { null }, CompletableDeferred(), contentRelated = false)
             }
             MsgResendReq.CONSTRUCTOR_ID -> {
                 val request = MsgResendReq.decode(reader)
@@ -2531,7 +2536,7 @@ public class MtProtoSession(
         if (received.contains(answerMessageId)) {
             addAck(answerMessageId)
         } else {
-            outbox += Pending(MsgResendReq(listOf(answerMessageId)).toByteArray(), "msg_resend_req", { null }, CompletableDeferred(), contentRelated = false)
+            outbox += Pending(MsgResendReq(listOf(answerMessageId)).toByteArray(), { "msg_resend_req" }, { null }, CompletableDeferred(), contentRelated = false)
         }
     }
 

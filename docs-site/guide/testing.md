@@ -18,6 +18,22 @@ dependencies {
 
 on android it runs in local unit tests (`src/test`), no device or emulator needed. it is never meant for the app itself.
 
+## the native library in jvm tests
+
+the client encrypts with `libktproto`, the native library `ktproto-android` ships for the phone's abis. a local unit test runs on the jvm of your machine, so it needs a build of that library for the machine, which no artifact contains: build it from the source of the same ktproto version and name it with the system property `ktproto.native.library`. with ktproto as an included build (`includeBuild("../ktproto")`), its task `:ktproto-crypto:cargoHost` builds it (rust through rustup, cargo found like in the [installation](/guide/installation#from-source)):
+
+```kotlin
+// build.gradle.kts of the module whose tests use ktproto-testing
+val ktproto = gradle.includedBuild("ktproto")
+val nativeLibrary = ktproto.projectDir.resolve("ktproto-crypto/build/rustHost/" + System.mapLibraryName("ktproto"))
+tasks.withType<Test>().configureEach {
+    dependsOn(ktproto.task(":ktproto-crypto:cargoHost"))
+    systemProperty("ktproto.native.library", nativeLibrary.path)
+}
+```
+
+without an included build, `cargo build --release --locked` in `ktproto-crypto/src/main/rust` of the checked out tag puts it into `target/release`. a test that makes a client without the property fails with an `UnsatisfiedLinkError` that says so. robolectric's sandboxes, which load the classes once per sandbox, are fine: each load takes its own copy of the library.
+
 ## a first test
 
 a `FakeCluster` starts two fake dcs (more with `dcCount`) on free loopback ports. point a `ClientConfig` at them and trust the fake's rsa key:

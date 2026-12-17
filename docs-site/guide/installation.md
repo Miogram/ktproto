@@ -1,27 +1,29 @@
 # installation
 
-ktproto is a set of maven artifacts under the group `cn.ellerotta.ktproto`, all released together with one version (@VERSION@). an app usually depends on one of them, `ktproto-android` or `ktproto-client`, and gets the rest transitively; the bom keeps any module you add later on the same version.
+ktproto is a set of maven artifacts under the group `cn.ellerotta.ktproto`, all released together with one version (@VERSION@), for android apps. an app depends on `ktproto-android` and gets the rest transitively; the bom keeps any module you add later on the same version.
 
 ## requirements
 
 | needs | version |
 |---|---|
-| java | 17 or newer (the artifacts are jvm 17 bytecode) |
-| android | minSdk 31, the `ktproto-android` aar |
+| android | minSdk 31, the `ktproto-android` aar; arm64-v8a, armeabi-v7a, x86_64 or x86 |
+| java | 17 or newer to build (the classes are java 17 bytecode) |
 | kotlin | built with kotlin 2.4; use 2.4 or newer in the app |
 | dependencies | kotlin stdlib and kotlinx-coroutines-core, nothing else |
+
+aes-ige, aes-ctr, the encryption of whole messages and pbkdf2 run in native code: `libktproto.so`, a small rust library built from the rustcrypto crates, which `ktproto-android` carries for the four abis. android loads it when the first `TelegramClient` is made; an app without it (one that left out `ktproto-android`, or packs only other abis) fails right there with an `UnsatisfiedLinkError` that names the library. there is no build of it for a desktop jvm in any artifact, so ktproto runs on android only; jvm unit tests load a build for the machine they run on ([testing](/guide/testing#the-native-library-in-jvm-tests)).
 
 ## modules
 
 | artifact | for |
 |---|---|
-| `ktproto-android` | android apps: everything in `ktproto-client` plus device config, keystore encrypted storage and a network watcher |
-| `ktproto-client` | jvm apps and services: `TelegramClient`, storage, updates, peers, files, secret chats |
+| `ktproto-android` | android apps: everything in `ktproto-client` plus the native crypto library, device config, keystore encrypted storage and a network watcher |
+| `ktproto-client` | `TelegramClient`, storage, updates, peers, files, secret chats; it comes with `ktproto-android` |
 | `ktproto-testing` | your tests: fake telegram data centers on loopback ([testing](/guide/testing)) |
 | `ktproto-bom` | the platform that aligns every module's version |
 | `ktproto-api`, `ktproto-session`, `ktproto-secret`, `ktproto-mtproto`, `ktproto-transport`, `ktproto-crypto`, `ktproto-core` | the layers below the client; they come transitively and are rarely declared on their own ([architecture](/guide/architecture)) |
 
-every module ships its classes, a sources jar, a javadoc jar with the [api reference](/api/index.html), a pom and gradle module metadata.
+every module ships its classes (`ktproto-android` also its native library), a sources jar, a javadoc jar with the [api reference](/api/index.html), a pom and gradle module metadata.
 
 ## repositories
 
@@ -92,7 +94,7 @@ a token in the project's `gradle.properties`, in `settings.gradle.kts` or in a c
 
 ### from source
 
-with the source checked out next to the app, an included build replaces the artifacts and changes to ktproto show up in the app at once:
+with the source checked out next to the app, an included build replaces the artifacts and changes to ktproto show up in the app at once. building from source needs rust (rustup, with `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android`) and the android ndk 29.0.14206865; gradle finds cargo through `-Pcargo`, `$CARGO` or `~/.cargo/bin/cargo`:
 
 ```kotlin
 // settings.gradle.kts of the app
@@ -110,7 +112,7 @@ the bom gives every module the same version, so the modules themselves need none
 ```kotlin [jitpack]
 dependencies {
     implementation(platform("com.github.Miogram.ktproto:ktproto-bom:v@VERSION@"))
-    implementation("com.github.Miogram.ktproto:ktproto-android")   // ktproto-client on the jvm
+    implementation("com.github.Miogram.ktproto:ktproto-android")
     testImplementation("com.github.Miogram.ktproto:ktproto-testing")
 }
 ```
@@ -118,7 +120,7 @@ dependencies {
 ```kotlin [github packages, from source]
 dependencies {
     implementation(platform("cn.ellerotta.ktproto:ktproto-bom:@VERSION@"))
-    implementation("cn.ellerotta.ktproto:ktproto-android")         // ktproto-client on the jvm
+    implementation("cn.ellerotta.ktproto:ktproto-android")
     testImplementation("cn.ellerotta.ktproto:ktproto-testing")
 }
 ```

@@ -3,6 +3,9 @@ jdk:
 before_install:
   - git config --global --add safe.directory /build
   - git config --global --add safe.directory "$PWD"
+  - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+  - $HOME/.cargo/bin/rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
+  - SDKMANAGER=$(ls $ANDROID_HOME/cmdline-tools/*/bin/sdkmanager $ANDROID_HOME/tools/bin/sdkmanager 2>/dev/null | head -n 1); yes | "$SDKMANAGER" "ndk;29.0.14206865" > /dev/null
 install:
   - echo "sdk.dir=$ANDROID_HOME" > local.properties
-  - ./gradlew publishToMavenLocal --no-configuration-cache --max-workers=2
+  - ./gradlew publishToMavenLocal --no-configuration-cache --max-workers=2 -Pcargo=$HOME/.cargo/bin/cargo

@@ -24,13 +24,14 @@ ktproto-core                 tl runtime, library version
 | you write | depend on |
 |-----------|-----------|
 | an android app | `ktproto-android` |
-| a jvm app, bot or tool | `ktproto-client` |
 | tests | `ktproto-testing` in test source sets |
 
 everything below `ktproto-android` is a plain kotlin/jvm library compiled for java 17 that uses
-only jdk apis android 12 also has (`javax.crypto`, `java.security`, `java.math.BigInteger`,
-`java.util.zip`, sockets). so the protocol code runs, and is tested, on an ordinary jvm, and r8
-shrinks it like any other dependency. the reference of each module is under
+only jdk apis android 12 also has (`java.security`, `java.math.BigInteger`, `java.util.zip`,
+sockets), and r8 shrinks it like any other dependency. aes-ige, aes-ctr, the encryption of whole
+messages and pbkdf2 run in `libktproto`, a small rust library that `ktproto-android` ships for
+each abi, one native call per message, file part or stream piece. the protocol code is tested on
+an ordinary jvm with a build of that library for the test machine. the reference of each module is under
 [/api/](/api/index.html).
 
 ## generated schema classes

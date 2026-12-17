@@ -1,5 +1,6 @@
 import cn.ellerotta.ktproto.build.publish.Jitpack
 import cn.ellerotta.ktproto.build.publish.StrippedSources
+import cn.ellerotta.ktproto.build.rust.testsLoadHostNativeLibrary
 import com.vanniktech.maven.publish.KotlinJvm
 import com.vanniktech.maven.publish.MavenPublishBaseExtension
 import com.vanniktech.maven.publish.SourcesJar
@@ -45,6 +46,8 @@ dependencies {
     "testImplementation"(libs.findLibrary("junit-jupiter").get())
     "testRuntimeOnly"(libs.findLibrary("junit-platform-launcher").get())
 }
+
+testsLoadHostNativeLibrary()
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()

@@ -1,6 +1,6 @@
 # build, tests, coverage bound and tree-shaking proof on every push and pull request; on main also the integration tests
 # against telegram's test servers. the organisation allows only local actions, so every step is plain shell on the
-# runner's own git, jdk 17, android sdk and python, as in publish.yml.
+# runner's own git, jdk 17, android sdk and ndk, rustup and python, as in publish.yml.
 name: ci
 
 on:
@@ -30,7 +30,8 @@ jobs:
         run: |
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" "ndk;29.0.14206865" > /dev/null
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           mkdir -p ~/.gradle/init.d
           cp .github/gradle/central-mirror.init.gradle.kts ~/.gradle/init.d/
@@ -68,7 +69,8 @@ jobs:
         run: |
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" "ndk;29.0.14206865" > /dev/null
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           mkdir -p ~/.gradle/init.d
           cp .github/gradle/central-mirror.init.gradle.kts ~/.gradle/init.d/

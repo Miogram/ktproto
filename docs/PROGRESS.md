@@ -423,3 +423,12 @@ LegacyConstructorTest 4/0, ApiSchemaTest 7/0, SchemaWireFormatTest 1/0, UnknownC
 BUILD SUCCESSFUL in 2m 14s
 ktproto-transport 42/0, ktproto-crypto 47/0, ktproto-session 119/0
 ```
+
+## aes, whole messages and pbkdf2 in native code (journal 0262)
+
+```
+/tmp/standalone-gradle.sh /Users/ian/miogram/wt/ktp-native :ktproto-crypto:test :ktproto-mtproto:test :ktproto-secret:test :ktproto-transport:test :ktproto-session:test :ktproto-testing:test :ktproto-client:test :ktproto-android:testDebugUnitTest :ktproto-android:assembleDebug :docs-samples:testDebugUnitTest --continue
+BUILD SUCCESSFUL in 11m 13s
+ktproto-crypto 51/0, ktproto-mtproto 10/0, ktproto-secret 7/0, ktproto-transport 42/0, ktproto-session 121/0, ktproto-testing 13/0, ktproto-client 355/0, ktproto-android 9/0, docs-samples 17/0
+cargo test --release --locked: 9 passed
+```

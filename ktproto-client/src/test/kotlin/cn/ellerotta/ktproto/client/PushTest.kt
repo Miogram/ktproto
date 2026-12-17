@@ -5,9 +5,8 @@ import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
 import cn.ellerotta.ktproto.api.types.CodeSettings
 import cn.ellerotta.ktproto.api.types.auth.SentCode
-import cn.ellerotta.ktproto.crypto.AesIge
 import cn.ellerotta.ktproto.crypto.AuthKey
-import cn.ellerotta.ktproto.crypto.MtProtoKdf
+import cn.ellerotta.ktproto.crypto.MessageCipher
 import cn.ellerotta.ktproto.crypto.SecurityCheckException
 import cn.ellerotta.ktproto.crypto.longToBytesLe
 import cn.ellerotta.ktproto.session.DcAddress
@@ -72,6 +71,15 @@ class PushTest {
     }
 
     @Test
+    fun decryptsAKnownPayload() {
+        // made by the kotlin aes-ige and key derivation this library had before its native crypto: a 256 byte secret of
+        // (i * 5 + 7), padding bytes (i * 17) at their plaintext offset i
+        val known = "_1cvgA3TVeH3ew09PLTCoG2LCMyCLndrBRLHed7zEdmhgBDiSemh26lHhTmsSx3XTnLBtUznWK9zC6QsfG0QIJ3fvSlYDywhtqbWzOGNec4NUFYEsPh4Ig"
+        val knownSecret = ByteArray(256) { (it * 5 + 7).toByte() }
+        assertEquals("""{"loc_key":"MESSAGE_TEXT","loc_args":["A","hi"]}""", PushNotification.decryptJson(known, knownSecret))
+    }
+
+    @Test
     fun readsPushesWithoutADataObjectAndWithACustomString() {
         val push = PushNotification.parse("""{"loc_key":"MESSAGE_DELETED","custom":"{\"from_id\":42,\"messages\":\"5,6\"}","badge":"0"}""")
         assertEquals("MESSAGE_DELETED", push.locKey)
@@ -111,12 +119,10 @@ class PushTest {
 
     /** a payload of [size] plaintext bytes whose length prefix says [length], encrypted correctly */
     private fun encrypt(length: Int, size: Int): String {
-        val key = AuthKey(secret)
-        val plain = Random(3).nextBytes(size)
-        longToBytesLe(length.toLong()).copyInto(plain, 0, 0, 4)
-        val msgKey = MtProtoKdf.messageKey(key, plain, fromServer = true)
-        val (aesKey, aesIv) = MtProtoKdf.aesKeyIv(key, msgKey, fromServer = true)
-        return Base64.getUrlEncoder().encodeToString(longToBytesLe(key.id) + msgKey + AesIge.encrypt(plain, aesKey, aesIv))
+        val data = longToBytesLe(AuthKey(secret).id) + ByteArray(16) + Random(3).nextBytes(size)
+        longToBytesLe(length.toLong()).copyInto(data, MessageCipher.HEAD, 0, 4)
+        MessageCipher.seal(secret, fromServer = true, data)
+        return Base64.getUrlEncoder().encodeToString(data)
     }
 
     @Test

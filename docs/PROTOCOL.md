@@ -80,9 +80,9 @@ older forms of a constructor named after their layer (`decryptedMessage45`)
 
 | Piece | Implementation | Source |
 |-------|----------------|--------|
-| AES-256-IGE | `AesIge`, block chaining over `AES/ECB/NoPadding`, iv = c0 (16) + p0 (16) | /mtproto/description |
+| AES-256-IGE | `AesIge`, one native call per buffer (rust `aes`), iv = c0 (16) + p0 (16) | /mtproto/description |
 | msg_key | `SHA256(substr(auth_key, 88+x, 32) + plaintext)[8..24]`, x = 0 client, 8 server | /mtproto/description |
-| aes_key, aes_iv | `MtProtoKdf.aesKeyIv` (sha256_a / sha256_b slices) | /mtproto/description |
+| aes_key, aes_iv | sha256_a / sha256_b slices, inside `MessageCipher.seal` and `open`: msg_key, key derivation, aes-ige and the msg_key check of a whole message in one native call | /mtproto/description |
 | auth_key_id | last 8 bytes of SHA1(auth_key), little endian | /mtproto/description |
 | RSA_PAD | `rsaPad`: pad to 192, reverse, SHA256(temp_key + data), AES-IGE zero iv, xor key, RSA | /mtproto/auth_key 4.1 |
 | tmp_aes_key/iv | `MtProtoKdf.handshakeKeyIv` | /mtproto/auth_key step 6 |

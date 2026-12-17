@@ -1,6 +1,7 @@
 # Module ktproto-android
 
-the android library of ktproto (aar, minSdk 31): `ktproto-client` plus android defaults for
+the android library of ktproto (aar, minSdk 31): `ktproto-client` plus `libktproto.so`, the native
+aes and pbkdf2 of the protocol for arm64-v8a, armeabi-v7a, x86_64 and x86, and android defaults for
 configuration, encrypted storage and network changes.
 
 it is the top of the module graph and re-exports `ktproto-client` (and through it the protocol

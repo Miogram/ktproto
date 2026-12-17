@@ -2,9 +2,8 @@ package cn.ellerotta.ktproto.testing
 
 import cn.ellerotta.ktproto.api.functions.account.RegisterDevice
 import cn.ellerotta.ktproto.api.functions.account.UnregisterDevice
-import cn.ellerotta.ktproto.crypto.AesIge
 import cn.ellerotta.ktproto.crypto.AuthKey
-import cn.ellerotta.ktproto.crypto.MtProtoKdf
+import cn.ellerotta.ktproto.crypto.MessageCipher
 import cn.ellerotta.ktproto.crypto.longToBytesLe
 import cn.ellerotta.ktproto.tl.TlWriter
 import java.util.Base64
@@ -99,12 +98,11 @@ public fun encryptPushPayload(json: String, secret: ByteArray, random: Random = 
     val key = AuthKey(secret)
     val body = json.encodeToByteArray()
     val unpadded = 4 + body.size + 12
-    val plain = ByteArray(unpadded + (16 - unpadded % 16) % 16)
-    longToBytesLe(body.size.toLong()).copyInto(plain, 0, 0, 4)
-    body.copyInto(plain, 4)
-    random.nextBytes(plain, 4 + body.size, plain.size)
-    val msgKey = MtProtoKdf.messageKey(key, plain, fromServer = true)
-    val (aesKey, aesIv) = MtProtoKdf.aesKeyIv(key, msgKey, fromServer = true)
-    val payload = longToBytesLe(key.id) + msgKey + AesIge.encrypt(plain, aesKey, aesIv)
+    val payload = ByteArray(MessageCipher.HEAD + unpadded + (16 - unpadded % 16) % 16)
+    longToBytesLe(key.id).copyInto(payload)
+    longToBytesLe(body.size.toLong()).copyInto(payload, MessageCipher.HEAD, 0, 4)
+    body.copyInto(payload, MessageCipher.HEAD + 4)
+    random.nextBytes(payload, MessageCipher.HEAD + 4 + body.size, payload.size)
+    MessageCipher.seal(secret, fromServer = true, payload)
     return Base64.getUrlEncoder().withoutPadding().encodeToString(payload)
 }

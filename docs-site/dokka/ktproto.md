@@ -1,7 +1,7 @@
 # Module ktproto
 
-the api reference of ktproto, a pure kotlin implementation of telegram's
-[mtproto 2.0](https://core.telegram.org/mtproto) for the jvm and android. the
+the api reference of ktproto, a kotlin implementation of telegram's
+[mtproto 2.0](https://core.telegram.org/mtproto) for android. the
 [guides](https://ktproto.miogr.am/) explain installation, the first login, files, secret chats, sessions and the
 architecture; this reference lists every public declaration, module by module.
 
@@ -10,8 +10,7 @@ architecture; this reference lists every public declaration, module by module.
 | app | dependency |
 |-----|------------|
 | android app | `ktproto-android` |
-| jvm app, bot or tool | `ktproto-client` |
-| tests of either | `ktproto-testing` (test source sets only) |
+| its tests | `ktproto-testing` (test source sets only) |
 
 the other modules come along through these and are rarely named in a build file. the
 `ktproto-bom` aligns the versions of all of them, see [installation](https://ktproto.miogr.am/guide/installation).
@@ -43,7 +42,8 @@ ktproto-core
 ```
 
 each module depends only on the ones below it. the protocol modules are plain kotlin/jvm
-libraries compiled for java 17; only `ktproto-android` is an android library.
+libraries compiled for java 17; only `ktproto-android` is an android library, and it carries
+`libktproto.so`, the native aes and pbkdf2 the protocol modules call, for every abi.
 
 ## internal declarations
 

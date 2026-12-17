@@ -1,6 +1,8 @@
 package cn.ellerotta.ktproto.crypto
 
 import java.math.BigInteger
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.KeyPairGenerator
 import java.security.interfaces.RSAPrivateKey
 import java.security.interfaces.RSAPublicKey
@@ -11,6 +13,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PrimitivesTest {
@@ -51,6 +54,23 @@ class PrimitivesTest {
     }
 
     @Test
+    fun aesIge256KnownAnswers() {
+        // made by the kotlin aes-ige this library had before its native crypto
+        val key = ByteArray(32) { (it * 7 + 1).toByte() }
+        val iv = ByteArray(32) { (255 - it).toByte() }
+        val known = hex("9df8f74e146776fe49efc64daf7f87540726cb71f04f38bfe6fd75e2626fc33e5fd6d07697a05097169316e616883e7ee9ade6a5fc8e8d67d55c6f0b387f5273")
+        assertContentEquals(known, AesIge.encrypt(ByteArray(64) { (it * 31).toByte() }, key, iv))
+        assertContentEquals(ByteArray(64) { (it * 31).toByte() }, AesIge.decrypt(known, key, iv))
+        // sha-256 of the ciphertexts of 16 kb and 512 kb
+        for ((size, digest) in listOf(16384 to "0ed78218ef88e08876f45762abdd6f2c9cdc9b4cf51d16d13aeb91cc6910dd64", 512 * 1024 to "7df57ae7f95448e65bf9428f372ca0055b3b4d26e0b37dcbd06cf18522f3916b")) {
+            val plain = ByteArray(size) { (it * 31).toByte() }
+            val encrypted = AesIge.encrypt(plain, key, iv)
+            assertEquals(digest, sha256(encrypted).toHexString())
+            assertContentEquals(plain, encrypted.also { AesIge.decryptInPlace(it, key, iv) })
+        }
+    }
+
+    @Test
     fun aesCtrNistVectorAndStreaming() {
         // NIST SP 800-38A F.5.5 CTR-AES256.Encrypt, first two blocks
         val key = hex("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4")
@@ -63,6 +83,26 @@ class PrimitivesTest {
         val streamed = ctr.process(plain.copyOfRange(0, 5)) + ctr.process(plain.copyOfRange(5, 21)) +
             ctr.process(plain.copyOfRange(21, 32))
         assertContentEquals(expected, streamed)
+    }
+
+    @Test
+    fun aesCtrStreamedInPiecesEqualsOneCall() {
+        val random = Random(9)
+        val key = random.nextBytes(32)
+        val iv = random.nextBytes(16)
+        val data = random.nextBytes(200_000)
+        val whole = AesCtr(key, iv).process(data)
+        val ctr = AesCtr(key, iv)
+        val pieces = data.copyOf()
+        var offset = 0
+        while (offset < pieces.size) {
+            val length = minOf(random.nextInt(1, 5000), pieces.size - offset)
+            ctr.processInPlace(pieces, offset, length)
+            offset += length
+        }
+        assertContentEquals(whole, pieces)
+        assertContentEquals(data, AesCtr(key, iv).process(whole))
+        assertFailsWith<IllegalArgumentException> { ctr.processInPlace(ByteArray(4), 2, 3) }
     }
 
     @Test
@@ -227,16 +267,42 @@ class PrimitivesTest {
             ),
         )
         val plaintext = ByteArray(64) { it.toByte() }
-        val clientKey = MtProtoKdf.messageKey(authKey, plaintext, fromServer = false)
-        assertContentEquals(hex("8d7f9fcb359a4f4f34fb4a217ac3cdf8"), clientKey)
-        val (k0, iv0) = MtProtoKdf.aesKeyIv(authKey, clientKey, fromServer = false)
-        assertContentEquals(hex("a92c9b49e8175e8ee9554ead46e25ebca0c63e08af91dc92591521c17c3d0ce2"), k0)
-        assertContentEquals(hex("f4516a7802fc665481b79045faab8dc82bb4190bcf8829dba9bdd87d6a375ed7"), iv0)
-        val serverKey = MtProtoKdf.messageKey(authKey, plaintext, fromServer = true)
-        assertContentEquals(hex("eb039836eab27a7582a4f1e1cd588741"), serverKey)
-        val (k8, iv8) = MtProtoKdf.aesKeyIv(authKey, serverKey, fromServer = true)
-        assertContentEquals(hex("051c8370b9459f782e75c15d6066b2802145985993e62a70440c5ff6b072dce1"), k8)
-        assertContentEquals(hex("d23cc66a7077f0bfb2b9361c3c89d2de7875e2350a358568539b9db84919eb6d"), iv8)
+        // msg_key is what seal writes after auth_key_id; aes_key and aes_iv decrypt what it encrypted
+        val client = ByteArray(MessageCipher.HEAD) + plaintext
+        MessageCipher.seal(authKey.rawBytes(), fromServer = false, client)
+        assertContentEquals(hex("8d7f9fcb359a4f4f34fb4a217ac3cdf8"), client.copyOfRange(8, 24))
+        val k0 = hex("a92c9b49e8175e8ee9554ead46e25ebca0c63e08af91dc92591521c17c3d0ce2")
+        val iv0 = hex("f4516a7802fc665481b79045faab8dc82bb4190bcf8829dba9bdd87d6a375ed7")
+        assertContentEquals(plaintext, AesIge.decrypt(client.copyOfRange(24, client.size), k0, iv0))
+        val server = ByteArray(MessageCipher.HEAD) + plaintext
+        MessageCipher.seal(authKey.rawBytes(), fromServer = true, server)
+        assertContentEquals(hex("eb039836eab27a7582a4f1e1cd588741"), server.copyOfRange(8, 24))
+        val k8 = hex("051c8370b9459f782e75c15d6066b2802145985993e62a70440c5ff6b072dce1")
+        val iv8 = hex("d23cc66a7077f0bfb2b9361c3c89d2de7875e2350a358568539b9db84919eb6d")
+        assertContentEquals(plaintext, AesIge.decrypt(server.copyOfRange(24, server.size), k8, iv8))
+    }
+
+    @Test
+    fun messageCipherOpensWhatItSealsAndRejectsATamperedMsgKey() {
+        val key = Random(5).nextBytes(256)
+        for (size in listOf(1024, 16 * 1024, 512 * 1024)) {
+            val body = Random(size).nextBytes(size)
+            // header of 8 bytes, the length, the body and 16 bytes of padding
+            val data = ByteArray(MessageCipher.HEAD + 8 + 4 + size + 20)
+            for (i in 0 until 8) data[MessageCipher.HEAD + i] = (i + 1).toByte()
+            longToBytesLe(size.toLong()).copyInto(data, MessageCipher.HEAD + 8, 0, 4)
+            body.copyInto(data, MessageCipher.HEAD + 12)
+            val token = MessageCipher.seal(key, fromServer = false, data)
+            val header = ByteArray(12)
+            assertContentEquals(body, MessageCipher.open(key, false, data, data.size - MessageCipher.HEAD, header, wholeWords = true))
+            assertContentEquals(ByteArray(8) { (it + 1).toByte() }, header.copyOf(8))
+            assertEquals(token, ByteBuffer.wrap(header, 8, 4).order(ByteOrder.LITTLE_ENDIAN).int)
+            assertNull(MessageCipher.open(key, true, data, data.size - MessageCipher.HEAD, ByteArray(12), wholeWords = true))
+            val tampered = data.copyOf().also { it[12] = (it[12].toInt() xor 0x40).toByte() }
+            val untouched = ByteArray(12) { 7 }
+            assertNull(MessageCipher.open(key, false, tampered, data.size - MessageCipher.HEAD, untouched, wholeWords = true))
+            assertContentEquals(ByteArray(12) { 7 }, untouched)
+        }
     }
 
     @Test

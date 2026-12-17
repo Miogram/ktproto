@@ -37,46 +37,9 @@ public class AuthKey(key: ByteArray) {
     override fun toString(): String = "AuthKey(<hidden>)"
 }
 
-/** key derivation of MTProto 2.0 and of the auth key exchange */
+/** key derivation of mtproto 1.0 (the binding message) and of the auth key exchange; mtproto 2.0 is [MessageCipher] */
 @InternalKtprotoApi
 public object MtProtoKdf {
-    /**
-     * `msg_key = substr(SHA256(substr(auth_key, 88+x, 32) + plaintext), 8, 16)` where x = 0 for client to
-     * server and 8 for server to client
-     * see https://core.telegram.org/mtproto/description#defining-aes-key-and-initialization-vector
-     */
-    public fun messageKey(authKey: AuthKey, plaintext: ByteArray, fromServer: Boolean): ByteArray =
-        messageKeyLarge(authKey, plaintext, fromServer).copyOfRange(8, 24)
-
-    /** full SHA-256 used for `msg_key`; its first 4 bytes are the quick ack token */
-    public fun messageKeyLarge(authKey: AuthKey, plaintext: ByteArray, fromServer: Boolean): ByteArray {
-        val x = if (fromServer) 8 else 0
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-        digest.update(authKey.rawBytes(), 88 + x, 32)
-        digest.update(plaintext)
-        return digest.digest()
-    }
-
-    /** derives `aes_key` and `aes_iv` (32 bytes each) from the auth key and `msg_key` */
-    public fun aesKeyIv(authKey: AuthKey, msgKey: ByteArray, fromServer: Boolean): Pair<ByteArray, ByteArray> {
-        require(msgKey.size == 16) { "msg_key must be 16 bytes" }
-        val x = if (fromServer) 8 else 0
-        val key = authKey.rawBytes()
-        // the key is hashed in place: copies of its slices would stay in the heap
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-        digest.update(msgKey)
-        digest.update(key, x, 36)
-        val a = digest.digest()
-        digest.update(key, 40 + x, 36)
-        digest.update(msgKey)
-        val b = digest.digest()
-        val aesKey = ByteArray(32).also { a.copyInto(it, 0, 0, 8); b.copyInto(it, 8, 8, 24); a.copyInto(it, 24, 24, 32) }
-        val aesIv = ByteArray(32).also { b.copyInto(it, 0, 0, 8); a.copyInto(it, 8, 8, 24); b.copyInto(it, 24, 24, 32) }
-        a.fill(0)
-        b.fill(0)
-        return aesKey to aesIv
-    }
-
     /**
      * `msg_key` of mtproto 1.0: the lower 128 bits of SHA1(plaintext without padding); only for the
      * binding message of `auth.bindTempAuthKey`, see https://core.telegram.org/mtproto/description_v1
@@ -133,4 +96,46 @@ public object MtProtoKdf {
     /** initial server salt: `substr(new_nonce, 0, 8) XOR substr(server_nonce, 0, 8)` */
     public fun initialServerSalt(newNonce: ByteArray, serverNonce: ByteArray): Long =
         newNonce.readLongLe(0) xor serverNonce.readLongLe(0)
+}
+
+/**
+ * mtproto 2.0 encryption of one message in one native call: `msg_key` from sha-256 of `substr(key, 88+x, 32)` and the
+ * plaintext, `aes_key` and `aes_iv` from two more sha-256 of the key and `msg_key`, aes-256-ige; x = 0 for client to
+ * server (or a secret chat's creator) and 8 for the other direction. cloud messages, secret chat messages and push
+ * payloads all use it, with a 256 byte key
+ * see https://core.telegram.org/mtproto/description#defining-aes-key-and-initialization-vector
+ */
+@InternalKtprotoApi
+public object MessageCipher {
+    /** bytes before the encrypted data: `auth_key_id` (or a key fingerprint) and `msg_key` */
+    public const val HEAD: Int = 24
+
+    /**
+     * [data] holds `auth_key_id` (8 bytes), 16 bytes for `msg_key`, then the padded plaintext (whole blocks): writes
+     * `msg_key` and encrypts the plaintext in place; gives the quick ack token, the first 32 bits of the sha-256 that
+     * `msg_key` is taken from as a little-endian int with the top bit set
+     * see https://core.telegram.org/mtproto/mtproto-transports#quick-ack
+     */
+    public fun seal(key: ByteArray, fromServer: Boolean, data: ByteArray): Int {
+        require(key.size == 256) { "the key must be 256 bytes" }
+        require(data.size > HEAD && (data.size - HEAD) % 16 == 0) { "the plaintext must be whole blocks" }
+        return NativeCrypto.seal(key, fromServer, data)
+    }
+
+    /**
+     * decrypts the [encryptedLength] bytes after `auth_key_id` and `msg_key` of [payload] and checks them: `msg_key`
+     * against the whole plaintext in constant time, then the little-endian length after the plaintext's first
+     * `header.size - 4` bytes against the 12 to 1024 bytes of padding (and a multiple of 4 with [wholeWords]). the
+     * first bytes go into [header] with the quick ack token after them; gives the body after the length, or null when
+     * a check failed. every block is decrypted and hashed whatever the length says
+     * see https://core.telegram.org/mtproto/security_guidelines#mtproto-encrypted-messages
+     */
+    public fun open(key: ByteArray, fromServer: Boolean, payload: ByteArray, encryptedLength: Int, header: ByteArray, wholeWords: Boolean): ByteArray? {
+        require(key.size == 256) { "the key must be 256 bytes" }
+        require(header.size in 4..32) { "the header is 4 to 32 bytes" }
+        require(encryptedLength % 16 == 0 && encryptedLength >= (header.size + 15) / 16 * 16 && HEAD + encryptedLength <= payload.size) {
+            "encrypted length $encryptedLength does not fit ${payload.size} bytes"
+        }
+        return NativeCrypto.open(key, fromServer, payload, encryptedLength, header, wholeWords)
+    }
 }

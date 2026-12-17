@@ -4,7 +4,8 @@ instructions for anyone, human or tool, changing this repository. read all of it
 first edit. the rules in "hard rules" are not suggestions: a change that breaks one of them is
 wrong even if it builds
 
-ktproto is a pure kotlin mtproto 2.0 library for android (minSdk 31). it is consumed by the app
+ktproto is a kotlin mtproto 2.0 library for android (minSdk 31), its aes and pbkdf2 in a small rust library
+(ADR 0008). it is consumed by the app
 Miogram in the sibling repository `ktproto-poc` through `includeBuild("../ktproto")`, so a breaking
 change here breaks the app: build both
 
@@ -48,7 +49,9 @@ change here breaks the app: build both
 
 ## setup
 
-- jdk 17, android sdk with platform 37 (`sdk.dir` in `local.properties`)
+- jdk 17, android sdk with platform 37 and ndk 29.0.14206865 (`sdk.dir` in `local.properties`)
+- rust through rustup with the android targets: `rustup target add aarch64-linux-android armv7-linux-androideabi
+  x86_64-linux-android i686-linux-android`; gradle finds cargo through `-Pcargo`, `$CARGO` or `~/.cargo/bin/cargo`
 - python 3 for the scripts in `scripts/`
 - optional for integration tests: your own api id from https://my.telegram.org
 
@@ -87,14 +90,14 @@ cd ../ktproto-poc && ./gradlew :app:testSandboxDebugUnitTest :app:assembleSandbo
 | path | what |
 |---|---|
 | `ktproto-core` | `TlWriter`, `TlReader`, `TlObject`, `TlFunction`, gzip, generated `KtprotoVersion` |
-| `ktproto-crypto` | aes-ige, aes-ctr, rsa_pad, pq factorization, dh checks, kdf, `PasswordSrp`, secret chat crypto (`SecretChatCrypto`, `SecretChatDh`, `SecretFileCrypto`) |
+| `ktproto-crypto` | `NativeCrypto` and its rust crate `src/main/rust` (`libktproto`: aes-ige, aes-ctr streams, whole mtproto 2.0 messages as `MessageCipher`, pbkdf2), rsa_pad, pq factorization, dh checks, kdf, `PasswordSrp`, secret chat crypto (`SecretChatCrypto`, `SecretChatDh`, `SecretFileCrypto`) |
 | `ktproto-transport` | abridged, intermediate, padded intermediate, tcp, obfuscation |
 | `ktproto-mtproto` | generated service schema (`schema/mtproto.tl`) |
 | `ktproto-api` | generated api schema (`schema/api.tl`, layer constant `LAYER`) |
 | `ktproto-secret` | generated end-to-end schema of secret chats (`schema/secret.tl`, layer 144, package `cn.ellerotta.ktproto.secret`) |
 | `ktproto-session` | auth key exchange, the encrypted session actor (msg_id, seq_no, salts, acks, resends) |
 | `ktproto-client` | `TelegramClient`, `ClientConfig`, session storage (plain and encrypted), `updates()`, `UpdatesManager`, `PeerCache`, downloads, `checkPassword`, push (`registerPushDevice`, `PushNotification`), deep links (`parseTelegramLink`, `TelegramLink`), secret chats (`client.secret`: `SecretChats`, `SecretChatStorage`) |
-| `ktproto-android` | android library: `androidClientConfig`, keystore key, encrypted `androidSessionStorage`, `androidUpdateStateStorage`, `androidPeerStorage` and `androidSecretChatStorage`, `watchNetwork` |
+| `ktproto-android` | android library: `libktproto.so` for arm64-v8a, armeabi-v7a, x86_64 and x86 (`cargoAndroid`), `androidClientConfig`, keystore key, encrypted `androidSessionStorage`, `androidUpdateStateStorage`, `androidPeerStorage` and `androidSecretChatStorage`, `watchNetwork` |
 | `ktproto-testing` | `FakeCluster` (fake dcs on loopback), `FakeTelegramServer` (`rpc.on`, `push` to the last active connection, `dropConnections`), `FakeUpdates` (update boxes, dialogs, history, min group members), `FakePush` (registered devices, encrypted fcm data), `FakeSecretChats` (secret chats between accounts, qts boxes, `peer(userId)`: a simulated `FakeSecretPeer`), fixtures |
 | `ktproto-bom` | java platform with every published module, one version for apps |
 | `integration-tests` | `AuthKeyExchangeIT`, `ClientIT` against the real test dcs |
@@ -249,6 +252,11 @@ every change updates, in the same commit:
 - the fake answers a call over the connection its session's last message came on, not always the one the call came on
   (journal 0260), but runs the messages of one connection one after another: a call a test holds keeps that connection's
   pongs back, so after the answer timeout a main session dials a second connection and closes the first
+- the aes, message encryption and pbkdf2 run in `libktproto` (ADR 0008, journal 0262). a jvm test loads the host build
+  that `:ktproto-crypto:cargoHost` makes, through `-Dktproto.native.library`, which the convention plugins set on every
+  `Test` task; a test task outside them (or an app's) fails with an `UnsatisfiedLinkError` that names the property.
+  the host build is never packed into an artifact. a change to a `NativeCrypto` method changes its jni name in
+  `ktproto-crypto/src/main/rust/src/lib.rs` too, and `ktproto-android/consumer-rules.pro` keeps those names
 
 ## next steps
 
@@ -285,7 +293,7 @@ commit) before starting the next
 9. **schema cadence: done** (`.github/workflows/schema.yml`, journal 0035; pinned sources,
    journal 0095)
 10. **kotlin multiplatform** (only if asked): the protocol modules are jvm only because crypto
-    uses `javax.crypto` and transport uses `java.net`. it would need expect/actual for aes, sha,
+    uses jni and `java.security` and transport uses `java.net`. it would need expect/actual for aes, sha,
     random and sockets. do not start this without a decision record
 11. **pfs follow-ups: done** (renewal on a second connection, journal 0068; stored key creation
     times, journal 0069)

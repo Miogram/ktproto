@@ -16,6 +16,7 @@ import cn.ellerotta.ktproto.api.types.User
 import cn.ellerotta.ktproto.api.types.auth.Authorization
 import cn.ellerotta.ktproto.crypto.AuthKey
 import cn.ellerotta.ktproto.crypto.SecureRandomSource
+import cn.ellerotta.ktproto.crypto.loadNativeCrypto
 import cn.ellerotta.ktproto.session.AuthKeyExchange
 import cn.ellerotta.ktproto.session.AuthKeyExchangeException
 import cn.ellerotta.ktproto.session.AuthKeyResult
@@ -123,6 +124,11 @@ public sealed interface ClientEvent {
  * per key and dc runs in the process: a client opening one closes another client's first
  */
 public class TelegramClient(public val config: ClientConfig) {
+    init {
+        // a missing native library fails here, not at the first message
+        loadNativeCrypto()
+    }
+
     private val random = SecureRandomSource()
     // the client's own work, which ends with it; a download part's call goes on here for its place in the dc's window
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

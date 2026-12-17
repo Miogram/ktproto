@@ -1,6 +1,6 @@
 # android
 
-`ktproto-android` is a small aar on top of `ktproto-client`: a `ClientConfig` filled in from the device, session, update, peer and secret chat storage encrypted under keys of the android keystore, and a network watcher that reconnects as soon as the phone changes networks. everything else, the client itself included, is the plain jvm library, so the rest of this guide set applies unchanged.
+`ktproto-android` is a small aar on top of `ktproto-client`: `libktproto.so`, the native aes and pbkdf2 of the protocol, for arm64-v8a, armeabi-v7a, x86_64 and x86, a `ClientConfig` filled in from the device, session, update, peer and secret chat storage encrypted under keys of the android keystore, and a network watcher that reconnects as soon as the phone changes networks. everything else, the client itself included, is the plain jvm library, so the rest of this guide set applies unchanged.
 
 ## requirements
 

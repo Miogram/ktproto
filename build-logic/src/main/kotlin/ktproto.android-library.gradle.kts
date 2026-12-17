@@ -1,5 +1,6 @@
 import cn.ellerotta.ktproto.build.publish.Jitpack
 import cn.ellerotta.ktproto.build.publish.StrippedSources
+import cn.ellerotta.ktproto.build.rust.testsLoadHostNativeLibrary
 import com.vanniktech.maven.publish.AndroidSingleVariantLibrary
 import com.vanniktech.maven.publish.MavenPublishBaseExtension
 import com.vanniktech.maven.publish.SourcesJar
@@ -16,3 +17,5 @@ if (project.name.startsWith("ktproto-")) {
     }
     StrippedSources.android(project, "release")
 }
+
+testsLoadHostNativeLibrary()

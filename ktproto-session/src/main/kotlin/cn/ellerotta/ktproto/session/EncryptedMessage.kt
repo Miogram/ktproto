@@ -1,14 +1,10 @@
 package cn.ellerotta.ktproto.session
 
 import cn.ellerotta.ktproto.InternalKtprotoApi
-import cn.ellerotta.ktproto.crypto.AesIge
 import cn.ellerotta.ktproto.crypto.AuthKey
-import cn.ellerotta.ktproto.crypto.MtProtoKdf
+import cn.ellerotta.ktproto.crypto.MessageCipher
 import cn.ellerotta.ktproto.crypto.RandomSource
-import cn.ellerotta.ktproto.crypto.constantTimeEquals
 import cn.ellerotta.ktproto.crypto.readLongLe
-import cn.ellerotta.ktproto.tl.TlReader
-import cn.ellerotta.ktproto.tl.TlWriter
 
 /**
  * a decrypted MTProto 2.0 message; [quickAckToken] is what the receiver of a payload sent with the quick ack flag answers
@@ -36,7 +32,6 @@ public class InvalidMessageException(message: String) : MtProtoException(message
 public object EncryptedMessages {
     private const val HEADER = 32
     private const val MIN_PADDING = 12
-    private const val MAX_PADDING = 1024
 
     /** encrypts one message */
     public fun encrypt(
@@ -70,30 +65,31 @@ public object EncryptedMessages {
         require(extraPaddingBlocks in 0..62) { "extraPaddingBlocks out of range" }
         val unpadded = HEADER + body.size
         val padding = MIN_PADDING + (16 - (unpadded + MIN_PADDING) % 16) % 16 + 16 * extraPaddingBlocks
-        val w = TlWriter(unpadded + padding)
-        w.writeLong(salt)
-        w.writeLong(sessionId)
-        w.writeLong(messageId)
-        w.writeInt(seqNo)
-        w.writeInt(body.size)
-        w.writeRaw(body)
-        w.writeRaw(random.bytes(padding))
-        val plaintext = w.toByteArray()
-        val large = MtProtoKdf.messageKeyLarge(authKey, plaintext, fromServer)
-        val msgKey = large.copyOfRange(8, 24)
-        val (key, iv) = MtProtoKdf.aesKeyIv(authKey, msgKey, fromServer)
-        val out = TlWriter(24 + plaintext.size)
-        out.writeLong(authKey.id)
-        out.writeRaw(msgKey)
-        out.writeRaw(AesIge.encrypt(plaintext, key, iv))
-        key.fill(0)
-        iv.fill(0)
-        return EncryptedPayload(out.toByteArray(), quickAckToken(large))
+        // auth_key_id, room for msg_key, then the plaintext, encrypted in place
+        val out = ByteArray(MessageCipher.HEAD + unpadded + padding)
+        writeLongLe(out, 0, authKey.id)
+        writeLongLe(out, 24, salt)
+        writeLongLe(out, 32, sessionId)
+        writeLongLe(out, 40, messageId)
+        writeIntLe(out, 48, seqNo)
+        writeIntLe(out, 52, body.size)
+        body.copyInto(out, MessageCipher.HEAD + HEADER)
+        random.bytes(padding).copyInto(out, MessageCipher.HEAD + unpadded)
+        val token = MessageCipher.seal(authKey.rawBytes(), fromServer, out)
+        return EncryptedPayload(out, token)
     }
 
-    private fun quickAckToken(large: ByteArray): Int =
-        ((large[0].toInt() and 0xFF) or ((large[1].toInt() and 0xFF) shl 8) or ((large[2].toInt() and 0xFF) shl 16) or
-            ((large[3].toInt() and 0xFF) shl 24)) or Int.MIN_VALUE
+    private fun writeLongLe(bytes: ByteArray, offset: Int, value: Long) {
+        for (i in 0 until 8) bytes[offset + i] = (value ushr (8 * i)).toByte()
+    }
+
+    private fun writeIntLe(bytes: ByteArray, offset: Int, value: Int) {
+        for (i in 0 until 4) bytes[offset + i] = (value ushr (8 * i)).toByte()
+    }
+
+    private fun readIntLe(bytes: ByteArray, offset: Int): Int =
+        (bytes[offset].toInt() and 0xFF) or ((bytes[offset + 1].toInt() and 0xFF) shl 8) or
+            ((bytes[offset + 2].toInt() and 0xFF) shl 16) or ((bytes[offset + 3].toInt() and 0xFF) shl 24)
 
     /** reads the `auth_key_id` of an encrypted payload, or null if it is too short */
     public fun authKeyIdOf(payload: ByteArray): Long? = if (payload.size >= 8) payload.readLongLe(0) else null
@@ -103,29 +99,17 @@ public object EncryptedMessages {
      * see https://core.telegram.org/mtproto/security_guidelines#mtproto-encrypted-messages:
      */
     public fun decrypt(authKey: AuthKey, payload: ByteArray, fromServer: Boolean, paddedTransport: Boolean = false): DecryptedMessage {
-        if (payload.size < 24 + HEADER + 16) throw InvalidMessageException("encrypted message too short")
+        if (payload.size < MessageCipher.HEAD + HEADER + 16) throw InvalidMessageException("encrypted message too short")
         if (payload.readLongLe(0) != authKey.id) throw InvalidMessageException("unknown auth_key_id")
-        val msgKey = payload.copyOfRange(8, 24)
-        val encryptedLength = if (paddedTransport) (payload.size - 24) / 16 * 16 else payload.size - 24
+        val encryptedLength = if (paddedTransport) (payload.size - MessageCipher.HEAD) / 16 * 16 else payload.size - MessageCipher.HEAD
         if (encryptedLength % 16 != 0) throw InvalidMessageException("encrypted data not a multiple of 16 bytes")
-        val (key, iv) = MtProtoKdf.aesKeyIv(authKey, msgKey, fromServer)
-        val plaintext = AesIge.decrypt(payload.copyOfRange(24, 24 + encryptedLength), key, iv)
-        key.fill(0)
-        iv.fill(0)
-        val large = MtProtoKdf.messageKeyLarge(authKey, plaintext, fromServer)
-        if (!constantTimeEquals(large.copyOfRange(8, 24), msgKey)) throw InvalidMessageException("msg_key mismatch")
-        val r = TlReader(plaintext)
-        val salt = r.readLong()
-        val sessionId = r.readLong()
-        val messageId = r.readLong()
-        val seqNo = r.readInt()
-        val length = r.readInt()
-        val padding = plaintext.size - HEADER - length
-        if (length < 0 || length % 4 != 0 || padding < MIN_PADDING || padding > MAX_PADDING) {
-            throw InvalidMessageException("invalid message length $length")
-        }
+        // salt, session_id, msg_id, seq_no (the header without its length), then the quick ack token
+        val header = ByteArray(HEADER)
+        val body = MessageCipher.open(authKey.rawBytes(), fromServer, payload, encryptedLength, header, wholeWords = true)
+            ?: throw InvalidMessageException("msg_key mismatch or invalid message length")
+        val messageId = header.readLongLe(16)
         val parity = (messageId and 1L) == 1L
         if (parity != fromServer) throw InvalidMessageException("msg_id has the wrong parity")
-        return DecryptedMessage(salt, sessionId, messageId, seqNo, r.readRaw(length), quickAckToken(large))
+        return DecryptedMessage(header.readLongLe(0), header.readLongLe(8), messageId, readIntLe(header, 24), body, readIntLe(header, 28))
     }
 }

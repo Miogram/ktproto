@@ -9,7 +9,7 @@ planned layout (see [PLAN.md](PLAN.md)); modules are added milestone by mileston
 
 ```
 ktproto-core        TL runtime: TlWriter, TlReader, TlObject, TlFunction, TlDecoder  [done]
-ktproto-crypto      AES-IGE, AES-CTR, SHA, RSA_PAD, pq factorisation, DH checks, KDF  [done]
+ktproto-crypto      AES-IGE, AES-CTR, whole messages, PBKDF2 (native), SHA, RSA_PAD, pq factorisation, DH checks, KDF  [done]
 ktproto-transport   abridged / intermediate / padded intermediate framing, TCP  [done]
 ktproto-mtproto     generated MTProto service schema (handshake + service messages)  [done]
 ktproto-api         generated Telegram API schema  [done]
@@ -21,7 +21,9 @@ ktproto-testing     in-process fake Telegram server for tests  [handshake done]
 ```
 
 the protocol modules are plain Kotlin/JVM; only `ktproto-android` is an Android library. see
-[ADR 0001](decisions/0001-jvm-modules-with-android-aggregator.md)
+[ADR 0001](decisions/0001-jvm-modules-with-android-aggregator.md). aes-ige, aes-ctr, the encryption of whole mtproto 2.0
+messages and pbkdf2 run in `libktproto`, a rust crate in `ktproto-crypto/src/main/rust` behind `NativeCrypto`;
+`ktproto-android` ships it for the four android abis, tests load a host build ([ADR 0008](decisions/0008-native-crypto-android-only.md))
 
 ## build structure
 
@@ -32,6 +34,10 @@ the protocol modules are plain Kotlin/JVM; only `ktproto-android` is an Android 
   `gradle.properties` and the git state (`GitCommit`, `GitDirty` value sources, configuration
   cache compatible) into `build/generated/version/kotlin`
 - versions live in `gradle/libs.versions.toml`
+- `CargoBuildTask` (build-logic, `cn.ellerotta.ktproto.build.rust`) runs cargo on the crate of `libktproto`:
+  `:ktproto-crypto:cargoHost` for the machine the tests run on (every `Test` task of the convention plugins depends on
+  it and gets `-Dktproto.native.library`), `:ktproto-android:cargoAndroid` for the four abis with the ndk's clang,
+  added to the aar's jni libraries. cargo's target directories are under each module's `build/`
 
 ## code generation and tree shaking
 

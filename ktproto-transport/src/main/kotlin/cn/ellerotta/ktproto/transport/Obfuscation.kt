@@ -16,7 +16,8 @@ public class ObfuscatedConnection private constructor(
         inner.write(encryptor.process(bytes))
     }
 
-    override suspend fun readExactly(count: Int): ByteArray = decryptor.process(inner.readExactly(count))
+    // the bytes read are this connection's own, so they are decrypted where they are
+    override suspend fun readExactly(count: Int): ByteArray = inner.readExactly(count).also { decryptor.processInPlace(it) }
 
     override val bytesRead: Long get() = inner.bytesRead
 

@@ -19,7 +19,6 @@ public object SecretChatCrypto {
     public const val VISUALIZATION_SIZE: Int = 36
 
     private const val MIN_PADDING = 12
-    private const val MAX_PADDING = 1024
     private const val EXTRA_BLOCKS = 16
     private const val HEADER = 8 + 16
 
@@ -48,23 +47,13 @@ public object SecretChatCrypto {
         val unpadded = 4 + message.size + MIN_PADDING
         val extra = (random.bytes(1)[0].toInt() and 0xFF) % EXTRA_BLOCKS
         val padding = MIN_PADDING + (16 - unpadded % 16) % 16 + 16 * extra
-        val plain = ByteArray(4 + message.size + padding)
-        writeIntLe(plain, 0, message.size)
-        message.copyInto(plain, 4)
-        random.bytes(padding).copyInto(plain, 4 + message.size)
-        val authKey = AuthKey(key)
-        try {
-            val x8 = !fromCreator
-            val msgKey = MtProtoKdf.messageKey(authKey, plain, fromServer = x8)
-            val (aesKey, aesIv) = MtProtoKdf.aesKeyIv(authKey, msgKey, fromServer = x8)
-            val encrypted = AesIge.encrypt(plain, aesKey, aesIv)
-            aesKey.fill(0)
-            aesIv.fill(0)
-            return longToBytesLe(authKey.id) + msgKey + encrypted
-        } finally {
-            plain.fill(0)
-            wipe(authKey)
-        }
+        val data = ByteArray(HEADER + 4 + message.size + padding)
+        longToBytesLe(keyFingerprint(key)).copyInto(data)
+        writeIntLe(data, HEADER, message.size)
+        message.copyInto(data, HEADER + 4)
+        random.bytes(padding).copyInto(data, HEADER + 4 + message.size)
+        MessageCipher.seal(key, fromServer = !fromCreator, data)
+        return data
     }
 
     /** the key fingerprint [data] starts with, which tells the key it was encrypted with; null if it is too short */
@@ -77,39 +66,13 @@ public object SecretChatCrypto {
      */
     public fun decrypt(key: ByteArray, data: ByteArray, fromCreator: Boolean): ByteArray? {
         if (data.size < HEADER + 16 || (data.size - HEADER) % 16 != 0) return null
-        val authKey = AuthKey(key)
-        try {
-            if (data.readLongLe(0) != authKey.id) return null
-            val msgKey = data.copyOfRange(8, HEADER)
-            val x8 = !fromCreator
-            val (aesKey, aesIv) = MtProtoKdf.aesKeyIv(authKey, msgKey, fromServer = x8)
-            val plain = AesIge.decrypt(data.copyOfRange(HEADER, data.size), aesKey, aesIv)
-            aesKey.fill(0)
-            aesIv.fill(0)
-            // msg_key covers the padding, so it is checked before anything else is read
-            val expected = MtProtoKdf.messageKey(authKey, plain, fromServer = x8)
-            val length = readIntLe(plain, 0)
-            val padding = plain.size - 4 - length
-            val ok = constantTimeEquals(expected, msgKey) && length >= 0 && length % 4 == 0 && padding in MIN_PADDING..MAX_PADDING
-            val message = if (ok) plain.copyOfRange(4, 4 + length) else null
-            plain.fill(0)
-            return message
-        } finally {
-            wipe(authKey)
-        }
-    }
-
-    /** zeroes the copy of the chat key an [AuthKey] made for one message; the caller's key is untouched */
-    private fun wipe(authKey: AuthKey) {
-        authKey.rawBytes().fill(0)
+        if (data.readLongLe(0) != keyFingerprint(key)) return null
+        return MessageCipher.open(key, fromServer = !fromCreator, data, data.size - HEADER, ByteArray(4), wholeWords = true)
     }
 
     private fun writeIntLe(bytes: ByteArray, offset: Int, value: Int) {
         for (i in 0 until 4) bytes[offset + i] = (value ushr (8 * i)).toByte()
     }
-
-    private fun readIntLe(bytes: ByteArray, offset: Int): Int =
-        (0 until 4).fold(0) { acc, i -> acc or ((bytes[offset + i].toInt() and 0xFF) shl (8 * i)) }
 }
 
 /**

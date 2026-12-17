@@ -1,7 +1,7 @@
 # ktproto-android
 
 android library (aar, namespace `cn.ellerotta.ktproto.android`, minSdk 31) that exposes the
-client and adds android helpers
+client, carries the native crypto library and adds android helpers
 
 ```kotlin
 val client = TelegramClient(androidClientConfig(context, apiId, apiHash, testMode = true))
@@ -26,6 +26,9 @@ val client = TelegramClient(androidClientConfig(context, apiId, apiHash, testMod
   default network changes to another network with internet, so the client does not wait out its
   reconnect backoff or a ping timeout on a socket of the old network; close the result to stop.
   the library manifest declares `ACCESS_NETWORK_STATE`
-- no consumer proguard rules: nothing in ktproto uses reflection
+- `libktproto.so` for arm64-v8a, armeabi-v7a, x86_64 and x86, built by `cargoAndroid` from
+  `ktproto-crypto/src/main/rust` with the ndk's clang (16 kb pages); the client loads it when it is made
+- one consumer proguard rule (`consumer-rules.pro`): the native method names of `NativeCrypto`,
+  which the library binds to. nothing in ktproto uses reflection
 
 tests: `./gradlew :ktproto-android:testDebugUnitTest`
