@@ -496,11 +496,13 @@ class KotlinGenerator(
         val fs = fields(c)
         val generic = c.typeParams.isNotEmpty()
         val typeArgs = if (generic) "<${c.typeParams.joinToString(", ")}>" else ""
-        // a stateless base: a stored constructor number would grow every object by a field (journal 0265)
-        val base = "$runtimePackage.TlCombinator()"
+        // the one superclass: the sealed type of a constructor, `TlMethod` of a method, else `TlCombinator`, so a value
+        // that is one of several of them is inferred as that type; stateless, a stored constructor number would grow
+        // every object by a field (journals 0265, 0266)
+        val base = supertype ?: "$runtimePackage.TlCombinator()"
         kdoc(c, kind)
         if (isObjectLike(c)) {
-            append("public object $className : ${listOfNotNull(base, supertype).joinToString(", ")}, TlDecoder<$className> {\n")
+            append("public object $className : $base, TlDecoder<$className> {\n")
             append("    /** @suppress */\n    public const val CONSTRUCTOR_ID: kotlin.Int = ${c.id}\n\n")
             append("    /** @suppress */\n    override val constructorId: kotlin.Int get() = CONSTRUCTOR_ID\n\n")
             append("    /** @suppress */\n    override fun serializeBare(writer: TlWriter) {}\n")
@@ -526,7 +528,7 @@ class KotlinGenerator(
         }
         val implemented = fieldInterfacesOf(c)
         val overridden = implemented.map { it.field }.toSet()
-        val allSupertypes = (listOfNotNull(base, supertype) + implemented.map { fieldInterfaceFq(it) }).joinToString(", ")
+        val allSupertypes = (listOf(base) + implemented.map { fieldInterfaceFq(it) }).joinToString(", ")
         append("public class $className$typeArgs(\n")
         for (f in fs.filter { !it.isFlags }) {
             val t = propertyType(f, c)
@@ -604,7 +606,7 @@ class KotlinGenerator(
             val sb = StringBuilder()
             sb.header(pkg)
             if (!single) sb.typeInterface(type, constructors)
-            val supertype = if (single) null else typeInterfaceFq(type)
+            val supertype = if (single) null else typeInterfaceFq(type) + "()"
             for (c in constructors) sb.combinatorClass(c, supertype, null)
             val fileName = if (single) constructorClass(constructors.single()) else typeInterface(type)
             files[path(pkg, fileName)] = sb.toString()
@@ -616,7 +618,7 @@ class KotlinGenerator(
             sb.header(pkg)
             for (f in functions) {
                 val result = kotlinType(f.result, f)
-                sb.combinatorClass(f, "$runtimePackage.TlFunction<$result>", result)
+                sb.combinatorClass(f, "$runtimePackage.TlMethod<$result>()", result)
             }
             files[path(pkg, "Functions" + (ns?.let { pascal(it).replaceFirstChar(Char::uppercaseChar) } ?: ""))] = sb.toString()
         }
@@ -649,7 +651,7 @@ class KotlinGenerator(
         val name = typeInterface(type)
         val recoverable = recoverableTypes[type]
         append("/** tl type `$type`, see ${docLink("type", type)} */\n")
-        append("public sealed interface $name : $runtimePackage.TlObject {\n")
+        append("public sealed class $name : $runtimePackage.TlCombinator() {\n")
         val decoder = if (recoverable != null) "$runtimePackage.TlRecoverableDecoder<$name>" else "TlDecoder<$name>"
         append("    /** @suppress */\n    public companion object : $decoder {\n")
         append("        override fun decode(reader: TlReader): $name = when (val id = reader.readInt()) {\n")
@@ -710,7 +712,7 @@ class KotlinGenerator(
         append("     * [unknownConstructorId], which this schema does not know; [bytes] are its tl form, see\n")
         append("     * [$runtimePackage.TlReader.readRecovering]\n")
         append("     */\n")
-        append("    public class Undecodable(public val bytes: kotlin.ByteArray, public val unknownConstructorId: kotlin.Int) : $name {\n")
+        append("    public class Undecodable(public val bytes: kotlin.ByteArray, public val unknownConstructorId: kotlin.Int) : $name() {\n")
         append("        override val constructorId: kotlin.Int get() = TlReader(bytes).readInt()\n\n")
         append("        override fun serializeBare(writer: TlWriter) {\n")
         append("            writer.writeRaw(bytes, 4)\n")
@@ -743,9 +745,7 @@ class KotlinGenerator(
             append("        }\n")
         }
         append("\n        private fun intAt(offset: kotlin.Int): kotlin.Int? = if (bytes.size >= offset + 4) TlReader(bytes, offset).readInt() else null\n")
-        append("\n        override fun equals(other: kotlin.Any?): kotlin.Boolean =\n")
-        append("            other is Undecodable && other.unknownConstructorId == unknownConstructorId && other.bytes.contentEquals(bytes)\n")
-        append("\n        override fun hashCode(): kotlin.Int = 31 * bytes.contentHashCode() + unknownConstructorId\n")
+        append("\n        override fun tlFields(): kotlin.Array<kotlin.Any?> = kotlin.arrayOf(\"$name.Undecodable(bytes,unknownConstructorId\", bytes, unknownConstructorId)\n")
         append("\n        override fun toString(): kotlin.String =\n")
         append("            \"$name.Undecodable(constructor=0x\${constructorId.toUInt().toString(16)}, unknownConstructor=0x\${unknownConstructorId.toUInt().toString(16)}, \${bytes.size} bytes)\"\n")
         append("    }\n")

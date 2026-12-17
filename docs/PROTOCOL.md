@@ -67,9 +67,9 @@ sources: https://core.telegram.org/mtproto/TL, https://core.telegram.org/mtproto
 | `x:flags.N?T` | nullable property, sets bit N when not null |
 | `Vector<T>` / `vector<T>` | `List<T>` (boxed / bare) |
 | type with one constructor | the constructor class |
-| type with several constructors | `sealed interface Type<Name>` |
+| type with several constructors | `sealed class Type<Name>` |
 | element of `Vector<Message>` / `Vector<Update>` with an unknown constructor | `TypeMessage.Undecodable` / `TypeUpdate.Undecodable` inside `readRecovering` |
-| `{X:Type} query:!X = X` | `class F<X>(query: TlFunction<X>) : TlFunction<X>` |
+| `{X:Type} query:!X = X` | `class F<X>(query: TlFunction<X>) : TlMethod<X>`, a `TlFunction<X>` |
 
 three schemas are generated: `schema/mtproto.tl` (`cn.ellerotta.ktproto.mtproto`), `schema/api.tl`
 (`cn.ellerotta.ktproto.api`) and `schema/secret.tl` (`cn.ellerotta.ktproto.secret`), the contents

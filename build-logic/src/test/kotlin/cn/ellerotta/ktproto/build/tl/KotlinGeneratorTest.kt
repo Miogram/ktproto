@@ -51,14 +51,15 @@ class KotlinGeneratorTest {
         val files = generate("config#1 x:int = Config;").generate()
         val code = files.getValue("p/types/Config.kt")
         assertTrue("public class Config(" in code)
-        assertTrue("sealed interface" !in code)
+        assertTrue("sealed class" !in code)
+        assertTrue(") : cn.ellerotta.ktproto.tl.TlCombinator() {" in code)
     }
 
     @Test
     fun aLoneConstructorOutsideItsTypesNamespaceKeepsItsOwnPackage() {
         val files = generate("walletStaking#1 x:int = wallet.Staking;\n---functions---\nwallet.stake#2 = wallet.Staking;").generate()
         assertTrue("public class WalletStaking(" in files.getValue("p/types/WalletStaking.kt"))
-        assertTrue("TlFunction<p.types.WalletStaking>" in files.getValue("p/functions/wallet/FunctionsWallet.kt"))
+        assertTrue("public object Stake : cn.ellerotta.ktproto.tl.TlMethod<p.types.WalletStaking>()" in files.getValue("p/functions/wallet/FunctionsWallet.kt"))
     }
 
     @Test
@@ -70,10 +71,10 @@ class KotlinGeneratorTest {
     fun multiConstructorTypeGetsSealedInterfaceWithDecoder() {
         val files = generate("a#1 = T;\nb#2 x:long = T;").generate()
         val code = files.getValue("p/types/TypeT.kt")
-        assertTrue("public sealed interface TypeT" in code)
-        assertTrue("public object A : cn.ellerotta.ktproto.tl.TlCombinator(), p.types.TypeT, TlDecoder<A>" in code, code)
+        assertTrue("public sealed class TypeT : cn.ellerotta.ktproto.tl.TlCombinator() {" in code)
+        assertTrue("public object A : p.types.TypeT(), TlDecoder<A>" in code, code)
         assertTrue("override fun tlFields(): kotlin.Array<kotlin.Any?> = kotlin.arrayOf(\"A\")" in code)
-        assertTrue("public class B(\n    public val x: kotlin.Long,\n) : cn.ellerotta.ktproto.tl.TlCombinator(), p.types.TypeT {" in code)
+        assertTrue("public class B(\n    public val x: kotlin.Long,\n) : p.types.TypeT() {" in code)
         assertTrue("override fun tlFields(): kotlin.Array<kotlin.Any?> = kotlin.arrayOf(\"B(x\", this.x)" in code)
         assertTrue("p.types.B.CONSTRUCTOR_ID -> p.types.B.decodeBare(reader)" in code)
     }
@@ -82,9 +83,9 @@ class KotlinGeneratorTest {
     fun functionsGoToNamespacePackages() {
         val files = generate("a#1 = A;\n---functions---\nhelp.getA#2 = A;\nfoo#3 {X:Type} q:!X = X;").generate()
         val help = files.getValue("p/functions/help/FunctionsHelp.kt")
-        assertTrue("public object GetA : cn.ellerotta.ktproto.tl.TlCombinator(), cn.ellerotta.ktproto.tl.TlFunction<p.types.A>" in help)
+        assertTrue("public object GetA : cn.ellerotta.ktproto.tl.TlMethod<p.types.A>(), TlDecoder<GetA>" in help)
         val root = files.getValue("p/functions/Functions.kt")
-        assertTrue("public class Foo<X>(" in root)
+        assertTrue("public class Foo<X>(\n    public val q: cn.ellerotta.ktproto.tl.TlFunction<X>,\n) : cn.ellerotta.ktproto.tl.TlMethod<X>() {" in root, root)
         assertTrue("this.q.decodeResult(reader)" in root)
     }
 
@@ -153,7 +154,7 @@ class KotlinGeneratorTest {
         val files = generator.generate()
         val type = files.getValue("p/types/TypeMessage.kt")
         assertTrue("public companion object : cn.ellerotta.ktproto.tl.TlRecoverableDecoder<TypeMessage>" in type)
-        assertTrue("public class Undecodable(public val bytes: kotlin.ByteArray, public val unknownConstructorId: kotlin.Int) : TypeMessage" in type)
+        assertTrue("public class Undecodable(public val bytes: kotlin.ByteArray, public val unknownConstructorId: kotlin.Int) : TypeMessage() {" in type)
         assertTrue("p.types.MessageEmpty.CONSTRUCTOR_ID -> intAt(8)" in type)
         assertTrue("p.types.Message.CONSTRUCTOR_ID -> intAt(12)" in type)
         assertTrue("p.types.Message.CONSTRUCTOR_ID -> ((intAt(4) ?: 0) and (1 shl 1)) != 0" in type)

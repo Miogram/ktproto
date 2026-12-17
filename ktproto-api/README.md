@@ -6,7 +6,7 @@ https://core.telegram.org/schema, Layer 225) by the `ktproto.tl-schema` plugin
 package `cn.ellerotta.ktproto.api`:
 
 - `LAYER`: the schema layer (225)
-- `types[.<namespace>]`: one class per constructor; `Type<Name>` sealed interfaces for types with
+- `types[.<namespace>]`: one class per constructor; `Type<Name>` sealed classes for types with
   several constructors (for example `TypeInputPeer`, `TypeUpdates`)
 - `functions[.<namespace>]`: one class per method, for example `functions.help.GetConfig`,
   `functions.messages.SendMessage`, and the generic wrappers `InvokeWithLayer<X>` and

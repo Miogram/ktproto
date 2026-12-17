@@ -1,8 +1,8 @@
 package cn.ellerotta.ktproto.tl
 
 /**
- * the base of every generated constructor and function: one `toString`, `equals` and `hashCode` for all of them over
- * the fields each class lists in [tlFields]
+ * the base of every generated constructor and method (through the sealed class of a constructor's type, or [TlMethod]):
+ * one `toString`, `equals` and `hashCode` for all of them over the fields each class lists in [tlFields]
  */
 public abstract class TlCombinator : TlObject {
     /**
@@ -60,6 +60,9 @@ public abstract class TlCombinator : TlObject {
         return h
     }
 }
+
+/** the base of every generated method, a [TlFunction] whose result has kotlin type [R] */
+public abstract class TlMethod<out R> : TlCombinator(), TlFunction<R>
 
 // a `Vector<bytes>`: no other vector holds byte arrays, and an empty one prints, compares and hashes like any list
 private fun Any?.isBytesList(): Boolean = this is List<*> && firstOrNull() is ByteArray

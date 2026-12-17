@@ -19,8 +19,10 @@ the generator (`build-logic`, task `generateTlSources`) emits:
 - every constructor and function extends the runtime's `TlCombinator`, which prints, compares and hashes it from the
   field table the class gives (`tlFields`: the class and field names with the fields to hide, then the values), so
   the classes carry no `toString`, `equals` or `hashCode` of their own; the base holds no state, an object is no
-  larger for it (journal 0265);
-- one `sealed interface Type<Name>` per type with more than one constructor; a type with a
+  larger for it. it is each class's one superclass, through the sealed class of a constructor's type or
+  `TlMethod<R>` of a method, so kotlin infers one of several constructors as their type and one of several methods
+  as a function of their result (journals 0265, 0266);
+- one `sealed class Type<Name>` per type with more than one constructor; a type with a
   single constructor is represented directly by its constructor class;
 - one class per function implementing `TlFunction<R>`; generic functions such as
   `invokeWithLayer {X:Type}` become `InvokeWithLayer<X>(layer, query: TlFunction<X>)`;
@@ -50,4 +52,4 @@ never shadow Kotlin types
 - updates must be decoded through an explicit `TypeUpdates` decoder, which only becomes
   reachable when an app subscribes to updates
 - adding a second constructor to a single-constructor type in a future layer changes the
-  Kotlin type from a class to a sealed interface. this is acceptable for generated code
+  Kotlin type from a class to a sealed class. this is acceptable for generated code

@@ -50,5 +50,5 @@ the last option, for elements of `Vector<Message>` and `Vector<Update>` only
   the right element counts up to the exact end; a guess is never taken on less than that
 - elements of other types (users, chats, entities) still fail the result: adding a type is a line
   in `DEFAULT_RECOVERABLE_TYPES`, and apps then see a new subtype in their `when`s
-- the stand-in is a nested class of the sealed interface, so the type's dispatch still references
+- the stand-in is a nested class of the sealed class, so the type's dispatch still references
   only its own constructors (ADR 0002)

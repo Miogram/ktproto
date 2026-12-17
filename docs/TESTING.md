@@ -108,7 +108,9 @@ runs the JUnit Platform tests of every module. results are written to
   a lone constructor outside its type's namespace generated in its own package, a sealed type spread over
   namespaces refused (journal 0238); an earlier layer's form of a constructor (`schema/legacy.tl`) decoded by its type's
   and its own decoder, one whose bytes the current constructor reads otherwise (a field without a flag missing, another
-  type or order, a bit an old field sets for a skipped one, another result, an unknown name, a current id) refused (journal 0253)
+  type or order, a bit an old field sets for a skipped one, another result, an unknown name, a current id) refused (journal 0253);
+  each class's one superclass: `TlCombinator` for a lone constructor, the sealed class of its type, `TlMethod<R>` of a
+  method, generic ones included (journal 0266)
 - `VersionSourceTest`: names with and without a commit and the dirty mark, the generated
   `KtprotoVersion` source with and without git
 
@@ -138,6 +140,9 @@ exits with status 1 if anything failed
   and a masked phone) as the classes printed them before the shared `toString`; equal values equal and hash alike,
   bytes and `Vector<bytes>` by content, any field or another constructor with the same fields tells values apart,
   doubles compare as numbers (`0.0` is `-0.0`, `NaN` is not itself)
+- `InferredTypesTest` (journal 0266): a function returning one of two constructors of a type, or one of two methods
+  of a result, without a declared type is inferred as that type (`TypePageListOrderedItem`, `TypeInputPeer`, an object
+  among them) or a `TlFunction` of that result; it does not compile otherwise
 - `ApiSchemaTest`: layer constant, generic wrappers, flags, shared flag bits, `Bool` and vector
   results, decoder dispatch, `toString`
 - `LegacyConstructorTest`: bytes of layers 225 to 229 decode as layer 236's constructors: a hand-built

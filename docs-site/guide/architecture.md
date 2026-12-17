@@ -48,9 +48,9 @@ generates kotlin classes from three of them at build time:
 the shape is the same in each:
 
 - one class per constructor in `types[.namespace]`, an `object` when it has no fields
-- one sealed interface `Type<Name>` per type with several constructors; a type with one
+- one sealed class `Type<Name>` per type with several constructors; a type with one
   constructor is just that class
-- one class per method in `functions[.namespace]`, implementing `TlFunction<R>` with `R` the
+- one class per method in `functions[.namespace]`, a `TlFunction<R>` (through `TlMethod<R>`) with `R` the
   result type, so `invoke` returns the right type without a cast
 - the companion object of each class is its decoder; a sealed type's decoder dispatches only
   over its own constructors

@@ -44,12 +44,14 @@ messages and pbkdf2 run in `libktproto`, a rust crate in `ktproto-crypto/src/mai
 TL classes are generated at build time from `schema/*.tl` by the `ktproto.tl-schema` plugin
 (`build-logic`). the design is recorded in [ADR 0002](decisions/0002-tl-code-generation.md):
 
-- one class per constructor and per function, a sealed interface per multi-constructor type;
+- one class per constructor and per function, a sealed class per multi-constructor type;
 - decoders are companion objects that only reference the constructors of their own type;
 - every function decodes its own result (`TlFunction.decodeResult`);
 - every class extends `TlCombinator` (`ktproto-core`), whose one `toString`, `equals` and `hashCode` read the field
   table the class gives (`tlFields`: class and field names, the fields to hide, then the values), so no class carries
-  those three methods; fieldless constructors and methods are `object`s;
+  those three methods; it does so through its one superclass, the sealed class of its type or `TlMethod<R>` for a
+  method, so a value that is one of several of them is inferred as that type; fieldless constructors and methods are
+  `object`s;
 - no global registry, no reflection, no static initializers with side effects;
 - constructors with a required `users:Vector<User>`, `chats:Vector<Chat>` or
   `messages:Vector<Message>` field implement `WithUsers`, `WithChats` or `WithMessages`, so
