@@ -996,8 +996,9 @@ public class TelegramClient(public val config: ClientConfig) {
         moved.forEach { it.closed() }
     }
 
+    // an mtproxy, also one behind a WEB relay, picks the dc's address itself: one dial per handshake dc id
     internal fun viaProxy(addresses: List<DcAddress>): List<DcAddress> =
-        if (transport.proxy is TransportProxy.MtProxy) addresses.distinctBy { it.handshakeDcId } else addresses
+        if (transport.proxy is TransportProxy.MtProxy || transport.proxy is TransportProxy.Web) addresses.distinctBy { it.handshakeDcId } else addresses
 
     /** a transport to [address], through the proxy of the moment */
     internal suspend fun connectTo(address: DcAddress): MtProtoTransport =

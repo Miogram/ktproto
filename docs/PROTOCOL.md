@@ -109,6 +109,25 @@ incoming quick acks and transport errors (negative 32-bit codes) are returned as
 init payload, AES-256-CTR both ways, protocol tag at offset 56); `TransportOptions` obfuscates by
 default, as telegram's apps do, so no connection starts with a protocol tag (journal 0211)
 
+### web proxy
+
+source: tproxy-server's PROTOCOL.md and BASE_PATH.md there
+
+a WEB proxy is an mtproxy behind an https relay. each mtproto connection runs the usual mtproxy obfuscation (dc id in
+the init payload, padded intermediate for `dd`) inside a logical stream; `WebProxyTunnel` multiplexes the streams over
+one carrier session that the app brings (a hidden web view loading the relay's bridge page), and the relay turns each
+stream into a tcp connection to its mtproxy (journal 0264)
+
+- bridge url: `https://H/[P/]?bridge=` and base64url of hmac-sha256(secret bytes with the `dd` byte, context), the
+  context the frozen v1 label and `H` at the root, the v2 label, `H` and `P` under a base path
+- frames: `type:u8 | stream_id:u24 | length:u32 | payload`, big endian; OPEN 01, DATA 02, CLOSE 03, WINDOW 04 (u32
+  delta), PING 05, PONG 06, HELLO 10 (`01`), WELCOME 11, BYE 1f; payloads up to 1 mib, 4096 frames a message
+- the client says HELLO and opens streams after WELCOME, ids never reused; 4 mib of credit per stream each way, DATA of
+  64 kib at most, credit handed back as the reader takes the bytes; CLOSE aborts a stream (queued data dropped), the
+  last 4096 closed ids are kept so frames still in flight for them are dropped; any other violation ends the carrier
+- links: `t.me/webproxy?server=H[%2FP]&secret=…` and `tg://webproxy`; under a base path the secret is base64url of
+  0x70 and the secret, an unmarked one refused; no port (always 443)
+
 ## auth key exchange
 
 source: https://core.telegram.org/mtproto/auth_key. implementation: `AuthKeyExchange`

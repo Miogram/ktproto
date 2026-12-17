@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- transport: WEB proxies (`TransportProxy.Web`): an mtproxy whose connections are streams of one carrier session to an https relay, so it works where mtproto, socks5 and mtproxy are blocked but https to a site is not. `WebProxyTunnel` multiplexes them over a carrier the app brings (`WebProxyCarriers`, a hidden web view in an app) with the shared frames of the relay protocol, 4 mib of credit per stream each way, the bridge capability (`WebProxyBridge`) derived from the secret for root and base path relays, a back-off after a failed start and a `state` for settings; `TransportOptions.webTunnel` carries it, and without one a WEB proxy opens no socket. plain and `dd` secrets, `ee` refused; the port is always 443 (journal 0264)
+- client: `t.me/webproxy` and `tg://webproxy` links (`TelegramLink.WebProxy`), a base path's marked secret included, and `webProxyLink` to share one; `pingProxy` does not check a WEB proxy (journal 0264)
+- testing: `FakeMtProxy`, an mtproxy in front of `FakeCluster`, and `FakeWebProxyRelay`, a WEB proxy relay with its carrier in memory (journal 0264)
+
 ### Changed
 
 - **breaking**: ktproto runs on android only. aes-ige, aes-ctr, the encryption and decryption of whole mtproto 2.0 messages (msg_key, the key derivation, aes-ige and the msg_key check in one call, also for secret chat messages and pushes) and the pbkdf2 of 2fa passwords run in `libktproto`, a rust library of the rustcrypto crates that `ktproto-android` ships for arm64-v8a, armeabi-v7a, x86_64 and x86; the kotlin versions are gone. on a slow phone a 512 kb file part decrypts in about 3 ms instead of 72 and a password check's pbkdf2 takes 0.14 s instead of 2 s. an app needs `ktproto-android` (or the library in its own jni libs): a `TelegramClient` made without it throws an `UnsatisfiedLinkError` that names it. no artifact carries a build for a desktop jvm: an app's jvm tests that run `ktproto-testing` name a build for their machine with `-Dktproto.native.library`, made by `:ktproto-crypto:cargoHost` of ktproto's source (guide "testing"). building ktproto needs rust with the four android targets and ndk 29.0.14206865 (journal 0262, ADR 0008)

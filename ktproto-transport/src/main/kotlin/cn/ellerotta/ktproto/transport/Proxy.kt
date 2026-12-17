@@ -29,6 +29,44 @@ public sealed interface TransportProxy {
         /** the password hidden, null when there is none */
         override fun toString(): String = "Socks5(host=$host, port=$port, username=$username, password=${if (password == null) "null" else "<hidden>"})"
     }
+
+    /**
+     * a WEB proxy: an mtproxy whose connections travel as streams of one carrier session, a hidden web
+     * view of the app that talks https to a relay at [host] under the optional base [path]
+     * (tproxy-server's PROTOCOL.md). [host] is a lower case
+     * ascii host name, [path] empty or `/`-separated segments without a slash at either end, [secret]
+     * the mtproxy secret in lower case hex, 16 bytes or `dd` and 16 bytes; [parse] makes one from what a
+     * user or a link gives. the port is always 443, and a [WebProxyTunnel] in [TransportOptions] carries it
+     */
+    public data class Web(override val host: String, val path: String, val secret: String) : TransportProxy {
+        init {
+            require(webHost(host) == host) { "not a canonical web proxy host" }
+            require(webPathValid(path)) { "not a canonical web proxy base path" }
+            require(webSecret(secret) == secret) { "not a canonical web proxy secret" }
+        }
+
+        /** always 443: the relay is an https site */
+        override val port: Int get() = WEB_PROXY_PORT
+
+        /** `host` or `host/path`, what settings and links show */
+        public val address: String get() = if (path.isEmpty()) host else "$host/$path"
+
+        /** the secret is the proxy's key: hidden, so a proxy in a log does not carry it */
+        override fun toString(): String = "Web(host=$host, path=$path, secret=<hidden>)"
+
+        public companion object {
+            /**
+             * a WEB proxy at [address] (`host` or `host/path`; an `https://` in front and one `/` at the end
+             * are dropped, the host is lower cased and an internationalized one put in its ascii form) with
+             * [secret] (hex or base64url, 16 bytes or `dd` and 16 bytes); null when either is not one. an `ee`
+             * secret is refused: the relay carries raw mtproxy bytes, without the tls its proxy would expect
+             */
+            public fun parse(address: String, secret: String): Web? {
+                val (host, path) = webAddress(address) ?: return null
+                return Web(host, path, webSecret(secret) ?: return null)
+            }
+        }
+    }
 }
 
 /**

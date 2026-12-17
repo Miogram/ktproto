@@ -1,6 +1,7 @@
 package cn.ellerotta.ktproto.client
 
 import cn.ellerotta.ktproto.client.TelegramLink.ChatRef
+import cn.ellerotta.ktproto.transport.TransportProxy
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -141,6 +142,13 @@ class LinksTest {
         "tg://proxy?server=1.2.3.4&port=8888&secret=dd00" to TelegramLink.MtProxy("1.2.3.4", 8888, "dd00"),
         "t.me/socks?server=1.2.3.4&port=1080&user=u&pass=p" to TelegramLink.SocksProxy("1.2.3.4", 1080, "u", "p"),
         "tg://socks?server=1.2.3.4&port=1080" to TelegramLink.SocksProxy("1.2.3.4", 1080),
+        "https://t.me/webproxy?server=Proxy.Example.COM&secret=dd000102030405060708090A0B0C0D0E0F" to
+            TelegramLink.WebProxy(TransportProxy.Web("proxy.example.com", "", "dd000102030405060708090a0b0c0d0e0f")),
+        "tg://webproxy?host=proxy.example.com&secret=000102030405060708090a0b0c0d0e0f" to
+            TelegramLink.WebProxy(TransportProxy.Web("proxy.example.com", "", "000102030405060708090a0b0c0d0e0f")),
+        // the base path link of the protocol's own example, its secret marked with 0x70
+        "tg://webproxy?server=example.com%2Fphcf2vfe7zgbrslg&secret=cIVhlEBk_HMMv6RHNWLY7Fk" to
+            TelegramLink.WebProxy(TransportProxy.Web("example.com", "phcf2vfe7zgbrslg", "8561944064fc730cbfa4473562d8ec59")),
         // themes, styles, wallpapers
         "t.me/addtheme/Night" to TelegramLink.Theme("Night"),
         "tg://addtheme?slug=Night" to TelegramLink.Theme("Night"),
@@ -241,6 +249,15 @@ class LinksTest {
         "t.me/proxy?server=s&port=443",
         "tg://proxy?port=443&secret=x",
         "t.me/socks?server=s&port=70000",
+        "t.me/webproxy?server=proxy.example.com",
+        "t.me/webproxy?secret=000102030405060708090a0b0c0d0e0f",
+        "t.me/webproxy/x?server=proxy.example.com&secret=000102030405060708090a0b0c0d0e0f",
+        // a base path with an unmarked secret, a fake tls secret, an ip address, a port, a single label
+        "tg://webproxy?server=example.com%2Fapp&secret=000102030405060708090a0b0c0d0e0f",
+        "t.me/webproxy?server=proxy.example.com&secret=ee000102030405060708090a0b0c0d0e0f6578616d706c652e636f6d",
+        "t.me/webproxy?server=127.0.0.1&secret=000102030405060708090a0b0c0d0e0f",
+        "t.me/webproxy?server=proxy.example.com:443&secret=000102030405060708090a0b0c0d0e0f",
+        "t.me/webproxy?server=localhost&secret=000102030405060708090a0b0c0d0e0f",
         "t.me/bg/a/b",
         "t.me/bg/patt3rn?bg_color=zzzzzz",
         "t.me/bg/patt3rn?intensity=101",
@@ -302,6 +319,20 @@ class LinksTest {
     @Test
     fun keepsTheFirstOfRepeatedParameters() {
         assertEquals(TelegramLink.Username("somebot", start = "one"), parseTelegramLink("t.me/somebot?start=one&start=two"))
+    }
+
+    @Test
+    fun webProxyLinksCarryTheAddressInOneParameterAndMarkTheSecretOfABasePath() {
+        val root = TransportProxy.Web("proxy.example.com", "", "dd000102030405060708090a0b0c0d0e0f")
+        assertEquals("https://t.me/webproxy?server=proxy.example.com&secret=dd000102030405060708090a0b0c0d0e0f", webProxyLink(root))
+        assertEquals("tg://webproxy?server=proxy.example.com&secret=dd000102030405060708090a0b0c0d0e0f", webProxyLink(root, direct = true))
+        val path = TransportProxy.Web("example.com", "phcf2vfe7zgbrslg", "8561944064fc730cbfa4473562d8ec59")
+        assertEquals("https://t.me/webproxy?server=example.com%2Fphcf2vfe7zgbrslg&secret=cIVhlEBk_HMMv6RHNWLY7Fk", webProxyLink(path))
+        for (proxy in listOf(root, path, path.copy(secret = "dd8561944064fc730cbfa4473562d8ec59"))) {
+            assertEquals(TelegramLink.WebProxy(proxy), parseTelegramLink(webProxyLink(proxy)))
+            assertEquals(TelegramLink.WebProxy(proxy), parseTelegramLink(webProxyLink(proxy, direct = true)))
+        }
+        assertEquals("WebProxy(proxy=Web(host=example.com, path=phcf2vfe7zgbrslg, secret=<hidden>))", TelegramLink.WebProxy(path).toString())
     }
 
     @Test

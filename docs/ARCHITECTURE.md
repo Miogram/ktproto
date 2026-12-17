@@ -317,7 +317,7 @@ the json reader is a small private one in the same file, the library has no json
 ```
 tg:path?query | [http(s)://](t.me|telegram.me|telegram.dog|www.*|<username>.t.me)/path?query
    --> parseTelegramLink: fragment dropped, path segments and query values percent-decoded (strict utf-8)
-   --> TelegramLink (sealed): Username, Message(ChatRef), ChatInvite, StickerSet, Share, MtProxy, ... or null
+   --> TelegramLink (sealed): Username, Message(ChatRef), ChatInvite, StickerSet, Share, MtProxy, WebProxy, ... or null
 ```
 
 `Links.kt` is a pure function over strings, outside `TelegramClient`: no network, no schema

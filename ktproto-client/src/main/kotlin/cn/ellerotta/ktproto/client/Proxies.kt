@@ -24,9 +24,11 @@ import kotlinx.coroutines.withTimeoutOrNull
  * an unencrypted `req_pq_multi` (https://core.telegram.org/mtproto/auth_key), without touching the
  * client's own connections. returns the milliseconds from the connect to the answer; throws when
  * the proxy cannot be reached or answers wrongly, and [TransportClosedException] when it does not
- * answer within [timeoutMillis] (a timeout is no cancellation of the caller)
+ * answer within [timeoutMillis] (a timeout is no cancellation of the caller). a WEB proxy is not
+ * checked ([IllegalArgumentException]): a check would start the process's one carrier for it
  */
 public suspend fun TelegramClient.pingProxy(proxy: TransportProxy, timeoutMillis: Long = PROXY_PING_TIMEOUT_MILLIS): Long {
+    require(proxy !is TransportProxy.Web) { "a web proxy is not checked" }
     val address = candidates(dcs, homeDcId, media = false).firstOrNull() ?: throw MtProtoException("no address known for dc $homeDcId")
     val random = SecureRandomSource()
     return withTimeoutOrNull(timeoutMillis) {

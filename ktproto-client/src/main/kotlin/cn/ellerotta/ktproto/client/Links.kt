@@ -1,5 +1,7 @@
 package cn.ellerotta.ktproto.client
 
+import cn.ellerotta.ktproto.transport.TransportProxy
+import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
@@ -138,6 +140,13 @@ public sealed interface TelegramLink {
     public data class SocksProxy(val server: String, val port: Int, val user: String? = null, val password: String? = null) : TelegramLink {
         override fun toString(): String = "SocksProxy(server=$server, port=$port, user=$user, password=${hidden(password)})"
     }
+
+    /**
+     * a WEB proxy (`t.me/webproxy`, `tg://webproxy`): an mtproxy behind an https relay, its address and secret
+     * checked already; [webProxyLink] makes one, see
+     * tproxy-server's ANDROID.md, "proxy links"
+     */
+    public data class WebProxy(val proxy: TransportProxy.Web) : TelegramLink
 
     /** a theme, see https://core.telegram.org/api/links#theme-links */
     public data class Theme(val slug: String) : TelegramLink
@@ -367,6 +376,7 @@ private class LinkParser(private val query: Map<String, String>, private val lin
             }
             "proxy" -> if (s.size == 1) mtProxy() else null
             "socks" -> if (s.size == 1) socksProxy() else null
+            "webproxy" -> if (s.size == 1) webProxy() else null
             "login" -> slugAt1()?.let { TelegramLink.LoginCode(it) }
             "invoice" -> slugAt1()?.let { TelegramLink.Invoice(it) }
             "contact" -> slugAt1()?.let { TelegramLink.ContactToken(it) }
@@ -427,6 +437,7 @@ private class LinkParser(private val query: Map<String, String>, private val lin
             }
             "proxy" -> mtProxy()
             "socks" -> socksProxy()
+            "webproxy" -> webProxy()
             "addtheme" -> slug("slug")?.let { TelegramLink.Theme(it) }
             "addstyle" -> slug("slug")?.let { TelegramLink.AiComposeTone(it) }
             "bg" -> wallpaperQuery()
@@ -585,6 +596,18 @@ private class LinkParser(private val query: Map<String, String>, private val lin
         return TelegramLink.SocksProxy(server, port, nonEmpty("user"), nonEmpty("pass"))
     }
 
+    /**
+     * `server` (`host` too) is `host` or `host/path`, `secret` the mtproxy secret; under a base path the secret must
+     * carry the marker byte 0x70 (base64url), so a link no app could read as a proxy at the host's root
+     */
+    private fun webProxy(): TelegramLink? {
+        val server = nonEmpty("server") ?: nonEmpty("host") ?: return null
+        val (secret, marked) = webLinkSecret(nonEmpty("secret") ?: return null) ?: return null
+        val proxy = TransportProxy.Web.parse(server, secret) ?: return null
+        if (proxy.path.isNotEmpty() && !marked) return null
+        return TelegramLink.WebProxy(proxy)
+    }
+
     private fun confirmPhone(): TelegramLink? {
         val phone = nonEmpty("phone") ?: return null
         val hash = nonEmpty("hash") ?: return null
@@ -685,6 +708,36 @@ private fun mediaTimestamp(value: String): Int? {
         return (hours * 3600L + minutes * 60 + seconds).takeIf { it <= Int.MAX_VALUE }?.toInt()
     }
     return null
+}
+
+/**
+ * the link of a WEB proxy: `https://t.me/webproxy?server=<address>&secret=<secret>`, with [direct] `tg://webproxy?...`.
+ * the address is `host` or `host/path` in one parameter; at the root the secret is its hex, under a base path
+ * base64url of the marker byte 0x70 and the secret's bytes, so an app without base paths refuses the link instead of
+ * connecting to the root of the host (tproxy-server's BASE_PATH.md)
+ */
+public fun webProxyLink(proxy: TransportProxy.Web, direct: Boolean = false): String {
+    val secret = if (proxy.path.isEmpty()) {
+        proxy.secret
+    } else {
+        val bytes = ByteArray(proxy.secret.length / 2) { proxy.secret.substring(2 * it, 2 * it + 2).toInt(16).toByte() }
+        Base64.getUrlEncoder().withoutPadding().encodeToString(byteArrayOf(WEB_SECRET_MARKER) + bytes)
+    }
+    return "${if (direct) "tg://webproxy" else "https://t.me/webproxy"}?server=${URLEncoder.encode(proxy.address, "UTF-8")}&secret=$secret"
+}
+
+private const val WEB_SECRET_MARKER: Byte = 0x70
+
+/** a WEB proxy link's secret: hex as it is, base64url without the marker byte when it starts with it, and whether it did */
+private fun webLinkSecret(text: String): Pair<String, Boolean>? {
+    if (text.length % 2 == 0 && text.all { Character.digit(it, 16) >= 0 }) return text to false
+    val bytes = try {
+        Base64.getUrlDecoder().decode(text.trimEnd('=').replace('+', '-').replace('/', '_'))
+    } catch (_: IllegalArgumentException) {
+        return null
+    }
+    if (bytes.size < 17 || bytes[0] != WEB_SECRET_MARKER) return text to false
+    return bytes.copyOfRange(1, bytes.size).joinToString("") { "%02x".format(it) } to true
 }
 
 /** base64url decoded to utf-8, null when either fails */

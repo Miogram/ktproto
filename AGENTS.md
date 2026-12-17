@@ -91,14 +91,14 @@ cd ../ktproto-poc && ./gradlew :app:testSandboxDebugUnitTest :app:assembleSandbo
 |---|---|
 | `ktproto-core` | `TlWriter`, `TlReader`, `TlObject`, `TlFunction`, gzip, generated `KtprotoVersion` |
 | `ktproto-crypto` | `NativeCrypto` and its rust crate `src/main/rust` (`libktproto`: aes-ige, aes-ctr streams, whole mtproto 2.0 messages as `MessageCipher`, pbkdf2), rsa_pad, pq factorization, dh checks, kdf, `PasswordSrp`, secret chat crypto (`SecretChatCrypto`, `SecretChatDh`, `SecretFileCrypto`) |
-| `ktproto-transport` | abridged, intermediate, padded intermediate, tcp, obfuscation |
+| `ktproto-transport` | abridged, intermediate, padded intermediate, tcp, obfuscation, proxies; the WEB proxy (`WebProxyTunnel`: its shared frames `WebFrames`, streams with credit over an app's carrier, `WebProxyBridge`) |
 | `ktproto-mtproto` | generated service schema (`schema/mtproto.tl`) |
 | `ktproto-api` | generated api schema (`schema/api.tl`, layer constant `LAYER`) |
 | `ktproto-secret` | generated end-to-end schema of secret chats (`schema/secret.tl`, layer 144, package `cn.ellerotta.ktproto.secret`) |
 | `ktproto-session` | auth key exchange, the encrypted session actor (msg_id, seq_no, salts, acks, resends) |
 | `ktproto-client` | `TelegramClient`, `ClientConfig`, session storage (plain and encrypted), `updates()`, `UpdatesManager`, `PeerCache`, downloads, `checkPassword`, push (`registerPushDevice`, `PushNotification`), deep links (`parseTelegramLink`, `TelegramLink`), secret chats (`client.secret`: `SecretChats`, `SecretChatStorage`) |
 | `ktproto-android` | android library: `libktproto.so` for arm64-v8a, armeabi-v7a, x86_64 and x86 (`cargoAndroid`), `androidClientConfig`, keystore key, encrypted `androidSessionStorage`, `androidUpdateStateStorage`, `androidPeerStorage` and `androidSecretChatStorage`, `watchNetwork` |
-| `ktproto-testing` | `FakeCluster` (fake dcs on loopback), `FakeTelegramServer` (`rpc.on`, `push` to the last active connection, `dropConnections`), `FakeUpdates` (update boxes, dialogs, history, min group members), `FakePush` (registered devices, encrypted fcm data), `FakeSecretChats` (secret chats between accounts, qts boxes, `peer(userId)`: a simulated `FakeSecretPeer`), fixtures |
+| `ktproto-testing` | `FakeCluster` (fake dcs on loopback), `FakeTelegramServer` (`rpc.on`, `push` to the last active connection, `dropConnections`), `FakeMtProxy` and `FakeWebProxyRelay` (an mtproxy in front of the cluster, a WEB proxy relay with its carrier in memory), `FakeUpdates` (update boxes, dialogs, history, min group members), `FakePush` (registered devices, encrypted fcm data), `FakeSecretChats` (secret chats between accounts, qts boxes, `peer(userId)`: a simulated `FakeSecretPeer`), fixtures |
 | `ktproto-bom` | java platform with every published module, one version for apps |
 | `integration-tests` | `AuthKeyExchangeIT`, `ClientIT` against the real test dcs |
 | `samples/r8-probe` | app calling one method, proves tree shaking |

@@ -257,6 +257,22 @@ for the machine the tests run on (`ktproto-crypto/build/rustHost`), and names it
   a socks5 and an `ee` proxy that stay silent end `MtProtoTransport.connect` at its 500 ms
   handshake deadline with `TransportClosedException`; a fake tls frame announced as 16 mib with a
   record of 4 bytes allocates less than 256 kib before the end of the stream (journal 0147)
+- `WebProxyTest` (journal 0264): the four bridge capability vectors of the relay protocol (root and base path, plain
+  and `dd` secrets) and the bridge url, which never carries the secret; addresses canonicalized (lower cased host, an
+  internationalized one in ascii, `https://` and a trailing `/` dropped, the path's case kept) and refused (ports,
+  user info, queries, single labels, ip addresses as `127.1` or `0x7f.1`, empty and dotted path segments, escapes, a
+  path over 128 characters); plain, `dd` and base64url secrets taken, `ee` refused; a `TransportProxy.Web` hides its
+  secret
+- `WebFramesTest` (journal 0264): the big endian frame layout, a message of six frames in order, and every malformed
+  message a `WebProxyProtocolException` (empty, cut header or payload, over 1 mib, an unknown type, a stream id or
+  payload its type does not allow, more than 4096 frames)
+- `WebProxyTunnelTest` (journal 0264), the relay played frame by frame over a scripted carrier: HELLO, WELCOME, then a
+  stream's OPEN and DATA both ways; a write of 4 mib and 100 bytes goes out in 64 DATA of 64 kib and waits for a
+  WINDOW of the relay for the rest; reads hand credit back in a WINDOW of 256 kib; DATA past the window, a frame for a
+  stream never opened, a frame before WELCOME, BYE and the carrier's failure end the carrier and its streams, while
+  DATA, WINDOW and CLOSE for a stream just closed are dropped; a relay CLOSE ends that stream only; PING gets its
+  token back; no WELCOME within the startup time fails the start and the next one waits the back-off, the third
+  failure in a row says `Failed`; `stop`, another proxy and an idle carrier end it
 
 ### ktproto-session
 
@@ -698,6 +714,11 @@ simulated peer
   parts of 512 kb (only the last shorter) over eight upload sessions with `parallel = 1`
 - a stopped download's part (journal 0254): a 400 kb file's one call held on the server, the download cancelled: a 100 kb
   file asked for next has not come after 500 ms, while the held answer is out, and comes within 3 s once it came
+- `WebProxyTest` (journal 0264), the tunnel over `FakeWebProxyRelay` and `FakeMtProxy` in front of `FakeCluster`: a
+  client logs in and downloads a 4.5 mib file through the relay, every dc connection coming from the mtproxy; a relay
+  under a base path with a plain secret; `useProxy` onto the relay and back, `stop` closing the carrier; a capability
+  of another secret gets no carrier and no socket opens; a WEB proxy without a tunnel fails instead of opening a
+  socket, and `pingProxy` refuses it
 - `ProxyTest` over `FakeSocks5Proxy`: a proxy in the config, `useProxy` on and off while
   connected, `pingProxy` through a working and a closed proxy, and through a socks5 and an `ee`
   tarpit that holds the connection until the ping returns: `TransportClosedException` from its 1 s timeout, so a ping

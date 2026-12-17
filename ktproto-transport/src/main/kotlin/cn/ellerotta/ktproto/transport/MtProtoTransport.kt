@@ -13,12 +13,14 @@ private const val HANDSHAKE_TIMEOUT_MILLIS = 10_000L
  * settings of the transport layer; with a [proxy] every connection goes through it. [obfuscated] (the default) opens each
  * connection with the 64 random bytes of transport obfuscation and encrypts the stream, as telegram's apps do: a plain
  * transport starts with its protocol tag and shows each message's length and auth key id, a signature any dpi can match
- * (https://core.telegram.org/mtproto/mtproto-transports#transport-obfuscation)
+ * (https://core.telegram.org/mtproto/mtproto-transports#transport-obfuscation). a [TransportProxy.Web] proxy needs the
+ * process's [webTunnel], which carries its connections; without one they fail and no socket is opened instead
  */
 public data class TransportOptions(
     val protocol: TransportProtocol = TransportProtocol.Intermediate,
     val obfuscated: Boolean = true,
     val proxy: TransportProxy? = null,
+    val webTunnel: WebProxyTunnel? = null,
 )
 
 /**
@@ -77,8 +79,9 @@ public class MtProtoTransport private constructor(
          * connects to [host]:[port] and performs the transport handshake (header or obfuscation payload).
          * through a socks5 [TransportOptions.proxy] the proxy connects to [host]:[port]; an mtproxy
          * connects to [dcId] itself (the handshake dc id: +10000 on test servers, negative for media)
-         * with its secret's obfuscation, its framing and, for `ee` secrets, fake tls. the handshake
-         * after the tcp connect (socks5, fake tls) has [handshakeTimeoutMillis] in all, then the
+         * with its secret's obfuscation, its framing and, for `ee` secrets, fake tls; a WEB proxy is the
+         * same mtproxy obfuscation over a stream of [TransportOptions.webTunnel], no socket of [factory]. the
+         * handshake after the tcp connect (socks5, fake tls) has [handshakeTimeoutMillis] in all, then the
          * connection is closed and [TransportClosedException] thrown
          */
         public suspend fun connect(
@@ -90,8 +93,12 @@ public class MtProtoTransport private constructor(
             dcId: Int = 0,
             handshakeTimeoutMillis: Long = HANDSHAKE_TIMEOUT_MILLIS,
         ): MtProtoTransport {
+            val raw = when (val proxy = options.proxy) {
+                null -> factory.connect(host, port)
+                is TransportProxy.Web -> (options.webTunnel ?: throw TransportClosedException("a web proxy without a carrier")).open(proxy)
+                else -> factory.connect(proxy.host, proxy.port)
+            }
             val proxy = options.proxy
-            val raw = if (proxy == null) factory.connect(host, port) else factory.connect(proxy.host, proxy.port)
             try {
                 return withTimeoutOrNull(handshakeTimeoutMillis) { handshake(raw, host, port, options, random, dcId) }
                     ?: throw TransportClosedException("no transport handshake with ${proxy?.let { "the proxy ${it.host}:${it.port}" } ?: "$host:$port"} within $handshakeTimeoutMillis ms")
@@ -103,7 +110,8 @@ public class MtProtoTransport private constructor(
 
         private suspend fun handshake(raw: Connection, host: String, port: Int, options: TransportOptions, random: RandomSource, dcId: Int): MtProtoTransport {
             val proxy = options.proxy
-            if (proxy is TransportProxy.MtProxy) return throughMtProxy(raw, proxy, options, random, dcId)
+            if (proxy is TransportProxy.MtProxy) return throughMtProxy(raw, proxy.secret, options, random, dcId)
+            if (proxy is TransportProxy.Web) return throughMtProxy(raw, proxy.secret, options, random, dcId)
             if (proxy is TransportProxy.Socks5) socks5Handshake(raw, host, port, proxy.username, proxy.password)
             val codec = TransportCodec.of(options.protocol, random)
             val connection = if (options.obfuscated) {
@@ -116,8 +124,8 @@ public class MtProtoTransport private constructor(
         }
 
         // https://core.telegram.org/mtproto/mtproto-transports#transport-obfuscation: dd and ee secrets need padded intermediate
-        private suspend fun throughMtProxy(raw: Connection, proxy: TransportProxy.MtProxy, options: TransportOptions, random: RandomSource, dcId: Int): MtProtoTransport {
-            val secret = MtProxySecret.parse(proxy.secret) ?: throw TransportClosedException("not an mtproxy secret")
+        private suspend fun throughMtProxy(raw: Connection, secretText: String, options: TransportOptions, random: RandomSource, dcId: Int): MtProtoTransport {
+            val secret = MtProxySecret.parse(secretText) ?: throw TransportClosedException("not an mtproxy secret")
             val domain = secret.domain
             val inner = if (domain != null) FakeTlsConnection.open(raw, secret.key, domain, random, (System.currentTimeMillis() / 1000).toInt()) else raw
             val codec = TransportCodec.of(if (secret.padded) TransportProtocol.PaddedIntermediate else options.protocol, random)
