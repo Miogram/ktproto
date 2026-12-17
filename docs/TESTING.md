@@ -143,6 +143,8 @@ exits with status 1 if anything failed
 - `InferredTypesTest` (journal 0266): a function returning one of two constructors of a type, or one of two methods
   of a result, without a declared type is inferred as that type (`TypePageListOrderedItem`, `TypeInputPeer`, an object
   among them) or a `TlFunction` of that result; it does not compile otherwise
+- `TlCombinatorTest` (ktproto-core, journal 0267): two constructors that are instances of one class, as r8's class merging
+  makes them, are not equal when fieldless or when their fields are equal; the same constructor with the same fields is
 - `ApiSchemaTest`: layer constant, generic wrappers, flags, shared flag bits, `Bool` and vector
   results, decoder dispatch, `toString`
 - `LegacyConstructorTest`: bytes of layers 225 to 229 decode as layer 236's constructors: a hand-built

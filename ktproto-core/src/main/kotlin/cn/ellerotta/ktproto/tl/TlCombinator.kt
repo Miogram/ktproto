@@ -42,12 +42,17 @@ public abstract class TlCombinator : TlObject {
         return sb.append(')').toString()
     }
 
-    /** @suppress */
+    /**
+     * @suppress
+     * the constructor number is compared as well as the class: r8 merges classes of one shape (fieldless objects, constructors
+     * with the same field types) into one class that tells them apart by a hidden id, so the class alone can't tell them
+     */
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other == null || other.javaClass !== javaClass) return false
+        if ((other as TlCombinator).constructorId != constructorId) return false
         val a = tlFields()
-        val b = (other as TlCombinator).tlFields()
+        val b = other.tlFields()
         for (i in 1 until a.size) if (!tlValueEquals(a[i], b[i])) return false
         return true
     }
