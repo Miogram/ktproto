@@ -472,6 +472,11 @@ simulated peer
 
 `./gradlew :ktproto-client:test`
 
+- the ends of a download's waits (journal 0268): `DownloadTest.aPartWhoseAnswerNeverComesIsAskedAgain`, the server holds
+  the first ask of a part for good and the download still ends, the part asked again after its deadline (1 s in the
+  test); `ParallelSessionsTest.fileSessionsDialOnceTheirWaitForASilentMainSessionIsOver`, the main address of dc 2
+  black-holed for the rest of the test, the file sessions wait 2 s (the test's limit) for the main session, log that
+  the wait ran out and download over the media address
 - `DialerTest` on the virtual clock (journal 0141): a black-holed ipv4 address (5 s connect
   timeout) does not hold up ipv6, which connects 250 + 50 ms after the start; a failed address
   starts the next at once and the one that worked goes first next time; of two connections the

@@ -23,6 +23,7 @@ import cn.ellerotta.ktproto.session.DcAddress
 import cn.ellerotta.ktproto.session.MessageIdGenerator
 import cn.ellerotta.ktproto.session.MtProtoException
 import cn.ellerotta.ktproto.session.MtProtoSession
+import cn.ellerotta.ktproto.session.ProtocolLogger
 import cn.ellerotta.ktproto.session.SessionClosedException
 import cn.ellerotta.ktproto.session.TransportErrorException
 import cn.ellerotta.ktproto.tl.TlFunction
@@ -224,7 +225,8 @@ internal class CdnConnections(private val client: TelegramClient) : AutoCloseabl
         // exchange: an id of the key's generator carries that time, and a synced generator keeps the replay window
         val messageIds = MessageIdGenerator().apply { syncWithServerMessageId(key.messageIds.next()) }
         val session = MtProtoSession(
-            key.authKey, key.serverSalt, messageIds, random, dialer::dial, config.session, config.logger,
+            key.authKey, key.serverSalt, messageIds, random, dialer::dial, config.session,
+            config.logger?.let { logger -> ProtocolLogger { line -> logger.log("$line · cdn dc $dcId lane ${lane.second}") } },
             connectionInit = connectionInit, layerResets = client.layerResets,
         )
         session.start()

@@ -281,9 +281,9 @@ class TelegramClientTest {
         // no round trip before the first call: no key exchange, no binding, no salt correction, no
         // help.getConfig; initConnection goes along with the call (https://core.telegram.org/api/invoking)
         val after = home.events.drop(mark)
-        assertTrue(after.none { it == "req_pq_multi" }, "no key exchange: $after")
-        assertTrue(after.none { it == "bound temporary key" }, "no binding: $after")
-        assertTrue(after.none { it == "bad_server_salt" }, "the stored salt is current: $after")
+        assertTrue(after.none { it.startsWith("req_pq_multi") }, "no key exchange: $after")
+        assertTrue(after.none { it.startsWith("bound temporary key") }, "no binding: $after")
+        assertTrue(after.none { it.startsWith("bad_server_salt") }, "the stored salt is current: $after")
         assertTrue(after.any { it.startsWith("initConnection") }, "the first call carries initConnection: $after")
         assertEquals(configs, home.executions.getValue(GetConfig.CONSTRUCTOR_ID))
         second.close()

@@ -110,6 +110,19 @@ class DownloadTest {
     }
 
     @Test
+    fun aPartWhoseAnswerNeverComesIsAskedAgain() = test(fileSize = 100_000) { cluster, client ->
+        // a tester's vpn (journal 0268): the server took the part and its answer never came, the connection stayed open, and
+        // the photo's ring spun for half an hour. the first ask of offset 0 is held on the server for good
+        cluster.heldDownloadOffsets[0L] = CompletableDeferred()
+        client.partDeadlineMillis = { 1_000L }
+        val size = cluster.fileBytes.size.toLong()
+        val parts = withTimeoutOrNull(15_000) { client.downloadFile(location, dcId = 2, size = size).toList() }
+        assertNotNull(parts, "the part was never asked again")
+        assertContentEquals(cluster.fileBytes, parts.joined())
+        assertTrue(cluster.downloadedOffsets.count { it == 0L } >= 1)
+    }
+
+    @Test
     fun parallelPartsAreEmittedInFileOrder() = test { cluster, client ->
         // the first part fails once, so later parts finish before it: it waits on the server until another part was
         // answered, so its retry comes after them however fast the other sessions are

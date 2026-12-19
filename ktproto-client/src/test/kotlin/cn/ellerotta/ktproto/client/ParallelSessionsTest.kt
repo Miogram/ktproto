@@ -345,6 +345,45 @@ class ParallelSessionsTest {
         }
     }
 
+    @Test
+    fun fileSessionsDialOnceTheirWaitForASilentMainSessionIsOver() = runBlocking {
+        FakeCluster().use { cluster ->
+            val dc = cluster.dc(2)
+            val regular4 = LatencyProxy(dc.port, 0)
+            val media4 = LatencyProxy(dc.mediaPort, 0)
+            try {
+                withTimeout(90_000) {
+                    dc.dcOptions = vpnWithoutIpv6(regular4.port, media4.port)
+                    val builtIn = listOf(cluster.dc(1).address, DcAddress(2, "127.0.0.1", regular4.port, test = true))
+                    val log = CopyOnWriteArrayList<String>()
+                    val base = config(cluster, InMemorySessionStorage(), builtIn)
+                    val session = base.session.copy(answerTimeoutMillis = 1_000, maxReconnectDelayMillis = 400)
+                    val client = TelegramClient(base.copy(logger = ProtocolLogger { log += it }, session = session))
+                    client.mainSessionWaitMillis = 2_000
+                    client.connect()
+                    client.login()
+
+                    // a tester's vpn (journal 0268): the main address of dc 2 takes every connection and answers nothing for
+                    // minutes, while its media address works. the downloads waited on the main session all that time
+                    regular4.blackhole()
+                    regular4.blackholeNew = true
+                    val call = async { runCatching { client.invoke(GetUsers(listOf(InputUserSelf))) } }
+                    withTimeout(10_000) { while (log.none { it.startsWith("nothing received") }) delay(10) }
+                    val bytes = withTimeoutOrNull(20_000) { client.download(cluster) }
+                    assertNotNull(bytes, "no download in 20 s while the main session gets no answer: ${log.filter { "main session" in it }}")
+                    assertContentEquals(cluster.fileBytes, bytes)
+                    assertTrue(media4.accepted > 0, "the file sessions went over the media address")
+                    assertTrue(log.any { "still gets no answer after" in it && "dials all the same" in it }, log.toString())
+                    call.cancel()
+                    client.close()
+                }
+            } finally {
+                regular4.close()
+                media4.close()
+            }
+        }
+    }
+
     private suspend fun TelegramClient.download(cluster: FakeCluster): ByteArray =
         downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).toList().fold(ByteArray(0)) { a, p -> a + p.bytes }
 

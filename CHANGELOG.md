@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- client: a file session waits 15 s at most for a main session that gets no answer before it dials, instead of until that session got through; a download part's call unanswered for 15 s is logged, and one unanswered by its deadline (30 s and a second per 16 kb of the part) is given up and asked again on the least busy session of the dc, so one quiet path no longer holds a dc's downloads and every picture behind them; every line a session logs ends with its dc and kind (` · dc 4 download3`) (journal 0268)
+
 ### Added
 
 - transport: WEB proxies (`TransportProxy.Web`): an mtproxy whose connections are streams of one carrier session to an https relay, so it works where mtproto, socks5 and mtproxy are blocked but https to a site is not. `WebProxyTunnel` multiplexes them over a carrier the app brings (`WebProxyCarriers`, a hidden web view in an app) with the shared frames of the relay protocol, 4 mib of credit per stream each way, the bridge capability (`WebProxyBridge`) derived from the secret for root and base path relays, a back-off after a failed start and a `state` for settings; `TransportOptions.webTunnel` carries it, and without one a WEB proxy opens no socket. plain and `dd` secrets, `ee` refused; the port is always 443 (journal 0264)

@@ -97,7 +97,7 @@ class ReconnectTimingTest {
         val calls = home.executions.mapValues { (constructor, count) -> count - (executions[constructor] ?: 0) }.filterValues { it != 0 }
         assertEquals(mapOf(GetDifference.CONSTRUCTOR_ID to 1), calls)
         val after = home.events.drop(mark)
-        assertTrue(after.none { it == "req_pq_multi" || it == "bound temporary key" || it == "bad_server_salt" }, "$after")
+        assertTrue(after.none { it.startsWith("req_pq_multi") || it.startsWith("bound temporary key") || it.startsWith("bad_server_salt") }, "$after")
         s.client.invoke(GetNearestDc)
         report("resume: first call after connect() answered", now() - start)
     }
@@ -140,7 +140,7 @@ class ReconnectTimingTest {
         report("network change: missed message caught up", now() - start)
         // the black-holed connection is dropped and the next one dialed at once, without a backoff
         val after = s.log.drop(mark)
-        assertTrue(after.any { it == "reconnecting now" }, "$after")
+        assertTrue(after.any { it.startsWith("reconnecting now") }, "$after")
         assertTrue(after.none { it.startsWith("next connect in") }, "$after")
     }
 

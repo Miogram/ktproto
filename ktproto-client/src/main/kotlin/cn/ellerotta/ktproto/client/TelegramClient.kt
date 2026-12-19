@@ -31,6 +31,7 @@ import cn.ellerotta.ktproto.session.MessageIdGenerator
 import cn.ellerotta.ktproto.session.MigrateException
 import cn.ellerotta.ktproto.session.MtProtoException
 import cn.ellerotta.ktproto.session.MtProtoSession
+import cn.ellerotta.ktproto.session.ProtocolLogger
 import cn.ellerotta.ktproto.session.RpcException
 import cn.ellerotta.ktproto.session.SessionClosedException
 import cn.ellerotta.ktproto.session.SessionEvent
@@ -794,6 +795,16 @@ public class TelegramClient(public val config: ClientConfig) {
         persist()
     }
 
+    /**
+     * the log of the [kind] session of [dcId]: each of its lines ends with the dc and the session, ` · dc 2 download3`, so a
+     * log of many sessions tells which one went quiet (journal 0268)
+     */
+    private fun sessionLogger(dcId: Int, kind: Kind): ProtocolLogger? {
+        val logger = config.logger ?: return null
+        val tag = " · dc $dcId ${kind.name.lowercase()}"
+        return ProtocolLogger { line -> logger.log(line + tag) }
+    }
+
     private fun log(line: String) {
         config.logger?.log(line)
     }
@@ -952,14 +963,34 @@ public class TelegramClient(public val config: ClientConfig) {
     /**
      * a file session of [dcId] about to dial waits while the main session of the dc, else of the home dc, gets no answer
      * ([MtProtoSession.gettingThrough]): on a throttled path its connections go unanswered as well, and four to eight
-     * sessions dialing a second apart each only made the path worse
+     * sessions dialing a second apart each only made the path worse. it waits [mainSessionWaitMillis] at most, then dials
+     * all the same: the media address may work while the main one does not, and a tester's downloads waited on a main
+     * session that got no answer for minutes (journal 0268)
      */
     private suspend fun awaitMainSession(dcId: Int) {
         val main = synchronized(lock) { sessions[dcId to Kind.Main] ?: sessions[homeDcId to Kind.Main] } ?: return
         if (main.session.gettingThrough.value) return
-        log("the main session of dc ${main.dcId} gets no answer: a file session of dc $dcId waits for it before dialing")
-        main.session.gettingThrough.first { it }
+        val limit = mainSessionWaitMillis
+        log("the main session of dc ${main.dcId} gets no answer: a file session of dc $dcId waits for it before dialing, ${limit / 1000} s at most")
+        val started = System.nanoTime()
+        val through = withTimeoutOrNull(limit) { main.session.gettingThrough.first { it } } != null
+        val waited = (System.nanoTime() - started) / 1_000_000
+        log(
+            if (through) {
+                "the main session of dc ${main.dcId} gets answers again: a file session of dc $dcId dials after $waited ms"
+            } else {
+                "the main session of dc ${main.dcId} still gets no answer after $waited ms: a file session of dc $dcId dials all the same"
+            },
+        )
     }
+
+    /** the longest a file session waits for the main session before it dials ([awaitMainSession]); tests shorten it */
+    @Volatile
+    internal var mainSessionWaitMillis: Long = MAIN_SESSION_WAIT_MILLIS
+
+    /** how long the call of a download part of the given size may go unanswered before it is asked again; tests shorten it */
+    @Volatile
+    internal var partDeadlineMillis: (Int) -> Long = ::partDeadline
 
     /**
      * whether a session of [dcId] among [kinds], or the dc's main session, lost a connection for want of an answer and no
@@ -1076,7 +1107,7 @@ public class TelegramClient(public val config: ClientConfig) {
             // one for an address the session moves to later ([TemporaryKeys.boundKey]), a file session leaving the media address
             val resumeKey = if (temporaryKeys == null) null else boundTemporaryKey(key, dialer.address.handshakeDcId)
             val session = MtProtoSession(
-                key, salts.current, messageIds, random, connect, sessionConfig(kind), config.logger,
+                key, salts.current, messageIds, random, connect, sessionConfig(kind), sessionLogger(dcId, kind),
                 initialFutureSalts = salts.future, temporaryKeys = temporaryKeys, connectionInit = connectionInit,
                 resumeKey = resumeKey, dcAnswers = answersOfDcs.getOrPut(dcId) { DcAnswers() }, layerResets = layerResets,
             )
@@ -1433,3 +1464,6 @@ internal fun Config.lifetimeSeconds(): Long =
 
 private const val MIN_CONFIG_LIFETIME_SECONDS = 1L
 private const val MAX_CONFIG_LIFETIME_SECONDS = 86_400L
+
+/** the longest a file session waits for a main session that gets no answer before it dials all the same: 15 s */
+internal const val MAIN_SESSION_WAIT_MILLIS: Long = 15_000L

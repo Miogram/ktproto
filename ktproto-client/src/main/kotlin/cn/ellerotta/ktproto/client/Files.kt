@@ -503,6 +503,9 @@ private class Download(
                 }
             } catch (e: TransportErrorException) {
                 failures = client.backOff(e, failures, retries, premium)
+            } catch (e: FilePartUnansweredException) {
+                // asked again at once, on the least busy session of the dc: the one that took it may be on a path that went quiet
+                if (++failures > retries) throw e
             }
         }
     }
@@ -533,7 +536,18 @@ private class Download(
             }
         }
         try {
-            return answer.await()
+            // a part unanswered for a while is logged, and asked again once its deadline passed (journal 0268)
+            val deadline = client.partDeadlineMillis(request.limit)
+            val notice = minOf(UNANSWERED_PART_NOTICE_MILLIS, deadline)
+            withTimeoutOrNull(notice) { answer.await() }?.let { return it }
+            val name = sessions[lane].name.lowercase()
+            val log = client.config.logger
+            log?.log("upload.getFile of ${request.limit / 1024} kb at ${request.offset} on $name of dc $target unanswered for $notice ms")
+            withTimeoutOrNull(deadline - notice) { answer.await() }?.let { return it }
+            // the call goes: its place in the window and its session are free for the part asked again
+            answer.cancel()
+            log?.log("upload.getFile of ${request.limit / 1024} kb at ${request.offset} on $name of dc $target unanswered for ${deadline / 1000} s: asked again")
+            throw FilePartUnansweredException("upload.getFile at ${request.offset} of dc $target unanswered for ${deadline / 1000} s")
         } catch (e: CancellationException) {
             // the closing client cancelled the call itself
             if (currentCoroutineContext().isActive) throw SessionClosedException("the client closed", e)
@@ -563,6 +577,18 @@ private class Download(
 }
 
 private const val MAX_FILE_MIGRATIONS = 5
+
+/** a part's call unanswered this long is logged: 15 s */
+internal const val UNANSWERED_PART_NOTICE_MILLIS: Long = 15_000
+
+/**
+ * how long the call of a part of [limit] bytes may go unanswered before it is given up and asked again: 30 s, and a second
+ * more for every 16 kb, so a 1 mb part has 94 s, which a link of 11 kb/s still brings it in
+ */
+internal fun partDeadline(limit: Int): Long = 30_000L + limit / (16 * 1024) * 1_000L
+
+/** a part's call that got no answer by its deadline ([TelegramClient.partDeadlineMillis]); the part is asked again */
+internal class FilePartUnansweredException(message: String) : MtProtoException(message)
 
 /** how long the call of a part the file no longer wants keeps its place in the dc's window without its answer: 10 s */
 internal const val ABANDONED_PART_MILLIS: Long = 10_000
