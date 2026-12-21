@@ -48,6 +48,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertContentEquals
@@ -142,6 +143,23 @@ class TelegramClientTest {
         client.connect()
         delay(3_000)
         assertEquals(1, dc.executions[GetConfig.CONSTRUCTOR_ID])
+        client.close()
+    }
+
+    @Test
+    fun theTimeOffsetIsTheHomeSessionsAndZeroBeforeOne() = test { cluster ->
+        // the home dc's clock 90 s ahead of the device's
+        cluster.dc(2).clockOffsetSeconds = 90
+        val client = TelegramClient(config(cluster))
+        assertEquals(0L, client.timeOffsetMillis)
+        client.connect()
+        assertTrue(abs(client.timeOffsetMillis - 90_000) < 5_000, "offset ${client.timeOffsetMillis}")
+        client.invoke(GetNearestDc)
+        assertTrue(abs(client.timeOffsetMillis - 90_000) < 5_000, "offset ${client.timeOffsetMillis} after an answer")
+        // kept while the client has no session
+        client.disconnect()
+        withTimeout(10_000) { while (cluster.dc(2).openConnections() > 0) delay(20) }
+        assertTrue(abs(client.timeOffsetMillis - 90_000) < 5_000, "offset ${client.timeOffsetMillis} after the disconnect")
         client.close()
     }
 

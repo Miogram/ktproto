@@ -252,6 +252,9 @@ public class MtProtoSession(
      */
     public val gettingThrough: StateFlow<Boolean> = gettingThroughFlow.asStateFlow()
 
+    /** how far the server's clock is ahead of this device's, in ms, as its key exchange, `bad_msg_notification`s and msg_ids set it */
+    public val timeOffsetMillis: Long get() = messageIds.timeOffsetMillis
+
 
     private var sessionId: Long = random.nextLong()
     private val seqNo = SeqNoGenerator()

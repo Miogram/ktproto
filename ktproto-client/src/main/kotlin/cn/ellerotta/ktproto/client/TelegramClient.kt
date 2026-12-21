@@ -218,6 +218,17 @@ public class TelegramClient(public val config: ClientConfig) {
     /** id of the logged in user, or null */
     public val userId: Long? get() = stored.userId
 
+    // the home main session's offset last read, kept while there is none
+    @Volatile
+    private var lastTimeOffsetMillis = 0L
+
+    /**
+     * how far telegram's clock is ahead of this device's, in ms: the home dc main session's, the last one known while there
+     * is none, 0 before the first; read from any thread
+     */
+    public val timeOffsetMillis: Long
+        get() = synchronized(lock) { sessions[homeDcId to Kind.Main] }?.session?.timeOffsetMillis?.also { lastTimeOffsetMillis = it } ?: lastTimeOffsetMillis
+
     /** dc addresses known to the client (from the config or `help.getConfig`) */
     public val dcs: List<DcAddress> get() = stored.dcs
 

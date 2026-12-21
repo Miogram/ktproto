@@ -155,9 +155,15 @@ public class FakeTelegramServer(
     @Volatile
     public var configSeconds: Int = 3600
 
-    /** seconds the server's clock is ahead of the device's, for `date` and `expires` of `help.getConfig` */
+    /**
+     * seconds the server's clock is ahead of the device's: its msg_ids, the `server_time` of a key exchange, the check of a
+     * client's msg_id, salts, temporary keys and `date` and `expires` of `help.getConfig`
+     */
     @Volatile
     public var clockOffsetSeconds: Int = 0
+
+    /** the server's clock in ms ([clockOffsetSeconds] ahead of the device's) */
+    internal fun nowMillis(): Long = System.currentTimeMillis() + clockOffsetSeconds * 1000L
 
     /** `autologin_token` of `help.getConfig` */
     @Volatile
@@ -242,7 +248,7 @@ public class FakeTelegramServer(
     /** a server msg_id from the clock, above every one given out before on any connection: unique within each session */
     @Synchronized
     internal fun nextMessageId(response: Boolean): Long {
-        val now = System.currentTimeMillis()
+        val now = nowMillis()
         var id = ((now / 1000) shl 32) or (((now % 1000) shl 32) / 1000 and 0xFFFFFFFCL)
         if (id <= (lastMessageId and 3L.inv())) id = (lastMessageId and 3L.inv()) + 4
         id = id or if (response) 1L else 3L
@@ -263,7 +269,7 @@ public class FakeTelegramServer(
     /** the key [authKeyId] if the server knows it; an expired temporary key is forgotten */
     internal fun liveKey(authKeyId: Long): AuthKey? {
         val temporary = temporaryKeys[authKeyId]
-        if (temporary != null && System.currentTimeMillis() / 1000 >= temporary.expiresAt) {
+        if (temporary != null && nowMillis() / 1000 >= temporary.expiresAt) {
             events += "temporary key expired"
             forget(authKeyId)
             return null
@@ -494,7 +500,7 @@ public class FakeTelegramServer(
                         g = 3,
                         dhPrime = DhChecks.KNOWN_SAFE_PRIME.toUnsignedBytes(),
                         gA = gA.toUnsignedBytes(),
-                        serverTime = (System.currentTimeMillis() / 1000).toInt(),
+                        serverTime = (nowMillis() / 1000).toInt(),
                     ).toByteArray()
                     val withHash = sha1(answer) + answer
                     val padded = withHash + random.bytes((16 - withHash.size % 16) % 16)
@@ -525,7 +531,7 @@ public class FakeTelegramServer(
                     salts[authKey.id] = MtProtoKdf.initialServerSalt(state.newNonce, state.serverNonce)
                     val expiresIn = state.expiresIn
                     if (expiresIn != null) {
-                        temporaryKeys[authKey.id] = TemporaryKeyState(System.currentTimeMillis() / 1000 + expiresIn)
+                        temporaryKeys[authKey.id] = TemporaryKeyState(nowMillis() / 1000 + expiresIn)
                         events += "temporary key ${authKey.id} for $expiresIn s"
                     } else {
                         events += "dh_gen_ok ${authKey.id}"

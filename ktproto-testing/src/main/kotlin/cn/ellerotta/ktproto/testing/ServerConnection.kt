@@ -255,7 +255,7 @@ internal class ServerConnection(
             return
         }
         // https://core.telegram.org/mtproto/service_messages_about_messages: msg_ids far from the server time are refused
-        val skew = (message.messageId ushr 32) - System.currentTimeMillis() / 1000
+        val skew = (message.messageId ushr 32) - server.nowMillis() / 1000
         if (skew > MAX_FUTURE_SECONDS) return badMessage(message.messageId, message.seqNo, 17)
         if (skew < -MAX_PAST_SECONDS) return badMessage(message.messageId, message.seqNo, 16)
         if (quickAck && server.behaviour.quickAcks) {
@@ -330,7 +330,7 @@ internal class ServerConnection(
             }
             GetFutureSalts.CONSTRUCTOR_ID -> {
                 val request = GetFutureSalts.decode(reader)
-                val now = (System.currentTimeMillis() / 1000).toInt()
+                val now = (server.nowMillis() / 1000).toInt()
                 val salts = List(minOf(request.num, server.behaviour.futureSaltCount)) { i ->
                     FutureSalt(validSince = now - 60 + i * 1800, validUntil = now + (i + 1) * 1800, salt = if (i == 0) serverSalt else random.nextLong())
                 }
@@ -541,7 +541,7 @@ internal class ServerConnection(
             server.behaviour.rejectBindOnce = false
             return reject("ENCRYPTED_MESSAGE_INVALID", "permanent key not replicated yet")
         }
-        val now = System.currentTimeMillis() / 1000
+        val now = server.nowMillis() / 1000
         if (request.expiresAt <= now || request.expiresAt > temporary.expiresAt + EXPIRES_AT_TOLERANCE) {
             return reject("EXPIRES_AT_INVALID", "expires_at ${request.expiresAt}, key expires at ${temporary.expiresAt}")
         }

@@ -26,6 +26,7 @@ import cn.ellerotta.ktproto.transport.TcpConnection
 import cn.ellerotta.ktproto.transport.TransportClosedException
 import cn.ellerotta.ktproto.transport.TransportOptions
 import cn.ellerotta.ktproto.transport.TransportProtocol
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -153,6 +154,16 @@ class FakeServerSessionTest {
         assertEquals(1, server.events.count { it == "bad_msg_notification 17" })
         assertEquals(2, server.events.count { it == "new_session_created" })
         assertEquals(server.dcId, session.invoke(GetNearestDc).thisDc)
+        session.close()
+    }
+
+    @Test
+    fun theTimeOffsetFollowsTheServersMsgId() = test { server ->
+        // a restored key: no time sync before the first message, the device's clock runs 2 minutes fast
+        val ids = MessageIdGenerator { System.currentTimeMillis() + 120_000 }
+        val session = openSession(server, ids = ids, handshakeIds = MessageIdGenerator())
+        session.invoke(GetNearestDc)
+        assertTrue(abs(session.timeOffsetMillis + 120_000) < 5_000, "offset ${session.timeOffsetMillis}")
         session.close()
     }
 

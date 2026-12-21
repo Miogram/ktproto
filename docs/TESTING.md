@@ -305,7 +305,8 @@ for the machine the tests run on (`ktproto-crypto/build/rustHost`), and names it
 - `FakeServerSessionTest`: the session against the fake server over tcp: every transport,
   30 concurrent calls batched in containers and acknowledged, `bad_server_salt`, bad msg 16 and
   32, bad msg 17 from a clock 2 minutes fast (one new session, no loop; none at all after a key
-  exchange that took the server time), `msgs_state_info` and `msg_resend_req` sent once (not
+  exchange that took the server time; `timeOffsetMillis` then 2 minutes behind, from the server's msg_id, journal 0270),
+  `msgs_state_info` and `msg_resend_req` sent once (not
   again after 20 s or a reconnect), four 512 kb file parts re-sent after `reconnectNow` without a
   message over 1 mib (`largestMessageBytes`), a request over the size limit refused unsent, future
   salts fetched again after a `bad_server_salt` (`rotateSalts`) and when fewer than two are left
@@ -529,7 +530,9 @@ simulated peer
   `updates.getDifference`; the same channel in a pushed `updates` makes a new connection with initConnection and a
   `updates.getDifference`; a second such answer within the ten minutes fails with `MtProtoException` and no second
   reconnect (journal 0248)
-- `TelegramClientTest` against `FakeCluster` (two fake dcs over tcp): connect and config, a dead first address
+- `TelegramClientTest` against `FakeCluster` (two fake dcs over tcp): `timeOffsetMillis` 0 before a session and 90 s
+  after the handshake and an answer of a home dc whose clock runs 90 s ahead (`FakeTelegramServer.clockOffsetSeconds`),
+  kept after a `disconnect` (journal 0270); connect and config, a dead first address
   (192.0.2.1) leaving the next one dialed before its 5 s connect timeout ran out (`FakeTelegramServer.acceptTimes`), an
   expiring config (`configSeconds = 1`) fetched again without any call, nothing while
   disconnected, again after the next `connect`, a lifetime of a second to a day whatever `expires`
