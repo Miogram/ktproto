@@ -178,7 +178,15 @@ writer gives each event to the durable consumers (`addDurableConsumer`: an app's
 `SecretChats`) and waits for them, then to `events`; a state reaches `UpdateStateStorage` only
 after every event before it was written, so a process killed in between fetches those updates
 again on its next start (the state is never ahead of the stored messages). the writer is the storage's only writer: saves, the clear of a log out and the
-state shown in `state` all go through it. a consumer that throws stops the saves until `close`
+state shown in `state` all go through it. a consumer that throws stops the saves until `close`. every save hands on what
+the actor applied and did not hand on yet before it queues the state (the last answer of a catch up included, journal
+0269), and `close` saves no state while anything it covers was not handed on
+
+the manager tells each time it skips updates: `Resync` after `updates.differenceTooLong`, a refused common pts and
+`updatePtsChanged` (the state is then taken anew from `updates.getState`), before the state that skips them is saved;
+one `ChannelResync` for every loss of a channel's pts: `updates.channelDifferenceTooLong`, a refused pts or channel, a gap
+of a channel without an access hash, the oldest channel let go of past the 10 000 kept, `updateChannelTooLong` of a
+channel without a pts
 
 an update state belongs to one login and has one writer in the process: one `UpdatesManager`
 on one client. the library keeps it so: a second client of a login cannot open a main session
@@ -193,7 +201,10 @@ a result is applied like a push, so an own message reaches the events at once: t
 the `updateShortSentMessage` of `messages.sendMessage`, which has only the id, pts, date and what
 the server added, becomes the `updateNewMessage` of the message built from the request (chat,
 text, entities, reply, silent). telegram sends that session nothing else about the message, and
-its pts is taken, so a later difference would not bring it either
+its pts is taken, so a later difference would not bring it either. the same holds for an own delete: the
+`messages.affectedMessages` of `messages.deleteMessages` and `channels.deleteMessages` becomes the
+`updateDeleteMessages` or `updateDeleteChannelMessages` of the request's ids with its pts and pts_count, checked in its
+box like any update (a pts_count of 0 too: the messages are not there)
 
 the client alone decides whether a 401 ended the login (a logout error from the home dc while
 logged in) and then emits `AuthorizationChanged(null)`; the manager clears its state on that

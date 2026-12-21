@@ -73,7 +73,7 @@ the order matters:
 2. collect `events` before `start()`; a collector that subscribes later misses what came before it
 3. call `start()`; it catches up from the saved state first
 
-a `Batch` holds updates in the order to apply them, each one exactly once, with the users and chats they mention. `Resync` means telegram cannot say what changed (the account was away too long): reload the dialog list. `ChannelResync` does the same for one channel.
+a `Batch` holds updates in the order to apply them, each one exactly once, with the users and chats they mention. `Resync` means telegram cannot say what changed (the account was away too long, or telegram moved the account's pts): reload the dialog list. `ChannelResync` does the same for one channel: it comes once each time the manager loses the channel's place in its updates, and the channel's reloaded dialog gives the place back through `rememberChannel`. your own deletes come as `updateDeleteMessages` and `updateDeleteChannelMessages` like anyone else's, since telegram sends the session that deleted nothing more.
 
 ::: tip writing updates to a database
 `events` is a hot flow: an update that arrives while your collector is busy is buffered, but one that arrives while no collector runs is gone, and the saved state may already be past it. an app that stores messages registers its writer with `addDurableConsumer` before `start()`: the manager then saves its state only after the writer returned, so a crash replays the updates it did not store.

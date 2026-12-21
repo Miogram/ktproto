@@ -21,6 +21,7 @@ import cn.ellerotta.ktproto.api.functions.auth.SendCode
 import cn.ellerotta.ktproto.api.functions.auth.SignIn
 import cn.ellerotta.ktproto.api.functions.channels.DeleteMessages as DeleteChannelMessages
 import cn.ellerotta.ktproto.api.functions.channels.JoinChannel
+import cn.ellerotta.ktproto.api.functions.messages.DeleteMessages
 import cn.ellerotta.ktproto.api.functions.messages.ReadHistory
 import cn.ellerotta.ktproto.api.functions.messages.SendMessage
 import cn.ellerotta.ktproto.api.functions.updates.GetState
@@ -47,13 +48,17 @@ import cn.ellerotta.ktproto.api.types.TypeMessageEntity
 import cn.ellerotta.ktproto.api.types.TypeUpdate
 import cn.ellerotta.ktproto.api.types.UpdateChannelTooLong
 import cn.ellerotta.ktproto.api.types.UpdateDcOptions
+import cn.ellerotta.ktproto.api.types.UpdateDeleteChannelMessages
+import cn.ellerotta.ktproto.api.types.UpdateDeleteMessages
 import cn.ellerotta.ktproto.api.types.UpdateNewChannelMessage
 import cn.ellerotta.ktproto.api.types.UpdateNewMessage
 import cn.ellerotta.ktproto.api.types.UpdateShort
 import cn.ellerotta.ktproto.api.types.UpdateShortSentMessage
 import cn.ellerotta.ktproto.api.types.User
 import cn.ellerotta.ktproto.api.types.auth.SentCode
+import cn.ellerotta.ktproto.api.types.messages.AffectedMessages
 import cn.ellerotta.ktproto.api.types.messages.ChatInviteJoinResultOk
+import cn.ellerotta.ktproto.api.types.updates.State
 import cn.ellerotta.ktproto.session.SessionConfig
 import cn.ellerotta.ktproto.session.ProtocolLogger
 import java.util.Collections
@@ -77,6 +82,7 @@ import java.nio.file.Files
 import java.security.KeyStoreException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -399,6 +405,12 @@ class UpdatesManagerTest {
         h.updates.channelMessage(100, "p1")
         assertEquals(listOf("p1"), h.texts(1))
         h.client.invoke(DeleteChannelMessages(InputChannel(100, 100L * 11), listOf(1)))
+        // telegram sends this session nothing else of its own delete: the answer goes on as the deletion
+        val deleted = assertIs<UpdateDeleteChannelMessages>(assertIs<UpdateEvent.Batch>(h.next()).updates.single())
+        assertEquals(100L, deleted.channelId)
+        assertEquals(listOf(1), deleted.messages)
+        assertEquals(h.updates.channelPts(100), deleted.pts)
+        assertEquals(1, deleted.ptsCount)
         h.updates.channelMessage(100, "p2")
         assertEquals(listOf("p2"), h.texts(1))
         h.quiet(800)
@@ -456,6 +468,7 @@ class UpdatesManagerTest {
         while (events.none { it is UpdateEvent.ChannelResync && it.channelId == 100L }) events += h.next()
         events += h.drain(800)
         assertTrue(events.none { it == UpdateEvent.Resync }, events.toString())
+        assertEquals(1, events.count { it is UpdateEvent.ChannelResync }, events.toString())
         assertEquals(listOf(100L to 50), h.updates.channelDifferenceRequests)
         assertEquals(1, h.updates.stateRequests.get(), "no getState for a channel")
         h.manager.state.first { it != null && 100L !in it.channels }
@@ -481,6 +494,41 @@ class UpdatesManagerTest {
         assertEquals(listOf("missed 100"), withTimeout(10_000) { h.texts(1) })
         assertEquals(1, h.updates.channelDifferenceRequests.count { it.first == 300L }, "a channel refused with 400 is no longer fetched")
         h.manager.state.first { it != null && 300L !in it.channels }
+    }
+
+    @Test
+    fun aChannelTelegramRefusesIsOneChannelResync() = test { h ->
+        h.updates.channelMessage(300, "seen")
+        assertEquals(listOf("seen"), h.texts(1))
+        h.updates.channelErrors[300] = FakeAnswer.Error(400, "CHANNEL_PRIVATE")
+        h.updates.channelMessage(300, "missed", push = false)
+        h.updates.channelTooLong(300)
+        val events = mutableListOf<UpdateEvent>()
+        while (events.none { it is UpdateEvent.ChannelResync }) events += h.next()
+        events += h.drain(800)
+        assertEquals(listOf(300L), events.filterIsInstance<UpdateEvent.ChannelResync>().map { it.channelId }, events.toString())
+        assertEquals(1, h.updates.channelDifferenceRequests.size)
+        withTimeout(10_000) { h.manager.state.first { it != null && 300L !in it.channels } }
+    }
+
+    @Test
+    fun aGapOfAChannelWithoutAnAccessHashIsOneChannelResync() = test { h ->
+        h.updates.channel(700)
+        h.manager.rememberChannel(700, accessHash = null, pts = h.updates.channelPts(700))
+        // a post after one never pushed, without the channel in its chats: the gap cannot be fetched
+        h.updates.channelMessage(700, "missed", push = false)
+        val next = h.updates.channelMessage(700, "next", push = false)
+        h.updates.push(UpdateShort(UpdateNewChannelMessage(next, h.updates.channelPts(700), 1), 0))
+        val events = mutableListOf<UpdateEvent>()
+        while (events.none { it is UpdateEvent.ChannelResync }) events += h.next()
+        events += h.drain(800)
+        assertEquals(listOf(700L), events.filterIsInstance<UpdateEvent.ChannelResync>().map { it.channelId }, events.toString())
+        assertEquals(emptyList(), events.flatMap(::textsOf))
+        assertEquals(emptyList(), h.updates.channelDifferenceRequests)
+        // forgotten: the next post with the channel starts it again
+        h.updates.channelMessage(700, "after")
+        assertEquals(listOf("after"), h.texts(1))
+        h.quiet(800)
     }
 
     @Test
@@ -538,7 +586,12 @@ class UpdatesManagerTest {
         h.manager.state.first { it?.pts == h.updates.pts }
         assertEquals(2, h.updates.stateRequests.get())
         h.updates.message(7, "after")
-        assertEquals(listOf("after"), h.texts(1))
+        // what lay between is skipped: the app hears of it once
+        val events = mutableListOf<UpdateEvent>()
+        while (events.flatMap(::textsOf).isEmpty()) events += h.next()
+        events += h.drain(800)
+        assertEquals(1, events.count { it == UpdateEvent.Resync }, events.toString())
+        assertEquals(listOf("after"), events.flatMap(::textsOf))
         assertEquals(emptyList(), h.updates.differenceRequests, "the new pts came from updates.getState")
     }
 
@@ -707,6 +760,8 @@ class UpdatesManagerTest {
         val state = withTimeout(10_000) { h.manager.state.first { 11_000L in it!!.channels } }!!
         assertEquals(10_000, state.channels.size)
         assertTrue(1_000L !in state.channels, "the first added went first")
+        // and lost its pts: the app hears of it once
+        assertEquals(listOf(1_000L), h.drain(800).filterIsInstance<UpdateEvent.ChannelResync>().map { it.channelId })
     }
 
     @Test
@@ -895,6 +950,159 @@ class UpdatesManagerTest {
                 assertEquals(listOf(seen), cluster.updates.differenceRequests)
                 withTimeout(10_000) { second.state.first { it?.pts == cluster.updates.pts } }
                 second.close()
+                client.close()
+            }
+        }
+    }
+
+    @Test
+    fun aFinalDifferenceIsSavedOnlyAfterTheDurableConsumerWroteIt() = runBlocking {
+        val storage = InMemoryUpdateStateStorage()
+        FakeCluster().use { cluster ->
+            withTimeout(90_000) {
+                val client = loggedIn(cluster)
+                val written = Channel<String>(Channel.UNLIMITED)
+                val manager = UpdatesManager(client, storage, gapTimeoutMillis = 300)
+                manager.writer(written, hangOn = "missed")
+                manager.start()
+                withTimeout(10_000) { manager.state.first { it != null } }
+                cluster.updates.message(7, "seen", container = true)
+                assertEquals("seen", withTimeout(10_000) { written.receive() })
+                val seen = cluster.updates.pts
+                withTimeout(10_000) { manager.state.first { it?.pts == seen } }
+
+                // the last answer of a catch up, a final updates.difference: its state waits for the write of its message
+                cluster.updates.message(7, "missed", push = false)
+                cluster.updates.tooLong()
+                withTimeout(10_000) { while (cluster.updates.differenceRequests.isEmpty()) delay(20) }
+                delay(1_500)
+                assertEquals(seen, storage.load()?.pts)
+                manager.close()
+                assertEquals(seen, storage.load()?.pts)
+                client.close()
+            }
+        }
+    }
+
+    /** the manager stopped after it applied updates and before it handed them on: [UpdatesManager.close] saves no state past them */
+    @Test
+    fun aCloseBetweenApplyingAndHandingOnKeepsTheSavedState() {
+        val storage = InMemoryUpdateStateStorage()
+        test(storage = storage, stateCheckMillis = 500) { h ->
+            h.updates.channelMessage(200, "seen")
+            assertEquals(listOf("seen"), h.texts(1))
+            val before = h.updates.pts
+            withTimeout(10_000) { h.manager.state.first { it?.channels?.containsKey(200L) == true } }
+            // the next state check waits for its answer
+            val asked = CompletableDeferred<Unit>()
+            val answer = CompletableDeferred<Unit>()
+            h.cluster.servers.forEach { server ->
+                server.rpc.on(GetState.CONSTRUCTOR_ID) {
+                    asked.complete(Unit)
+                    answer.await()
+                    FakeAnswer.Result(State(pts = h.updates.pts, qts = h.updates.qts, date = 0, seq = h.updates.seq, unreadCount = 0))
+                }
+            }
+            withTimeout(10_000) { asked.await() }
+            // pushed meanwhile: a message, applied once the check is answered, and a channel to fetch right after it, slowly
+            h.updates.channelDifferenceDelayMillis = 2_000
+            h.updates.message(7, "lost", container = true)
+            h.updates.channelMessage(200, "behind", push = false)
+            h.updates.channelTooLong(200)
+            delay(300)
+            answer.complete(Unit)
+            withTimeout(10_000) { h.manager.channelsCatchingUp.first { 200L in it } }
+            delay(300)
+            h.manager.close()
+            assertEquals(before, storage.load()?.pts)
+            // the next start fetches it again
+            h.updates.channelDifferenceDelayMillis = 0
+            val again = start(h.cluster, h.client, storage)
+            assertEquals(listOf("lost"), again.texts(1))
+            again.stop()
+        }
+    }
+
+    /**
+     * an own delete answers only `messages.affectedMessages`: it reaches the durable consumer as `updateDeleteMessages`, once,
+     * in the common box's order (waiting in a gap, closing one) and before a state that covers it is saved
+     */
+    @Test
+    fun anOwnDeleteReachesTheDurableConsumerOnceInPtsOrder() = runBlocking {
+        val lines = Collections.synchronizedList(mutableListOf<String>())
+        val storage = InMemoryUpdateStateStorage()
+        FakeCluster().use { cluster ->
+            withTimeout(90_000) {
+                val client = TelegramClient(config(cluster).copy(logger = { lines += it }))
+                client.connect()
+                client.login()
+                // as on telegram: ids deleted before count 0
+                val deleted = HashSet<Int>()
+                val answered = Channel<Int>(Channel.UNLIMITED)
+                val hold = AtomicReference<CompletableDeferred<Unit>?>()
+                cluster.servers.forEach { server ->
+                    server.rpc.on(DeleteMessages.CONSTRUCTOR_ID) { request ->
+                        val ids = synchronized(deleted) { DeleteMessages.decode(request).id.filter(deleted::add) }
+                        if (ids.isNotEmpty()) cluster.updates.deleteMessages(ids, push = false)
+                        val pts = cluster.updates.pts
+                        answered.send(pts)
+                        hold.get()?.await()
+                        FakeAnswer.Result(AffectedMessages(pts, ids.size))
+                    }
+                }
+                val written = Channel<String>(Channel.UNLIMITED)
+                val savedFirst = CopyOnWriteArrayList<String>()
+                val manager = UpdatesManager(client, storage, gapTimeoutMillis = 1_000)
+                manager.addDurableConsumer { event ->
+                    for (update in (event as? UpdateEvent.Batch)?.updates.orEmpty()) {
+                        if (update is UpdateDeleteMessages) {
+                            if (update.ptsCount > 0 && (storage.load()?.pts ?: 0) >= update.pts) savedFirst += describeUpdate(update)
+                            written.send(describeUpdate(update))
+                        }
+                        textOf(update)?.let { written.send(it) }
+                    }
+                }
+                manager.start()
+                withTimeout(10_000) { manager.state.first { it != null } }
+                suspend fun next() = withTimeout(10_000) { written.receive() }
+                val hello = cluster.updates.message(7, "hello", container = true)
+                val old = cluster.updates.message(7, "old")
+                assertEquals(listOf("hello", "old"), listOf(next(), next()))
+
+                client.invoke(DeleteMessages(id = listOf(hello.id)))
+                assertEquals("updateDeleteMessages ids ${hello.id} pts ${answered.receive()}/1", next())
+
+                // a gap before it: it waits for the message before it
+                val missed = cluster.updates.message(7, "missed", push = false)
+                val missedPush = cluster.updates.last!!
+                client.invoke(DeleteMessages(id = listOf(missed.id)))
+                val second = answered.receive()
+                cluster.updates.push(missedPush)
+                assertEquals(listOf("missed", "updateDeleteMessages ids ${missed.id} pts $second/1"), listOf(next(), next()))
+
+                // a message pushed before the answer waits in a gap the answer closes
+                val asked = cluster.updates.differenceRequests.size
+                hold.set(CompletableDeferred())
+                val call = async { client.invoke(DeleteMessages(id = listOf(old.id))) }
+                val third = answered.receive()
+                cluster.updates.message(7, "after")
+                withTimeout(10_000) { while (lines.none { "common pts ${third + 1}/1 after a gap at ${third - 1}, waits" in it }) delay(10) }
+                hold.getAndSet(null)!!.complete(Unit)
+                call.await()
+                assertEquals(listOf("updateDeleteMessages ids ${old.id} pts $third/1", "after"), listOf(next(), next()))
+                assertEquals(asked, cluster.updates.differenceRequests.size, "the answer closed the gap")
+
+                // deleted before: pts_count 0 still says the message is not there
+                client.invoke(DeleteMessages(id = listOf(hello.id)))
+                assertEquals("updateDeleteMessages ids ${hello.id} pts ${answered.receive()}/0", next())
+
+                // a catch up brings none of them again
+                cluster.updates.tooLong()
+                withTimeout(10_000) { while (cluster.updates.differenceRequests.size == asked) delay(20) }
+                assertNull(withTimeoutOrNull(800) { written.receive() })
+                assertEquals(emptyList(), savedFirst)
+                withTimeout(10_000) { manager.state.first { it?.pts == cluster.updates.pts } }
+                manager.close()
                 client.close()
             }
         }

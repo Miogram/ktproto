@@ -2,6 +2,7 @@ package cn.ellerotta.ktproto.client
 
 import cn.ellerotta.ktproto.api.functions.channels.DeleteMessages as DeleteChannelMessages
 import cn.ellerotta.ktproto.api.functions.channels.DeleteParticipantHistory
+import cn.ellerotta.ktproto.api.functions.messages.DeleteMessages
 import cn.ellerotta.ktproto.api.functions.messages.DeleteTopicHistory
 import cn.ellerotta.ktproto.api.functions.messages.ReadMentions
 import cn.ellerotta.ktproto.api.functions.messages.ReadPollVotes
@@ -145,13 +146,18 @@ public sealed interface UpdateEvent {
         override fun toString(): String = "Batch(${updates.joinToString { it::class.simpleName.orEmpty() }})"
     }
 
-    /** telegram cannot say what changed (`updates.differenceTooLong` or a lost state): reload the dialogs */
+    /**
+     * telegram cannot say what changed (`updates.differenceTooLong`, a lost state, or `updatePtsChanged`, after which the
+     * state is taken anew from `updates.getState`): reload the dialogs. it comes before the state that skips the gap is saved
+     */
     public data object Resync : UpdateEvent
 
     /**
-     * channel [channelId] is too far behind (`updates.channelDifferenceTooLong`), telegram refused
-     * its pts (`PERSISTENT_TIMESTAMP_INVALID`) or named it in `updateChannelTooLong` while the manager
-     * had no pts of it: reload its dialog and history; [messages] are the newest, if any
+     * the manager lost channel [channelId]'s pts, so the updates after it may be missing: the channel is too far behind
+     * (`updates.channelDifferenceTooLong`), telegram refused its pts (`PERSISTENT_TIMESTAMP_INVALID`) or the channel itself
+     * (400, 403, 406), it had a gap without an access hash to fetch it, it was the oldest past the 10 000 channels kept, or
+     * `updateChannelTooLong` named it while the manager had no pts of it. reload its dialog and history and hand the dialog's
+     * pts to [UpdatesManager.rememberChannel]; [messages] are the newest, if any. one event for each loss
      */
     public class ChannelResync(
         public val channelId: Long,
@@ -184,14 +190,18 @@ public sealed interface UpdateEvent {
  * with an update or result or is kept by the [PeerCache] started with this manager
  *
  * the updates of a result are delivered like pushed ones: the sends that answer `Updates`
- * (`messages.sendMedia`, `messages.forwardMessages`, ...) bring their `updateNewMessage`, and an
+ * (`messages.sendMedia`, `messages.forwardMessages`, ...) bring their `updateNewMessage`, an
  * `updateShortSentMessage` answer to `messages.sendMessage` becomes the `updateNewMessage` of the
- * message built from the request, since telegram sends this session nothing else about it
+ * message built from the request, and the `messages.affectedMessages` answer to `messages.deleteMessages` or
+ * `channels.deleteMessages` becomes the `updateDeleteMessages` or `updateDeleteChannelMessages` of the request's ids with the
+ * answer's pts and pts_count (0 too), since telegram sends this session nothing else about them
+ *
+ * a state is saved only after the events of everything it covers were handed on: the saves follow those events in the
+ * writer's order, so a durable consumer always took them first
  *
  * collect [events] before calling [start]. channels are learned from the `chats` of updates;
- * channels the app knows from elsewhere (dialogs) can be added with [rememberChannel]. a channel
- * named by `updateChannelTooLong` without a pts here is a [UpdateEvent.ChannelResync]: its dialog,
- * reloaded, brings the pts for [rememberChannel]
+ * channels the app knows from elsewhere (dialogs) can be added with [rememberChannel]. every loss of a channel's pts is
+ * one [UpdateEvent.ChannelResync]: its dialog, reloaded, brings the pts for [rememberChannel]
  */
 public class UpdatesManager(
     private val client: TelegramClient,
@@ -228,12 +238,6 @@ public class UpdatesManager(
 
     private fun received(input: Input): Input = input.also { if (it is Input.Push) queuedPushes.decrementAndGet() }
 
-    // channels by id, at most MAX_CHANNELS, the first added going first: a server that names ever new channels
-    // cannot grow the state, saved whole, without bound
-    private fun <V> bounded(): LinkedHashMap<Long, V> = object : LinkedHashMap<Long, V>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, V>): Boolean = size > MAX_CHANNELS
-    }
-
     private val eventFlow = MutableSharedFlow<UpdateEvent>(extraBufferCapacity = 1024)
     private val stateFlow = MutableStateFlow<UpdateState?>(null)
     private val catchingUpFlow = MutableStateFlow(false)
@@ -253,9 +257,10 @@ public class UpdatesManager(
         val result = when {
             // updateShortSentMessage carries what the server added, the rest of the message is the request's
             value is UpdateShortSentMessage && function is SendMessage -> sentMessage(function, value, client.userId) ?: value
+            value is AffectedMessages -> deletedMessages(function, value) ?: value
             else -> carriedUpdates(value) ?: value
         }
-        if (result is TypeUpdates || result is AffectedMessages || result is AffectedHistory || result is AffectedFoundMessages) {
+        if (result is TypeUpdates || result is TypeUpdate || result is AffectedMessages || result is AffectedHistory || result is AffectedFoundMessages) {
             inbox.trySend(Input.Result(result, affectedChannel(function)))
         } else if (result is WithUsers || result is WithChats) {
             inbox.trySend(Input.Seen((result as? WithUsers)?.users.orEmpty(), (result as? WithChats)?.chats.orEmpty()))
@@ -327,8 +332,18 @@ public class UpdatesManager(
     private var qts = 0
     private var date = 0
     private var seq = 0
-    private val channels = bounded<ChannelUpdateState>()
-    private val accessHashes = bounded<Long>()
+    // channels by id, at most MAX_CHANNELS, the first added going first: a server that names ever new channels cannot grow
+    // the state, saved whole, without bound. the one let go of lost its pts like a forgotten one
+    private val channels = object : LinkedHashMap<Long, ChannelUpdateState>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ChannelUpdateState>): Boolean {
+            if (size <= MAX_CHANNELS) return false
+            lost(eldest.key)
+            return true
+        }
+    }
+    private val accessHashes = object : LinkedHashMap<Long, Long>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Long>): Boolean = size > MAX_CHANNELS
+    }
     private val pending = HashMap<Long, MutableList<Entry>>()
     private val pendingSeq = mutableListOf<Container>()
     private val deadlines = HashMap<Long, Long>()
@@ -363,8 +378,11 @@ public class UpdatesManager(
     private val seenChats = HashSet<Long>()
     private val outUsers = LinkedHashMap<Long, TypeUser>()
     private val outChats = LinkedHashMap<Long, TypeChat>()
-    // channels named by updateChannelTooLong without a pts here, each a ChannelResync after the batch they came in
+    // channels whose pts is lost or was never here (updateChannelTooLong), each a ChannelResync after the batch they came in
     private val outResyncs = LinkedHashSet<Long>()
+
+    // the common box skipped what lay between (differenceTooLong, updatePtsChanged, a lost state): a Resync after the batch
+    private var outResync = false
 
     /** starts following updates in the background; not on a client without updates ([ClientConfig.receiveUpdates]) */
     public fun start() {
@@ -426,7 +444,8 @@ public class UpdatesManager(
         started.coroutineContext.job.cancelAndJoin()
         catchingUpFlow.value = false
         channelsCatchingUpFlow.value = emptySet()
-        if (!known || !loggedIn || unwritten.get() > 0 || writeFailed) return
+        // the actor may have stopped after it applied updates and before it handed them on: the state covers them
+        if (!known || !loggedIn || writeFailed || !handedOn()) return
         val last = snapshot()
         if (last == stateFlow.value) return
         storage.save(last)
@@ -591,6 +610,7 @@ public class UpdatesManager(
         seenUsers.clear()
         seenChats.clear()
         outResyncs.clear()
+        outResync = false
         pending.clear()
         pendingSeq.clear()
         deadlines.clear()
@@ -621,8 +641,12 @@ public class UpdatesManager(
 
     private fun snapshot() = UpdateState(pts, qts, date, seq, channels.toMap())
 
-    /** the state goes to [storage] after the events handed on before it reached every durable consumer */
+    /** every event the state covers reached every durable consumer */
+    private fun handedOn() = unwritten.get() == 0 && outUpdates.isEmpty() && !outResync && outResyncs.isEmpty()
+
+    /** hands on what is pending, then the state: it goes to [storage] after every durable consumer took those events */
     private suspend fun save() {
+        flush()
         writes.send(Write.Save(snapshot()))
         dirty = false
         lastSave = now()
@@ -736,7 +760,7 @@ public class UpdatesManager(
                 e.ended() -> loggedOut()
                 e.errorMessage in PERSISTENT_TIMESTAMP_BROKEN -> {
                     needState = true
-                    emit(UpdateEvent.Resync)
+                    outResync = true
                 }
                 else -> retryLater()
             }
@@ -770,13 +794,9 @@ public class UpdatesManager(
             } catch (e: RpcException) {
                 when {
                     e.ended() -> return loggedOut()
-                    e.errorMessage in PERSISTENT_TIMESTAMP_BROKEN -> {
-                        forgetChannel(id)
-                        flush()
-                        emit(UpdateEvent.ChannelResync(id, emptyList(), emptyList(), emptyList()))
-                    }
-                    // the channel cannot be read (private, banned, ...): asking again does not help
-                    e.code in CHANNEL_REFUSED -> forgetChannel(id)
+                    // telegram does not know the pts, or the channel cannot be read (private, banned, ...): asking again
+                    // does not help
+                    e.errorMessage in PERSISTENT_TIMESTAMP_BROKEN || e.code in CHANNEL_REFUSED -> forgetChannel(id)
                     // server trouble such as PERSISTENT_TIMESTAMP_OUTDATED: try again later
                     else -> retryChannel(id, null)
                 }
@@ -796,17 +816,26 @@ public class UpdatesManager(
     private fun RpcException.ended(): Boolean = (code == 401 || (code == 406 && errorMessage == AUTH_KEY_DUPLICATED)) && client.userId == null
 
     /**
-     * stops following channel [id]: after a refusal, or when telegram does not know its pts
-     * (`PERSISTENT_TIMESTAMP_INVALID`); the next update or [rememberChannel] starts it again
+     * stops following channel [id]: after a refusal, when telegram does not know its pts (`PERSISTENT_TIMESTAMP_INVALID`) or
+     * when a gap cannot be fetched without an access hash; the next update or [rememberChannel] starts it again
      */
     private fun forgetChannel(id: Long) {
-        channels.remove(id)
+        if (channels.remove(id) != null) lost(id)
+    }
+
+    /**
+     * channel [id]'s pts is gone (forgotten, or evicted past [MAX_CHANNELS]): what waited for it goes too, and one
+     * [UpdateEvent.ChannelResync] tells the app after the batch it came in
+     */
+    private fun lost(id: Long) {
         channelsBehind.remove(id)
         channelRetryAt.remove(id)
         channelBackoff.remove(id)
         pending.remove(id)
         deadlines.remove(id)
+        polled.remove(id)
         channelCaughtUp(id)
+        outResyncs += id
         dirty = true
     }
 
@@ -872,10 +901,10 @@ public class UpdatesManager(
                     flush()
                 }
                 is DifferenceTooLong -> {
-                    flush()
                     pts = answer.pts
                     dirty = true
-                    emit(UpdateEvent.Resync)
+                    outResync = true
+                    flush()
                     if (tooLongInRow++ > 0) {
                         val wait = minOf(MIN_BACKOFF shl minOf(tooLongInRow - 2, MAX_TOO_LONG_SHIFT), MAX_BACKOFF)
                         log { "difference too long again ($tooLongInRow in a row): the next request in ${wait / 1000} s" }
@@ -917,8 +946,10 @@ public class UpdatesManager(
     private suspend fun channelDifference(id: Long) {
         pending.remove(id)
         deadlines.remove(id)
+        // a channel without a pts here lost it with what waited for it, and said so then
         val known = channels[id] ?: return
-        val hash = known.accessHash ?: accessHashes[id] ?: return
+        // the updates that waited are gone and cannot be fetched: so is the pts
+        val hash = known.accessHash ?: accessHashes[id] ?: return forgetChannel(id)
         var channelPts = known.pts
         repeat(MAX_ROUNDS) {
             val answer = client.invoke(
@@ -1002,9 +1033,13 @@ public class UpdatesManager(
         if (id !in channelsBehind) channelCaughtUp(id)
     }
 
-    /** the common pts changed on telegram's side: it has to be fetched again (https://core.telegram.org/constructor/updatePtsChanged) */
+    /**
+     * the common pts changed on telegram's side: it has to be fetched again and what lies between is skipped, a
+     * [UpdateEvent.Resync] (https://core.telegram.org/constructor/updatePtsChanged)
+     */
     private fun ptsChanged() {
         needState = true
+        outResync = true
         pending.remove(COMMON)
         deadlines.remove(COMMON)
     }
@@ -1046,6 +1081,11 @@ public class UpdatesManager(
         val box = channel ?: COMMON
         when (result) {
             is TypeUpdates -> process(result, "result")
+            // an own delete ([deletedMessages])
+            is TypeUpdate -> {
+                log { "result ${describeUpdate(result)}" }
+                apply(listOf(result), emptyList(), emptyList())
+            }
             is AffectedMessages -> check(Entry(null, box, result.pts, result.ptsCount, emptyList(), emptyList()))
             is AffectedHistory -> check(Entry(null, box, result.pts, result.ptsCount, emptyList(), emptyList()))
             is AffectedFoundMessages -> check(Entry(null, box, result.pts, result.ptsCount, emptyList(), emptyList()))
@@ -1209,6 +1249,7 @@ public class UpdatesManager(
         chats.forEach { chat -> outChats[chatId(chat)] = chat }
     }
 
+    /** hands on the updates applied, then the resyncs that came with them */
     private suspend fun flush() {
         if (outUpdates.isNotEmpty()) {
             val batch = UpdateEvent.Batch(outUpdates.toList(), outUsers.values.toList(), outChats.values.toList())
@@ -1216,6 +1257,10 @@ public class UpdatesManager(
             outUsers.clear()
             outChats.clear()
             emit(batch)
+        }
+        if (outResync) {
+            outResync = false
+            emit(UpdateEvent.Resync)
         }
         if (outResyncs.isEmpty()) return
         val ids = outResyncs.toList()
@@ -1371,6 +1416,18 @@ private fun channelIdOf(channel: TypeInputChannel): Long? = when (channel) {
 private fun channelIdOf(peer: TypeInputPeer): Long? = when (peer) {
     is InputPeerChannel -> peer.channelId
     is InputPeerChannelFromMessage -> peer.channelId
+    else -> null
+}
+
+/**
+ * the deletion a `messages.affectedMessages` answer to [request] stands for: `updateDeleteMessages` for
+ * `messages.deleteMessages`, `updateDeleteChannelMessages` for `channels.deleteMessages`, with the request's ids and the
+ * answer's pts and pts_count; null for other requests and a channel the request does not name. a pts_count of 0 (nothing
+ * deleted now) still says the messages are not there. see https://core.telegram.org/method/messages.deleteMessages
+ */
+internal fun deletedMessages(request: TlFunction<*>, affected: AffectedMessages): TypeUpdate? = when (request) {
+    is DeleteMessages -> UpdateDeleteMessages(request.id, affected.pts, affected.ptsCount)
+    is DeleteChannelMessages -> channelIdOf(request.channel)?.let { UpdateDeleteChannelMessages(it, request.id, affected.pts, affected.ptsCount) }
     else -> null
 }
 

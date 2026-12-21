@@ -802,7 +802,16 @@ simulated peer
   three `differenceTooLong` in a row (`FakeUpdates.tooLongAnswers`) give three `Resync`, the second request at once (no
   back-off in the log) and the
   next ones 1 s and 2 s later (`FakeUpdates.differenceTimes`, journal 0206); a pushed `updateDcOptions` reaches the app and
-  its address replaces dc 2's regular ipv4 address in the stored session, dc 1 keeping its own (journal 0207)
+  its address replaces dc 2's regular ipv4 address in the stored session, dc 1 keeping its own (journal 0207); the state
+  saved stays before the final `updates.difference` while a durable consumer writes its message, and through `close`;
+  a `close` while a periodic state check applied a pushed message and a slow channel difference runs saves no state past
+  it, the next start fetching it again; own deletes (`messages.deleteMessages`, a test handler) reach a durable consumer
+  as `updateDeleteMessages` with the answer's pts and pts_count once each and in pts order, waiting in a gap before them,
+  closing one a pushed message waits in (no difference), with pts_count 0 for ids deleted before, never after a state
+  that covers them was saved, and none again from a catch up; `channels.deleteMessages` as `updateDeleteChannelMessages`;
+  one `ChannelResync` for a channel refused with a 400, for a gap of a channel without an access hash (no channel
+  difference, the next post with the channel starting it again), for the channel evicted past 10 000 and for a refused
+  pts, and one `Resync` after `updatePtsChanged` (journal 0269)
 - `PeerCacheTest` against `FakeCluster.updates`, whose `messages.getDialogs` and
   `messages.getHistory` check access hashes and `inputPeerUserFromMessage` like the server: peers
   from dialogs (by id, username, phone, self), a min user pushed from a supergroup keeping the

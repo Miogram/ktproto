@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- client: `UpdatesManager` no longer saves a state past updates it has not handed on: the state of the last answer of a catch up (a final `updates.difference`) went to the writer before that answer's messages, so a process killed while a durable consumer wrote them resumed past them, and `close` saved the state of updates applied but not handed on yet. every save now hands on what is pending first, and `close` saves nothing while anything is (journal 0269)
+- client: `UpdatesManager` delivers an own delete: the `messages.affectedMessages` answer to `messages.deleteMessages` and `channels.deleteMessages` becomes the `updateDeleteMessages` or `updateDeleteChannelMessages` of the request's ids with the answer's pts and pts_count (0 too), checked in its box like any update, since telegram sends the session that deleted nothing else and an app's database kept the messages (journal 0269)
+- client: `UpdatesManager` says each time it skips updates: one `ChannelResync` when a channel is refused (400, 403, 406), when a gap of a channel without an access hash cannot be fetched (its pending updates were dropped silently) and for the oldest channel let go of past the 10 000 kept, and a `Resync` after `updatePtsChanged`, before the state taken anew from `updates.getState` is saved (journal 0269)
 - client: a file session waits 15 s at most for a main session that gets no answer before it dials, instead of until that session got through; a download part's call unanswered for 15 s is logged, and one unanswered by its deadline (30 s and a second per 16 kb of the part) is given up and asked again on the least busy session of the dc, so one quiet path no longer holds a dc's downloads and every picture behind them; every line a session logs ends with its dc and kind (` · dc 4 download3`) (journal 0268)
 
 ### Added
