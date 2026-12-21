@@ -24,6 +24,11 @@
   channel starts it again and the dialog the app reloads gives `rememberChannel` its pts. `lost` also clears what waited
   for the channel (pending updates, deadlines, its place behind, its poll), so no later difference finds a channel without
   a pts with updates dropped silently. `forgetChannel` says nothing for a channel it no longer has: one event per loss
+- `caughtUp: StateFlow<Boolean>`: true once this run fetched the account's difference (or the state of a lost one,
+  `caughtUpOnce`) and while no account-wide catch up is due or running; it goes false before `catchingUp` goes true and
+  true after `catchingUp` went false. the app takes a stored piece of history for the newest only when the manager
+  caught up and the channel is not in `channelsCatchingUp`; `catchingUp` false alone also holds before the first
+  catch up started
 - `updatePtsChanged` sets `outResync`: a `Resync` goes out after the batch it came in, before the `updates.getState` that
   replaces the state and the save of it. the refused common pts (`PERSISTENT_TIMESTAMP_INVALID`) and
   `updates.differenceTooLong` go through the same flag
@@ -103,6 +108,14 @@ this change:
 ```
 /tmp/standalone-gradle.sh /Users/ian/miogram/wt/ktp-cache :ktproto-client:test --tests '*UpdatesManagerTest*'
 BUILD SUCCESSFUL in 2m 24s
+UpdatesManagerTest: tests="56" skipped="0" failures="0" errors="0"
+```
+
+with `caughtUp` (and its assertions in `theCommonDifferenceIsCatchingUpUntilItEnds` and the ended login tests), the same
+command again:
+
+```
+BUILD SUCCESSFUL in 1m 32s
 UpdatesManagerTest: tests="56" skipped="0" failures="0" errors="0"
 ```
 

@@ -169,6 +169,8 @@ fills real gaps with a difference. what it emits is gap-free and duplicate-free.
 true while the account-wide catch up runs (`updates.getDifference` with its slices, or the
 `updates.getState` of a lost state, and while it waits to retry one), for an app's "updating"
 line; channel differences, polls of open channels and the periodic state check leave it false.
+`caughtUp` is true once this run fetched the account's difference (or the state of a lost one) and while no such catch
+up is due or running: false before the first, unlike `catchingUp`, and never true together with it.
 `channelsCatchingUp` is the set of channels whose difference fetches what they missed (a gap, an
 open channel's first poll after `openChannel` or a reconnect), waiting or running, until it gets
 through; the later polls of an open channel leave it out

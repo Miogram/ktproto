@@ -814,7 +814,8 @@ simulated peer
   that covers them was saved, and none again from a catch up; `channels.deleteMessages` as `updateDeleteChannelMessages`;
   one `ChannelResync` for a channel refused with a 400, for a gap of a channel without an access hash (no channel
   difference, the next post with the channel starting it again), for the channel evicted past 10 000 and for a refused
-  pts, and one `Resync` after `updatePtsChanged` (journal 0269)
+  pts, and one `Resync` after `updatePtsChanged`; `caughtUp` false for a manager not started, true after the start's
+  state, false while the difference of a reconnect runs and true after it, false after a log out (journal 0269)
 - `PeerCacheTest` against `FakeCluster.updates`, whose `messages.getDialogs` and
   `messages.getHistory` check access hashes and `inputPeerUserFromMessage` like the server: peers
   from dialogs (by id, username, phone, self), a min user pushed from a supergroup keeping the

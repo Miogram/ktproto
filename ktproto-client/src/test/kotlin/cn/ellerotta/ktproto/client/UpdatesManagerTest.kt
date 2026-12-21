@@ -766,15 +766,20 @@ class UpdatesManagerTest {
 
     @Test
     fun theCommonDifferenceIsCatchingUpUntilItEnds() = test { h ->
+        // a manager not started has not caught up, though it is not catching up either
+        assertEquals(false, UpdatesManager(h.client).caughtUp.value)
         h.updates.message(7, "before", container = true)
         assertEquals(listOf("before"), h.texts(1))
         assertEquals(false, h.manager.catchingUp.value)
+        withTimeout(10_000) { h.manager.caughtUp.first { it } }
         h.updates.differenceDelayMillis = 1_000
         h.updates.message(7, "missed", push = false)
         h.cluster.servers.forEach { it.dropConnections() }
         withTimeout(10_000) { h.manager.catchingUp.first { it } }
+        assertEquals(false, h.manager.caughtUp.value, "not caught up while the difference runs")
         assertEquals(listOf("missed"), h.texts(1))
         h.manager.catchingUp.first { !it }
+        withTimeout(10_000) { h.manager.caughtUp.first { it } }
         assertEquals(1, h.updates.differenceRequests.size)
     }
 
@@ -1332,6 +1337,7 @@ class UpdatesManagerTest {
                 h.updates.tooLong()
                 assertEquals(ClientEvent.AuthorizationChanged(null, error), withTimeout(10_000) { loggedOut.await() })
                 h.manager.state.first { it == null }
+                assertEquals(false, h.manager.caughtUp.value)
                 delay(200)
                 assertNull(storage.load())
                 assertNull(client.userId)

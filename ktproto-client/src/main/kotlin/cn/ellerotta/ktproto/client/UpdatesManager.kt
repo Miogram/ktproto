@@ -241,6 +241,7 @@ public class UpdatesManager(
     private val eventFlow = MutableSharedFlow<UpdateEvent>(extraBufferCapacity = 1024)
     private val stateFlow = MutableStateFlow<UpdateState?>(null)
     private val catchingUpFlow = MutableStateFlow(false)
+    private val caughtUpFlow = MutableStateFlow(false)
     private val channelsCatchingUpFlow = MutableStateFlow<Set<Long>>(emptySet())
     // pushes and answers both come on the receiving side, in the order they were received: an answer's updates are never
     // applied after a push that came behind it (journal 0219)
@@ -316,6 +317,13 @@ public class UpdatesManager(
      * `updates.getState` of a lost state; not channel differences and not the periodic state check
      */
     public val catchingUp: StateFlow<Boolean> = catchingUpFlow.asStateFlow()
+
+    /**
+     * true once this run fetched the account's difference (or the state of a lost one) and while no account-wide catch up
+     * is due or running; false before the first, during each later one, and after a log out or a new login until its state
+     * is fetched. unlike [catchingUp] false, it tells "caught up" from "not started yet"
+     */
+    public val caughtUp: StateFlow<Boolean> = caughtUpFlow.asStateFlow()
 
     /**
      * the channels whose `updates.getChannelDifference` fetches what they missed, running or waiting for its turn: a gap in
@@ -443,6 +451,7 @@ public class UpdatesManager(
         client.updateFollowers.decrementAndGet()
         started.coroutineContext.job.cancelAndJoin()
         catchingUpFlow.value = false
+        caughtUpFlow.value = false
         channelsCatchingUpFlow.value = emptySet()
         // the actor may have stopped after it applied updates and before it handed them on: the state covers them
         if (!known || !loggedIn || writeFailed || !handedOn()) return
@@ -626,6 +635,7 @@ public class UpdatesManager(
         needCheck = false
         dirty = false
         catchingUpFlow.value = false
+        caughtUpFlow.value = false
     }
 
     private fun restore(saved: UpdateState) {
@@ -703,7 +713,7 @@ public class UpdatesManager(
     }
 
     private suspend fun commonWork() {
-        catchingUpFlow.value = needState || needDifference
+        showCatchUp(needState || needDifference)
         try {
             when {
                 needState -> {
@@ -768,7 +778,18 @@ public class UpdatesManager(
             retryLater()
         } finally {
             // still behind (more to fetch, a retry after an error): the catch up goes on
-            catchingUpFlow.value = loggedIn && (needState || needDifference)
+            showCatchUp(loggedIn && (needState || needDifference))
+        }
+    }
+
+    // caughtUp goes false before catchingUp goes true and true after it went false, so no reader sees both true
+    private fun showCatchUp(running: Boolean) {
+        if (running) {
+            caughtUpFlow.value = false
+            catchingUpFlow.value = true
+        } else {
+            catchingUpFlow.value = false
+            caughtUpFlow.value = loggedIn && caughtUpOnce
         }
     }
 
