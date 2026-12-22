@@ -43,6 +43,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.math.BigInteger
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.SocketException
 import java.security.KeyPairGenerator
@@ -102,7 +103,8 @@ public class FakeTelegramServer(
 ) : AutoCloseable {
     private val random = SecureRandomSource()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val listener = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
+    @Volatile
+    private var listener = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
     @Volatile
     private var mediaListener = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
 
@@ -190,6 +192,9 @@ public class FakeTelegramServer(
     internal fun isRetiredMediaPort(port: Int): Boolean = retiredMediaListeners.any { it.localPort == port }
 
     private val connections = CopyOnWriteArrayList<ServerConnection>()
+
+    // every client socket from its accept until its handler ends, those still in the transport's first bytes included
+    private val sockets = ConcurrentHashMap.newKeySet<java.net.Socket>()
 
     /** client connections open now */
     public fun openConnections(): Int = connections.size
@@ -385,6 +390,7 @@ public class FakeTelegramServer(
                 } catch (_: SocketException) {
                     break
                 }
+                sockets += socket
                 acceptTimes += System.nanoTime() / 1_000_000
                 if (media) events += "media connection"
                 launch { handle(socket, media) }
@@ -392,12 +398,39 @@ public class FakeTelegramServer(
         }
     }
 
-    /** closes every open client connection (the server keeps listening) */
+    /**
+     * while true the dc's addresses (the media one too) refuse every connection, as a network that is gone: its listeners
+     * are closed, so a client's connect fails instead of reaching a socket that closes again, and they listen again on the
+     * same ports once it is false. the connections already open stay until [dropConnections]
+     */
+    @Volatile
+    public var refusing: Boolean = false
+        @Synchronized set(value) {
+            if (value == field) return
+            field = value
+            if (value) {
+                listener.close()
+                mediaListener.close()
+            } else {
+                listener = listen(listener.localPort)
+                mediaListener = listen(mediaListener.localPort)
+                accept(listener, media = false)
+                accept(mediaListener, media = true)
+            }
+        }
+
+    private fun listen(port: Int) = ServerSocket().apply {
+        reuseAddress = true
+        bind(InetSocketAddress(InetAddress.getLoopbackAddress(), port), 50)
+    }
+
+    /** closes every open client connection, also one whose first bytes did not come yet (the server keeps listening) */
     public fun dropConnections() {
         connections.forEach {
             it.closed = true
             it.transport.close()
         }
+        sockets.forEach { it.close() }
     }
 
     override fun close() {
@@ -409,6 +442,14 @@ public class FakeTelegramServer(
     }
 
     private suspend fun handle(socket: java.net.Socket, media: Boolean) {
+        try {
+            serve(socket, media)
+        } finally {
+            sockets -= socket
+        }
+    }
+
+    private suspend fun serve(socket: java.net.Socket, media: Boolean) {
         val transport = try {
             MtProtoTransport.accept(TcpConnection.wrap(socket), random)
         } catch (e: Exception) {

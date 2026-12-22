@@ -78,6 +78,8 @@ a handler replaces the built-in one for that method, so a test can also turn any
 
 there are more of these: `channelMessage`, `groupMessage`, `editMessage`, `deleteMessages`, `channelTooLong`, `tooLong` (a `differenceTooLong`, so the app sees `Resync`), and `push(updates)` to send any `Updates` object as it is, duplicates and odd orders included. `user(id)` and `channel(id)` give the users and channels the fake hands out, with the access hashes it accepts. what the client asked for is counted too: `stateRequests`, `differenceRequests` and `channelDifferenceRequests`, with when each came in `differenceTimes` and `channelDifferenceTimes`.
 
+to take the network away from a client, `cluster.cut()` drops every connection and refuses new ones (a connect fails) until `cluster.restore()`; calls made meanwhile wait and go out once it is back.
+
 ## two-step verification
 
 a cluster created with a `password` answers `SESSION_PASSWORD_NEEDED` to every sign in and checks the [srp](https://core.telegram.org/api/srp) proof of `checkPassword` like telegram does:

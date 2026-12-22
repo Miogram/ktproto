@@ -297,6 +297,19 @@ public class FakeCluster(
     /** the server of dc [id] */
     public fun dc(id: Int): FakeTelegramServer = servers[id - 1]
 
+    /** the network is gone: every dc refuses new connections (a connect fails) and closes its open ones until [restore] */
+    public fun cut() {
+        servers.forEach {
+            it.refusing = true
+            it.dropConnections()
+        }
+    }
+
+    /** the network is back after [cut]: the dcs accept connections again */
+    public fun restore() {
+        servers.forEach { it.refusing = false }
+    }
+
     /** client connections every dc accepted so far, closed ones included */
     public fun connectionsAccepted(): Int = servers.sumOf { it.connectionsAccepted() }
 

@@ -164,6 +164,25 @@ class TelegramClientTest {
     }
 
     @Test
+    fun aCallWaitsWhileTheNetworkIsCutAndGoesOutOnceItIsBack() = test { cluster ->
+        val client = TelegramClient(config(cluster))
+        client.connect()
+        client.invoke(GetNearestDc)
+        val accepted = cluster.connectionsAccepted()
+        cluster.cut()
+        // idle, with no call out: the client sees its connection go, and its attempts (a second apart) never make it ready
+        withTimeout(10_000) { client.state.first { it != ClientState.Ready } }
+        val readyAgain = async { withTimeoutOrNull(3_000) { client.state.first { it == ClientState.Ready } } }
+        val call = async { client.invoke(GetNearestDc) }
+        assertNull(readyAgain.await(), "ready while the network is cut")
+        assertTrue(call.isActive, "answered while every connection is refused")
+        assertEquals(accepted, cluster.connectionsAccepted(), "a connection accepted while the network is cut")
+        cluster.restore()
+        assertEquals(2, withTimeout(20_000) { call.await() }.thisDc)
+        client.close()
+    }
+
+    @Test
     fun disconnectDuringConnectFailsItAndAWaitingCallGoesOutAfterTheNextConnect() = test { cluster ->
         // a first connect without a stored config waits for help.getConfig, which the test holds up
         val client = TelegramClient(config(cluster))
