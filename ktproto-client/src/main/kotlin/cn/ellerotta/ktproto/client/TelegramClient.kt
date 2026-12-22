@@ -1198,7 +1198,9 @@ public class TelegramClient(public val config: ClientConfig) {
         dcSession.watcher = scope.launch {
             dcSession.session.sessionEvents.collect { event ->
                 when (event) {
-                    is SessionEvent.NewSession -> if (config.receiveUpdates && dcSession.dcId == homeDcId && !dcSession.gapCovered.getAndSet(false)) eventFlow.tryEmit(ClientEvent.UpdatesGap)
+                    // a file session carries no updates, so one the server starts anew lost none (journal 0272)
+                    is SessionEvent.NewSession ->
+                        if (config.receiveUpdates && dcSession.kind == Kind.Main && dcSession.dcId == homeDcId && !dcSession.gapCovered.getAndSet(false)) eventFlow.tryEmit(ClientEvent.UpdatesGap)
                     is SessionEvent.Connected -> if (dcSession.kind == Kind.Main && dcSession.dcId == homeDcId) resubscribe()
                     // not in this coroutine: dropping the key closes the session and stops its watcher
                     SessionEvent.AuthKeyInvalid -> scope.launch { resetKey(dcSession.dcId, dcSession.authKeyId) }

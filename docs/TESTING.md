@@ -506,7 +506,8 @@ simulated peer
   download still comes over the ipv4 media address. while every connection to dc 2's regular address is taken and lets
   nothing through (`LatencyProxy.blackholeNew`, a 1 s answer timeout) a download's file sessions never dial the media
   address (once "a file session of dc 2 waits for it before dialing" is logged, `accepted` stays 0 for 3 s); once the main session
-  gets an answer again the call and the download complete (journal 0216)
+  gets an answer again the call and the download complete (journal 0216). a download over sessions of its own is no `UpdatesGap`, a
+  main connection dropped after it is (journal 0272)
 - `ReconnectTimingTest` over `LatencyProxy` (a tcp proxy adding 50 ms each way, its connects
   local, `blackhole` lets nothing through without closing) with the default `SessionConfig`,
   printing `reconnect timing:` lines into the test's system out and asserting the way back each took, not its time: a

@@ -326,7 +326,8 @@ source: https://core.telegram.org/mtproto/service_messages#deferred-connection-c
 - `TelegramClient`, for the main session of the home dc while logged in: `Connected` emits
   `ClientEvent.UpdatesGap`; `UpdatesManager` answers with `updates.getDifference`, and without a
   started `UpdatesManager` the client calls `updates.getState` itself (one at a time: one in
-  flight is sent again on the next connection). file sessions carry only file transfers, which
+  flight is sent again on the next connection). its `NewSession` is an `UpdatesGap` too, a file
+  session's is not (journal 0272): file sessions carry only file transfers, which
   the page leaves out ("except for connections needed for downloading / uploading files"); the
   key exchange of the next temporary key on its own connection is no api call, and the binding
   on it comes only after the session moved there

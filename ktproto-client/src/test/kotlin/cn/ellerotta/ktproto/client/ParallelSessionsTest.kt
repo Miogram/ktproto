@@ -171,6 +171,36 @@ class ParallelSessionsTest {
     }
 
     @Test
+    fun aFileSessionTheServerStartsIsNoGapInTheUpdates() = runBlocking {
+        // journal 0272: every file session of the home dc asked for the account's difference again, 29 of the 33 asked in ten
+        // minutes of an app's log, though no update ever comes over one
+        FakeCluster().use { cluster ->
+            withTimeout(90_000) {
+                val dc = cluster.dc(2)
+                val client = TelegramClient(config(cluster, InMemorySessionStorage()))
+                val gaps = AtomicInteger()
+                val watch = launch(start = CoroutineStart.UNDISPATCHED) { client.events.collect { if (it == ClientEvent.UpdatesGap) gaps.incrementAndGet() } }
+                client.connect()
+                client.login()
+                delay(300)
+                val before = gaps.get()
+                val started = dc.events.count { it == "new_session_created" }
+                client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).toList()
+                delay(300)
+                assertTrue(dc.events.count { it == "new_session_created" } > started, "the download has sessions of its own")
+                assertEquals(before, gaps.get(), "the updates were taken for lost")
+                // the main session's new one still is a gap
+                dc.dropConnections()
+                client.invoke(GetUsers(listOf(InputUserSelf)))
+                delay(300)
+                assertTrue(gaps.get() > before)
+                watch.cancel()
+                client.close()
+            }
+        }
+    }
+
+    @Test
     fun fileSessionsTakeTheIpVersionOfTheMainConnectionAndFollowIt() = runBlocking {
         FakeCluster().use { cluster ->
             val dc = cluster.dc(2)
