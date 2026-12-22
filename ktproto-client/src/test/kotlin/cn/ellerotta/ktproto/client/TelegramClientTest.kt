@@ -14,7 +14,9 @@ import cn.ellerotta.ktproto.api.types.NearestDc
 import cn.ellerotta.ktproto.api.types.TypeUpdates
 import cn.ellerotta.ktproto.api.types.UpdatesTooLong
 import cn.ellerotta.ktproto.api.types.User
+import cn.ellerotta.ktproto.api.types.auth.LoggedOut
 import cn.ellerotta.ktproto.api.types.auth.SentCode
+import cn.ellerotta.ktproto.api.types.auth.SentCodeSuccess
 import cn.ellerotta.ktproto.session.AuthKeyExchangeException
 import cn.ellerotta.ktproto.session.FloodWaitException
 import cn.ellerotta.ktproto.session.MtProtoException
@@ -911,6 +913,35 @@ class TelegramClientTest {
         val other = client.login("9996625678")
         assertEquals(other.id, (client.invokeOn(1, self).single() as User).id)
         client.close()
+    }
+
+    @Test
+    fun aFutureAuthTokenLogsInWithoutACode() = test { cluster ->
+        cluster.futureAuthTokens = true
+        val storage = InMemorySessionStorage()
+        val client = TelegramClient(config(cluster, storage))
+        client.connect()
+        val changes = CopyOnWriteArrayList<Long?>()
+        val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+            client.events.collect { if (it is ClientEvent.AuthorizationChanged) changes += it.userId }
+        }
+        val phone = "9996611234" // dc 1, not the default one
+        val user = client.login(phone)
+        val token = assertNotNull(assertIs<LoggedOut>(client.invoke(LogOut)).futureAuthToken)
+        assertNull(client.userId)
+        fun ask(vararg tokens: ByteArray) = SendCode(phone, client.config.apiId, client.config.apiHash, CodeSettings(logoutTokens = tokens.toList()))
+        assertIs<SentCode>(client.invoke(ask("another".encodeToByteArray())))
+        assertNull(client.userId)
+        assertIs<SentCodeSuccess>(client.invoke(ask(token)))
+        assertEquals(user.id, client.userId)
+        assertEquals(user.id, (client.invoke(GetUsers(listOf(InputUserSelf))).single() as User).id)
+        withTimeout(10_000) { while (changes.size < 3) delay(20) }
+        assertEquals(listOf<Long?>(user.id, null, user.id), changes.toList())
+        client.close()
+        // the login is the stored one: the next client goes on with it
+        val stored = assertNotNull(storage.load())
+        assertEquals(user.id to 1, stored.userId to stored.homeDcId)
+        watcher.cancel()
     }
 
     @Test

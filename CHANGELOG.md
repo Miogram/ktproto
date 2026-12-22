@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- client: an `auth.sendCode` that logs in at once because it carried a `future_auth_token` (`auth.sentCodeSuccess`) records the login like `auth.signIn`: the user is stored and `ClientEvent.AuthorizationChanged` comes; before, the client did not know it was logged in (journal 0274)
 - client: a file session of the home dc that the server starts is no `ClientEvent.UpdatesGap` any more: no update comes over one, yet each of the up to eight download sessions a screen of media opens had `UpdatesManager` ask for `updates.getDifference` (and the open channel's) again (journal 0272)
 - client: `UpdatesManager` no longer saves a state past updates it has not handed on: the state of the last answer of a catch up (a final `updates.difference`) went to the writer before that answer's messages, so a process killed while a durable consumer wrote them resumed past them, and `close` saved the state of updates applied but not handed on yet. every save now hands on what is pending first, and `close` saves nothing while anything is (journal 0269)
 - client: `UpdatesManager` delivers an own delete: the `messages.affectedMessages` answer to `messages.deleteMessages` and `channels.deleteMessages` becomes the `updateDeleteMessages` or `updateDeleteChannelMessages` of the request's ids with the answer's pts and pts_count (0 too), checked in its box like any update, since telegram sends the session that deleted nothing else and an app's database kept the messages (journal 0269)
@@ -17,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- testing: `FakeCluster.futureAuthTokens`, a logout that hands out a `future_auth_token` and an `auth.sendCode` that takes it back (journal 0274)
 - client: `UpdatesManager.caughtUp`, true once this run fetched the account's difference and while no account-wide catch up is due or running, so an app tells "caught up" from "not started yet", which `catchingUp` false does not (journal 0269)
 - testing: `FakeCluster.cut()` and `restore()`, a network that is gone and back: every dc drops its connections and closes its listeners (`FakeTelegramServer.refusing`), so a connect fails, until it is restored on the same ports; a client really loses its connection instead of getting refused calls (journal 0271)
 - client: `TelegramClient.timeOffsetMillis`, how far telegram's clock is ahead of the device's (the home dc main session's, the last one known while there is none, 0 before the first), for times an app shows or compares with telegram's dates; session: `MtProtoSession.timeOffsetMillis`. testing: `FakeTelegramServer.clockOffsetSeconds` moves the fake's whole clock (msg_ids, key exchanges, salts, temporary keys), not only `help.getConfig` (journal 0270)

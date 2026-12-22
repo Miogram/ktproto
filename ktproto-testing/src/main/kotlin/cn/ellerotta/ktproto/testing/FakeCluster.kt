@@ -34,6 +34,7 @@ import cn.ellerotta.ktproto.api.types.auth.LoginToken
 import cn.ellerotta.ktproto.api.types.auth.LoginTokenMigrateTo
 import cn.ellerotta.ktproto.api.types.auth.LoginTokenSuccess
 import cn.ellerotta.ktproto.api.types.auth.SentCode
+import cn.ellerotta.ktproto.api.types.auth.SentCodeSuccess
 import cn.ellerotta.ktproto.api.types.auth.SentCodeTypeApp
 import cn.ellerotta.ktproto.api.types.storage.FilePartial
 import cn.ellerotta.ktproto.api.types.upload.File
@@ -273,6 +274,15 @@ public class FakeCluster(
         (0 until parts).forEach { out.write(stored.getValue(it)) }
         return out.toByteArray()
     }
+
+    /**
+     * whether `auth.logOut` hands out a `future_auth_token`; the user's next `auth.sendCode` with it in `logout_tokens` logs in
+     * without a code (`auth.sentCodeSuccess`), or asks for the password alone, and uses the token up
+     * (https://core.telegram.org/api/auth#future-auth-tokens)
+     */
+    @Volatile public var futureAuthTokens: Boolean = false
+
+    private val futureTokens = ConcurrentHashMap<String, Long>() // token -> user id
     private val exportTokens = ConcurrentHashMap<String, Long>()
     private val waitingForPassword = ConcurrentHashMap<Long, Long>() // auth key id -> user id
     private val srpSessions = ConcurrentHashMap<Long, BigInteger>() // srp_id -> b
@@ -346,6 +356,15 @@ public class FakeCluster(
             val call = SendCode.decode(request)
             val dc = phoneDc(call.phoneNumber) ?: return@on FakeAnswer.Error(400, "PHONE_NUMBER_INVALID")
             if (dc != server.dcId) return@on FakeAnswer.Error(303, "PHONE_MIGRATE_$dc")
+            val userId = call.phoneNumber.takeLast(4).toLong() + 1000
+            if (call.settings.logoutTokens.orEmpty().any { futureTokens.remove(it.decodeToString(), userId) }) {
+                if (password != null) {
+                    waitingForPassword[authKeyId] = userId
+                    return@on FakeAnswer.Error(401, "SESSION_PASSWORD_NEEDED")
+                }
+                authorize(authKeyId, userId)
+                return@on FakeAnswer.Result(SentCodeSuccess(Authorization(user = fakeUser(userId, call.phoneNumber))))
+            }
             FakeAnswer.Result(SentCode(type = SentCodeTypeApp(length = 5), phoneCodeHash = "hash-${call.phoneNumber}"))
         }
         rpc.on(SignIn.CONSTRUCTOR_ID) { request ->
@@ -422,8 +441,9 @@ public class FakeCluster(
             FakeAnswer.Result(Authorization(user = fakeUser(userId, "")))
         }
         rpc.on(LogOut.CONSTRUCTOR_ID) {
-            authorizedKeys.remove(authKeyId)
-            FakeAnswer.Result(LoggedOut())
+            val userId = authorizedKeys.remove(authKeyId)
+            val token = if (futureAuthTokens && userId != null) "future-${Random.nextLong()}".also { futureTokens[it] = userId } else null
+            FakeAnswer.Result(LoggedOut(futureAuthToken = token?.encodeToByteArray()))
         }
         rpc.on(ExportLoginToken.CONSTRUCTOR_ID) {
             val accepted = loginTokens.lastOrNull { it.authKeyId == authKeyId && it.userId != null }

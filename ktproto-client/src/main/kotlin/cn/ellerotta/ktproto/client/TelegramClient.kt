@@ -14,6 +14,7 @@ import cn.ellerotta.ktproto.api.types.Config
 import cn.ellerotta.ktproto.api.types.DcOption
 import cn.ellerotta.ktproto.api.types.User
 import cn.ellerotta.ktproto.api.types.auth.Authorization
+import cn.ellerotta.ktproto.api.types.auth.SentCodeSuccess
 import cn.ellerotta.ktproto.crypto.AuthKey
 import cn.ellerotta.ktproto.crypto.SecureRandomSource
 import cn.ellerotta.ktproto.crypto.loadNativeCrypto
@@ -679,6 +680,8 @@ public class TelegramClient(public val config: ClientConfig) {
     private suspend fun afterCall(dcId: Int, function: TlFunction<*>, result: Any?) {
         when {
             result is Authorization -> authorized(dcId, result)
+            // a future auth token given back with the phone number logs in at once (https://core.telegram.org/api/auth#future-auth-tokens)
+            result is SentCodeSuccess -> (result.authorization as? Authorization)?.let { authorized(dcId, it) }
             function is LogOut -> loggedOut(user = null, dropHomeKey = false)
         }
     }

@@ -535,7 +535,8 @@ simulated peer
   after the handshake and an answer of a home dc whose clock runs 90 s ahead (`FakeTelegramServer.clockOffsetSeconds`),
   kept after a `disconnect` (journal 0270); an idle client leaving `Ready` once the network is cut (`FakeCluster.cut`)
   and not `Ready` again for 3 s of attempts, a call made meanwhile waiting, no connection accepted, and the call answered
-  once it is back (`restore`, journal 0271); connect and config, a dead first address
+  once it is back (`restore`, journal 0271); a logout's `future_auth_token` given back with `auth.sendCode` logging in without
+  a code and stored for the next client, an unknown one getting a code (`FakeCluster.futureAuthTokens`, journal 0274); connect and config, a dead first address
   (192.0.2.1) leaving the next one dialed before its 5 s connect timeout ran out (`FakeTelegramServer.acceptTimes`), an
   expiring config (`configSeconds = 1`) fetched again without any call, nothing while
   disconnected, again after the next `connect`, a lifetime of a second to a day whatever `expires`
