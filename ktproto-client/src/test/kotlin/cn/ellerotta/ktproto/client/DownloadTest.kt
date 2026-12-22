@@ -729,7 +729,7 @@ class DownloadTest {
     @Test
     fun aBigRedirectedFileComesFromTheCdnInLargeCheckedParts() = test(fileSize = BIG_FILE) { cluster, client ->
         val cdn = cluster.enableCdn()
-        // 1 mb parts from the first one on, so large parts do not wait for the pace to judge the link fast enough
+        // 1 mb parts once the first part came: large parts do not wait for half a second of them to judge the link fast enough
         client.setTransferOptions(TransferOptions(unthrottled = true))
         val size = cluster.fileBytes.size.toLong()
         val parts = client.downloadFile(location, dcId = 2, size = size).toList()
@@ -1030,10 +1030,12 @@ class DownloadTest {
         // the caller's parallel does not hold an unthrottled download back
         val parts = client.downloadFile(location, dcId = 2, size = size, parallel = 2).toList()
         assertContentEquals(cluster.fileBytes, parts.assembled())
-        // 1 mb parts from the first request on, also once the pace of the fast link is judged, each within the rules of
-        // upload.getFile
-        assertEquals(setOf(MAX_DOWNLOAD_PART_SIZE), cluster.downloadedLimits.toSet())
-        assertEquals(List(cluster.downloadedOffsets.size) { it.toLong() * MAX_DOWNLOAD_PART_SIZE }, cluster.downloadedOffsets.sorted())
+        // small parts first, so the beginning of the file is there at once, 1 mb ones as soon as the link proved fast, each
+        // within the rules of upload.getFile
+        val asked = parts.dropLast(1)
+        assertEquals(DOWNLOAD_PART_SIZE, asked.first().bytes.size)
+        assertTrue(asked.all { it.offset % it.bytes.size == 0L }, "a part off its boundary")
+        assertTrue(asked.filter { it.offset >= 8L * MAX_DOWNLOAD_PART_SIZE }.all { it.bytes.size == MAX_DOWNLOAD_PART_SIZE }, "parts under 1 mb past 8 mb")
         // once the first answers told how fast the dc's answers come, eight download sessions answered at once (the fake server
         // answers one call of a connection at a time), and more parts in flight than a throttled download's eight
         assertEquals(UNTHROTTLED_FILE_SESSIONS, cluster.downloadSessions.size)
@@ -1046,12 +1048,14 @@ class DownloadTest {
         client.setTransferOptions(TransferOptions(unthrottled = true))
         val size = cluster.fileBytes.size.toLong()
         val mb = 1024L * 1024
-        // resumed at 1.5 mb: a 512 kb part up to the next 1 mb boundary, so no part crosses one (the fake server refuses
-        // such a range like telegram), then 1 mb parts
+        // resumed at 1.5 mb: small parts first, then each from the next boundary of its size, so none crosses a 1 mb one (the
+        // fake server refuses such a range like telegram), 1 mb parts at the end
         val resumed = client.downloadFile(location, dcId = 2, size = size, offset = 3 * mb / 2).toList()
         assertContentEquals(cluster.fileBytes.copyOfRange((3 * mb / 2).toInt(), size.toInt()), resumed.assembled())
-        assertEquals(listOf(3 * mb / 2) + (2L..12L).map { it * mb }, cluster.downloadedOffsets.sorted())
-        assertEquals(listOf(LARGE_DOWNLOAD_PART_SIZE) + List(11) { MAX_DOWNLOAD_PART_SIZE }, cluster.downloadedLimits.sorted())
+        val asked = cluster.downloadedOffsets.zip(cluster.downloadedLimits)
+        assertTrue(asked.all { (at, limit) -> at % limit == 0L }, "$asked")
+        assertEquals(DOWNLOAD_PART_SIZE, asked.minBy { it.first }.second)
+        assertEquals(MAX_DOWNLOAD_PART_SIZE, asked.maxBy { it.first }.second)
         // without a size the parts still go one at a time, 1 mb each, until the short one
         cluster.downloadedLimits.clear()
         val unknown = client.downloadFile(location, dcId = 2).toList()
@@ -1065,18 +1069,34 @@ class DownloadTest {
     }
 
     @Test
-    fun anUnthrottledPaceStartsAtTheLargestPartAndASlowLinkTakesItDown() {
-        val pace = DownloadPace(now = { 0L }, unthrottled = true)
-        assertEquals(MAX_DOWNLOAD_PART_SIZE, pace.partSize)
-        assertEquals(DOWNLOAD_PART_SIZE, pace.limitAt(DOWNLOAD_PART_SIZE.toLong()))
-        assertEquals(MAX_DOWNLOAD_PART_SIZE, pace.limitAt(4L * MAX_DOWNLOAD_PART_SIZE))
-        // a first part of 1 mb in 0.3 s keeps it
-        pace.arrived(MAX_DOWNLOAD_PART_SIZE, inFlight = 1024L * 1024, latency = 300_000_000L)
-        assertEquals(MAX_DOWNLOAD_PART_SIZE, pace.partSize)
-        // one in 5 s, a 2 mbit/s vpn, takes it down to the small parts from that first part on
-        val slow = DownloadPace(now = { 0L }, unthrottled = true)
-        slow.arrived(MAX_DOWNLOAD_PART_SIZE, inFlight = 1024L * 1024, latency = 5_000_000_000L)
-        assertEquals(DOWNLOAD_PART_SIZE, slow.partSize)
+    fun anUnthrottledPaceGrowsWithWhatEachPartAloneShows() {
+        val ms = 1_000_000L
+        val asked = 16L * DOWNLOAD_PART_SIZE
+        // 128 kb after 50 ms: the link carries 2.5 mb/s at least, 1 mb parts at once
+        val fast = DownloadPace(now = { 0L }, alone = true)
+        assertEquals(DOWNLOAD_PART_SIZE, fast.partSize)
+        fast.arrived(DOWNLOAD_PART_SIZE, inFlight = asked, latency = 50 * ms)
+        assertEquals(MAX_DOWNLOAD_PART_SIZE, fast.partSize)
+        // the parts that waited for their place took longer and say nothing against it
+        fast.arrived(DOWNLOAD_PART_SIZE, inFlight = asked, latency = 900 * ms)
+        assertEquals(MAX_DOWNLOAD_PART_SIZE, fast.partSize)
+        // 128 kb after 0.6 s, a 2 mbit/s vpn, with fourteen parts still waiting for their place: small parts, though the bytes
+        // asked for over that time look like 3 mb/s
+        var now = 0L
+        val slow = DownloadPace(now = { now }, alone = true)
+        repeat(8) {
+            slow.arrived(DOWNLOAD_PART_SIZE, inFlight = asked, latency = 600 * ms)
+            assertEquals(DOWNLOAD_PART_SIZE, slow.partSize)
+            now += 520 * ms
+        }
+        // a far but fast dc, a 0.3 s round trip: half a second of parts tells
+        now = 0L
+        val far = DownloadPace(now = { now }, alone = true)
+        repeat(3) {
+            repeat(8) { far.arrived(DOWNLOAD_PART_SIZE, inFlight = asked, latency = 300 * ms) }
+            now += 300 * ms
+        }
+        assertEquals(MAX_DOWNLOAD_PART_SIZE, far.partSize)
     }
 
     @Test

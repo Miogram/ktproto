@@ -15,6 +15,7 @@ import cn.ellerotta.ktproto.testing.FakeCluster
 import cn.ellerotta.ktproto.testing.FakeServerKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -144,10 +145,28 @@ class TransferSpeedTest {
         val millis = (System.nanoTime() - started) / 1_000_000
         report("unthrottled download", size, millis)
         assertEquals(size, received)
-        // 16 parts of 1 mb from the first part on, over eight sessions
+        // 16 parts over eight sessions, of 1 mb once half a second of them told the link is fast: 8 mb of the 50
         assertEquals(UNTHROTTLED_PARALLEL_DOWNLOADS, inFlight, "parts in flight")
-        assertEquals(setOf(MAX_DOWNLOAD_PART_SIZE), sizes.dropLast(1).toSet())
+        assertTrue(sizes.dropLast(1).takeLast(42).all { it == MAX_DOWNLOAD_PART_SIZE }, "parts under 1 mb late in the file: $sizes")
         assertEquals(UNTHROTTLED_FILE_SESSIONS, cluster.downloadSessions.size, "download sessions")
+    }
+
+    @Test
+    fun aSongOverABadLinkBeginsAfterASmallPartWithoutSpeedLimitsToo() = test(fileSize = 6 * MB, oneWayMillis = 100) { cluster, client, proxies ->
+        // a tester's song without the speed limits: its first call asked for 1 mb, which took 45 s of a link of 23 kb/s, and
+        // nothing played until it was there. the link's pace is known from the pictures before it
+        client.setTransferOptions(TransferOptions(unthrottled = true))
+        proxies.forEach { it.downBytesPerSecond = BAD_DOWNLINK_BYTES_PER_SECOND }
+        cluster.extraFiles[4_000L] = Random(17).nextBytes(PICTURE_BYTES)
+        client.downloadFile(InputDocumentFileLocation(4_000L, 1, byteArrayOf(), ""), dcId = 2, size = PICTURE_BYTES.toLong()).collect {}
+        val started = System.nanoTime()
+        val first = client.downloadFile(location, dcId = 2, size = cluster.fileBytes.size.toLong()).first()
+        val millis = (System.nanoTime() - started) / 1_000_000
+        println("transfer speed: the first part of a song at ${BAD_DOWNLINK_BYTES_PER_SECOND / 1024} KB/s after $millis ms")
+        assertEquals(0L, first.offset)
+        assertEquals(DOWNLOAD_PART_SIZE, first.bytes.size)
+        // two parts share the link at most: 256 kb of it, not 1 mb
+        assertTrue(millis < 256L * 1024 * 1_000 / BAD_DOWNLINK_BYTES_PER_SECOND + 1_500, "$millis ms")
     }
 
     @Test
@@ -235,7 +254,8 @@ class TransferSpeedTest {
     @Test
     fun aPictureAskedForWhileABigFileDownloadsWithoutSpeedLimitsComesFirstToo() {
         val times = picturesBehindABigFile(unthrottled = true)
-        assertTrue(times.first() < 2_500, "the first picture took ${times.first()} ms, all four ${times.last()} ms")
+        // up to three parts of the file are on the link before them, half a second each
+        assertTrue(times.first() < 3_000, "the first picture took ${times.first()} ms, all four ${times.last()} ms")
         assertTrue(times.last() < 4_000, "the four pictures took ${times.last()} ms")
     }
 
@@ -330,6 +350,7 @@ class TransferSpeedTest {
         const val SLOW_DOWNLINK_BYTES_PER_SECOND = 4_000_000L / 8
         const val FLOOD_ABOVE = 8
         const val VPN_DOWNLINK_BYTES_PER_SECOND = 2_000_000L / 8
+        const val BAD_DOWNLINK_BYTES_PER_SECOND = 64L * 1024
         const val PICTURE_BYTES = 80_000
     }
 }

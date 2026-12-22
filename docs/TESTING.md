@@ -718,23 +718,27 @@ simulated peer
   each way, half a second per part as on the owner's phone: byte for byte, every part within the
   `upload.getFile` rules, the download with all 8 parts in flight (`FilePart.inFlight`) and 1 mb parts from 8 mb on,
   the upload in 128 kb parts with 63 or more others in flight (`Upload.Progress.inFlight`) over four sessions
-  (`FakeCluster.uploadSessions`); unthrottled (`TransferOptions`, journal 0215) the download keeps 16 parts in flight,
-  1 mb each, over eight sessions. the times are printed (4.4 s down and 3.8 s up, 8.1 s and 14.1 s before journal 0196).
+  (`FakeCluster.uploadSessions`); unthrottled (`TransferOptions`, journal 0215) the download keeps 16 parts in flight
+  over eight sessions, of 1 mb past the first 8 mb (journal 0273). the times are printed (4.4 s down and 3.8 s up, 8.1 s
+  and 14.1 s before journal 0196).
   an album behind files fetched ahead (journal 0250): at 200 ms and 4 mbit/s, against a dc that answers `FLOOD_WAIT_2`
   past 8 calls in flight (`FakeCluster.floodGetFileAbove`, counted until the reckoned downlink of
   `downloadBytesPerSecond` delivered the answer, then to every call until the wait is over), five files of 7.2 mb fetched
   ahead and then an album of four sizes (380 kb): with the five low the album's first photo comes within 1.5 s and all
   four within 3 s; with them normal at most a window of flood waits (12)
   pictures behind a big file (journal 0254): at a 100 ms round trip and 2 mbit/s, a 12 mb file downloading for 5 s, then
-  four pictures of 80 kb as `DownloadPriority.High`: the first within 2.5 s and all four within 4 s, with the speed limits
-  on and off (`TransferOptions.unthrottled`; 1.9 s and 2.9 s on, 1.1 s and 2.2 s off); on the code before 4.7 s to the first, and none within 20 s unthrottled
-- unthrottled transfers (journal 0215): `DownloadTest` asks a 30 mb file with `parallel = 2` in 1 mb parts only, from the
-  first request, over eight download sessions answered at once once the dc's first answers told its rate (journal 0254),
-  with more than 8 parts in flight; resumed at 1.5 mb one 512 kb part then
-  1 mb ones (the fake server refuses a range across a 1 mb boundary); without a size 1 mb parts one at a time; switched
-  back, 128 kb parts first again; an unthrottled `DownloadPace` starts at 1 mb, stays there after a first part of 1 mb in
-  0.3 s and goes down to 128 kb after one in 5 s; a file fetched ahead asks for 128 kb parts only (journal 0254). `UploadTest` sends 21
-  parts of 512 kb (only the last shorter) over eight upload sessions with `parallel = 1`
+  four pictures of 80 kb as `DownloadPriority.High`: the first within 2.5 s and all four within 4 s (1.8 s and 2.4 to 2.9 s),
+  the first within 3 s with the speed limits off (`TransferOptions.unthrottled`; 2.4 s and 2.9 s, journal 0273); on the code
+  before 4.7 s to the first, and none within 20 s unthrottled
+- unthrottled transfers (journal 0215): `DownloadTest` asks a 30 mb file with `parallel = 2` in small parts first and in
+  1 mb ones past 8 mb, over eight download sessions answered at once once the dc's first answers told its rate (journal
+  0254), with more than 8 parts in flight; resumed at 1.5 mb small parts, then 1 mb ones (the fake server refuses a range
+  across a 1 mb boundary); without a size 1 mb parts one at a time; switched back, 128 kb parts first again; a
+  `DownloadPace` judging each part alone takes 1 mb after 128 kb in 50 ms and keeps it when later parts waited longer, stays
+  at 128 kb for parts of 0.6 s whatever else was asked for, and takes 1 mb after half a second of parts 0.3 s away; a file
+  fetched ahead asks for 128 kb parts only (journal 0254). `UploadTest` sends 21 parts of 512 kb (only the last shorter)
+  over eight upload sessions with `parallel = 1`. `TransferSpeedTest` (journal 0273): over a link of 64 kb/s that a picture
+  was measured on, the first part of a 6 mb song is 128 kb and there within 5.5 s (16 s for the 1 mb one of before)
 - a stopped download's part (journal 0254): a 400 kb file's one call held on the server, the download cancelled: a 100 kb
   file asked for next has not come after 500 ms, while the held answer is out, and comes within 3 s once it came
 - `WebProxyTest` (journal 0264), the tunnel over `FakeWebProxyRelay` and `FakeMtProxy` in front of `FakeCluster`: a

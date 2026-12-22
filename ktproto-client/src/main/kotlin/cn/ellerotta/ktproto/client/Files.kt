@@ -93,9 +93,9 @@ internal const val EARLY_PACE_SIZE: Long = 4L * 1024 * 1024
  * [MtProtoException]. parts are emitted in file order either way; the parts asked for and not yet
  * emitted stay within one and a half times [parallel] parts of 1 mb, so a slow part holds up the
  * parts after it only once that much arrived past it. with [TransferOptions.unthrottled] (see [setTransferOptions]) the
- * download asks for the largest part its offset allows (1 mb from the first 1 mb boundary on) also without [size], judges the
- * pace from its first part on only to go down on a slow link, and keeps [UNTHROTTLED_PARALLEL_DOWNLOADS] parts in flight over
- * eight download sessions instead of [parallel] over four. the download starts at
+ * download takes the larger parts from the first part a fast link answered on, whatever its size, and keeps
+ * [UNTHROTTLED_PARALLEL_DOWNLOADS] parts in flight over eight download sessions instead of [parallel] over four; without
+ * [size] it asks for 1 mb parts from the first one, smaller ones only once the link proved slow. the download starts at
  * [offset] (to resume or seek): requests start at the [DOWNLOAD_PART_SIZE] boundary below it and
  * the first part is cut to begin exactly at [offset]. a part that fails with a server error
  * (-503 `Timeout`, 5xx) or a transport error is asked for again with a growing delay (up to
@@ -168,7 +168,13 @@ public fun TelegramClient.downloadFile(
             // the end of the parts emitted so far
             val emitted = MutableStateFlow(first)
             val parts = Channel<RequestedPart>(Channel.UNLIMITED)
-            val pace = DownloadPace(early = size != null && size >= EARLY_PACE_SIZE, unthrottled = options.unthrottled)
+            val pace = when {
+                !options.unthrottled -> DownloadPace(early = size != null && size >= EARLY_PACE_SIZE)
+                // one part at a time: what it brings is all that is on the way
+                size == null -> DownloadPace(early = true, start = MAX_DOWNLOAD_PART_SIZE)
+                // its sixteen parts wait for a place on a slow link, so the bytes asked for would make it look fast
+                else -> DownloadPace(alone = true)
+            }
             val sessions = downloadSessions.take(options.fileSessions)
             // the sessions' parts of every download from the dc: a photo of one part goes to the least busy one, not the first
             val lanes = fileWindows.of(dcId ?: homeDcId).lanes
@@ -265,17 +271,22 @@ internal class Lanes(count: Int) {
  * size that follows from it: [DOWNLOAD_PART_SIZE], [LARGE_DOWNLOAD_PART_SIZE] from [FAST_DOWNLOAD_BYTES_PER_SECOND],
  * [MAX_DOWNLOAD_PART_SIZE] from [FASTER_DOWNLOAD_BYTES_PER_SECOND], back a size below a quarter of the rate that
  * brought it. until the arrivals span [MIN_PACE_SPAN_NANOS] an [early] pace takes the bytes in flight over the time a
- * part took (little's law), so a fast link gets large parts after one round trip instead of half a second of small ones.
- * an [unthrottled] pace starts at [MAX_DOWNLOAD_PART_SIZE] and judges the rate from its first part on, so a slow link takes it
- * down like any other: a 1 mb part is 4 s of a 2 mbit/s link that every picture asked for meanwhile waits behind
+ * part took (little's law), so a fast link gets large parts after one round trip instead of half a second of small ones,
+ * and one judging each part [alone] takes that part's bytes over its time: the link carries at least that, so until then the
+ * size only grows. it begins at [start]: a small first part is there in seconds where 1 mb took 45 s of a bad link (journal 0273)
  */
-internal class DownloadPace(private val early: Boolean = false, private val now: () -> Long = System::nanoTime, private val unthrottled: Boolean = false) {
+internal class DownloadPace(
+    private val early: Boolean = false,
+    private val now: () -> Long = System::nanoTime,
+    private val alone: Boolean = false,
+    start: Int = DOWNLOAD_PART_SIZE,
+) {
     private val times = ArrayDeque<Long>()
     private val sizes = ArrayDeque<Int>()
     private var bytes = 0L
 
     /** the size the download asks its parts in */
-    @Volatile var partSize: Int = if (unthrottled) MAX_DOWNLOAD_PART_SIZE else DOWNLOAD_PART_SIZE
+    @Volatile var partSize: Int = start
         private set
 
     /** the part to ask for at [offset]: the largest size up to [partSize] that [offset] is a multiple of, so it stays in one 1 mb chunk */
@@ -283,7 +294,6 @@ internal class DownloadPace(private val early: Boolean = false, private val now:
 
     /** a part of [size] bytes arrived [latency] ns after it was asked for, with [inFlight] bytes of the file on their way, its own included */
     @Synchronized fun arrived(size: Int, inFlight: Long = 0, latency: Long = 0) {
-        // an unthrottled pace never goes past the largest part it starts at, and judges from its first part on
         val at = now()
         times.addLast(at)
         sizes.addLast(size)
@@ -293,13 +303,15 @@ internal class DownloadPace(private val early: Boolean = false, private val now:
             bytes -= sizes.removeFirst()
         }
         val span = at - times.first()
+        var tier = PART_SIZES.indexOf(partSize)
         val rate = when {
             // the bytes that arrived after the first arrival of the window, over the time since it
             span >= MIN_PACE_SPAN_NANOS -> (bytes - sizes.first()) * 1_000_000_000L / span
-            (early || unthrottled) && latency > 0 -> inFlight * 1_000_000_000L / latency
+            latency <= 0 -> return
+            early -> inFlight * 1_000_000_000L / latency
+            alone -> maxOf(size * 1_000_000_000L / latency, TIER_RATES[tier])
             else -> return
         }
-        var tier = PART_SIZES.indexOf(partSize)
         while (tier + 1 < PART_SIZES.size && rate >= TIER_RATES[tier + 1]) tier++
         while (tier > 0 && rate < TIER_RATES[tier] / 4) tier--
         partSize = PART_SIZES[tier]
