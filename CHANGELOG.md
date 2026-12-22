@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- client: `parseTelegramLink` reads `tg://openmessage` links, a chat the user has by its bare id, as `TelegramLink.OpenChat` (journal 0275)
 - testing: `FakeCluster.futureAuthTokens`, a logout that hands out a `future_auth_token` and an `auth.sendCode` that takes it back (journal 0274)
 - client: `UpdatesManager.caughtUp`, true once this run fetched the account's difference and while no account-wide catch up is due or running, so an app tells "caught up" from "not started yet", which `catchingUp` false does not (journal 0269)
 - testing: `FakeCluster.cut()` and `restore()`, a network that is gone and back: every dc drops its connections and closes its listeners (`FakeTelegramServer.refusing`), so a connect fails, until it is restored on the same ports; a client really loses its connection instead of getting refused calls (journal 0271)

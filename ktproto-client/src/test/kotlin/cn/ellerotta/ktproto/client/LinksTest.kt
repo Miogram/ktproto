@@ -89,6 +89,11 @@ class LinksTest {
         "tg://resolve?domain=durov&post=42&thread=7&comment=9" to TelegramLink.Message(public, 42, thread = 7, comment = 9),
         "tg://privatepost?channel=1234567890&post=42&single" to
             TelegramLink.Message(ChatRef.Private(1234567890), 42, single = true),
+        // chats by their ids, as telegram android takes them
+        "tg://openmessage?user_id=1234567&message_id=42" to TelegramLink.OpenChat(1234567, user = true, messageId = 42),
+        "tg:openmessage?chat_id=1234567890" to TelegramLink.OpenChat(1234567890, user = false),
+        "tg://openmessage?chat_id=1234567890&message_id=x&account_user_id=7654321" to
+            TelegramLink.OpenChat(1234567890, user = false, account = 7654321),
         // share
         "t.me/share?url=https%3A%2F%2Fexample.com%2F%3Fa%3D1&text=look+here" to
             TelegramLink.Share("https://example.com/?a=1", "look here"),
@@ -283,6 +288,9 @@ class LinksTest {
         "tg://resolve/extra?domain=durov",
         "tg://privatepost?channel=x&post=1",
         "tg://privatepost?channel=1",
+        "tg://openmessage",
+        "tg://openmessage?chat_id=x",
+        "tg://openmessage?user_id=0&chat_id=1",
         "tg://join",
         "tg://join?invite=",
         "tg://addstickers?set=",

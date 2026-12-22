@@ -86,6 +86,13 @@ public sealed interface TelegramLink {
         val option: String? = null,
     ) : TelegramLink
 
+    /**
+     * a chat the user already has, by its bare id: a person's or bot's ([user]), else a group's or channel's; at message
+     * [messageId] when the link names one, in the account of user [account] when it names one. `tg://openmessage`, which
+     * telegram android takes (`LaunchActivity.handleIntent`) and the documentation does not mention
+     */
+    public data class OpenChat(val id: Long, val user: Boolean, val messageId: Int? = null, val account: Long? = null) : TelegramLink
+
     /** a url and text to put into a chosen chat's input, see https://core.telegram.org/api/links#share-links */
     public data class Share(val url: String, val text: String? = null) : TelegramLink
 
@@ -416,6 +423,12 @@ private class LinkParser(private val query: Map<String, String>, private val lin
             "privatepost" -> {
                 val channel = value("channel")?.toLongOrNull()?.takeIf { it > 0 } ?: return null
                 message(TelegramLink.ChatRef.Private(channel), value("post") ?: return null, null)
+            }
+            "openmessage" -> {
+                fun id(name: String) = value(name)?.toLongOrNull()?.takeIf { it > 0 }
+                val user = value("user_id") != null
+                val chat = id(if (user) "user_id" else "chat_id") ?: return null
+                TelegramLink.OpenChat(chat, user, value("message_id")?.toIntOrNull()?.takeIf { it > 0 }, id("account_user_id"))
             }
             "join" -> slug("invite")?.let { TelegramLink.ChatInvite(it) }
             "addstickers" -> slug("set")?.let { TelegramLink.StickerSet(it) }
