@@ -241,6 +241,10 @@ holds across a suspension, so a caller whose thread does not run (a main thread 
 it. `disconnect()` and `close()` take the open sessions under it and tell each session to close without waiting for its
 connection; a session's temporary key is saved on the way if the storage's turn comes within 2 s (journal 0236)
 
+the storage is a copy of that state for the next start. a save that throws (a full disk) fails nothing: `TelegramClient.save`
+logs it and saves the session as it is by then again after 1 s, doubling to 60 s, until one lands, and once more on `close()`;
+`PeerCache` does the same with its peers (journal 0279)
+
 ## secret chats
 
 ```

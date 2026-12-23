@@ -749,7 +749,44 @@ public class TelegramClient(public val config: ClientConfig) {
         return true
     }
 
-    private suspend fun save() = config.storage.save(forStorage(synchronized(lock) { stored }))
+    /**
+     * the stored session written out, in the storage's turn. the client goes on from memory, the storage only holds it for the
+     * next start: one that takes no write now (a full disk, a busy key store) ends neither the work the save came with nor the
+     * client, and gets the session again until it takes it (journal 0279)
+     */
+    private suspend fun save() {
+        try {
+            config.storage.save(forStorage(synchronized(lock) { stored }))
+            unsaved = false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!unsaved) log("the session could not be saved, it is saved again until it is: $e")
+            unsaved = true
+            saveAgain()
+        }
+    }
+
+    // both changed in the storage's turn alone, so a save that fails as the job ends starts another
+    @Volatile
+    private var unsaved = false
+    private var savingAgain: Job? = null
+
+    private fun saveAgain() {
+        if (savingAgain != null) return
+        savingAgain = scope.launch {
+            var wait = MIN_SAVE_RETRY_MILLIS
+            while (true) {
+                delay(wait)
+                wait = minOf(wait * 2, MAX_SAVE_RETRY_MILLIS)
+                val landed = persistLock.withLock {
+                    if (unsaved) save()
+                    (!unsaved).also { if (it) savingAgain = null }
+                }
+                if (landed) break
+            }
+        }
+    }
 
     /**
      * a temporary key that may be used and stored: not expired, and not further ahead than its
@@ -1438,6 +1475,8 @@ public class TelegramClient(public val config: ClientConfig) {
         all.forEach { it.close() }
         extensions.values.forEach { it.close() }
         extensions.clear()
+        // what the storage refused so far gets one more try
+        if (unsaved) persistWithin(CLOSE_SAVE_WAIT_MILLIS)
         scope.cancel()
     }
 
@@ -1457,6 +1496,10 @@ public class TelegramClient(public val config: ClientConfig) {
 
         // how long a closing session waits for the storage's turn to keep its temporary key
         const val CLOSE_SAVE_WAIT_MILLIS = 2_000L
+
+        // how long after a save the storage refused the next one goes
+        const val MIN_SAVE_RETRY_MILLIS = 1_000L
+        const val MAX_SAVE_RETRY_MILLIS = 60_000L
 
         /** 401 errors that mean the authorization is gone, see https://core.telegram.org/api/errors#401-unauthorized */
         val LOGOUT_ERRORS = setOf(

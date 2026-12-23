@@ -177,7 +177,10 @@ public interface SessionStorage {
      */
     public suspend fun load(): StoredSession?
 
-    /** stores [session], replacing the previous one */
+    /**
+     * stores [session], replacing the previous one. what it throws ends nothing in the client, which goes on from memory and
+     * saves again, with the session as it is by then, until a save lands
+     */
     public suspend fun save(session: StoredSession)
 
     /** removes the stored session */

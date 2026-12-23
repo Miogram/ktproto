@@ -49,6 +49,7 @@ import cn.ellerotta.ktproto.tl.TlDecodeException
 import cn.ellerotta.ktproto.tl.TlFunction
 import cn.ellerotta.ktproto.tl.TlReader
 import cn.ellerotta.ktproto.tl.TlWriter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -160,7 +161,11 @@ public class PeerCache(
         started.launch {
             while (true) {
                 dirty.receive()
-                persist()
+                var wait = SAVE_INTERVAL
+                while (!saved()) {
+                    delay(wait)
+                    wait = minOf(wait * 2, MAX_SAVE_RETRY)
+                }
                 delay(SAVE_INTERVAL)
             }
         }
@@ -172,7 +177,19 @@ public class PeerCache(
         updates?.knownPeer = null
         val started = scope ?: return
         started.coroutineContext.job.cancelAndJoin()
-        if (synchronized(lock) { version != savedVersion }) persist()
+        if (synchronized(lock) { version != savedVersion }) saved()
+    }
+
+    // a storage that takes no write now (a full disk, a busy key store) keeps the peers saved before; they are learned from the
+    // answers all the same and saved again later, never the end of the cache
+    private suspend fun saved(): Boolean = try {
+        persist()
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        client.config.logger?.log("the peers could not be saved: $e")
+        false
     }
 
     /** whether [peer], a user or channel, is kept with its full access hash and not only from min constructors */
@@ -594,6 +611,9 @@ public class PeerCache(
     private companion object {
         const val FORMAT_VERSION = 1
         const val SAVE_INTERVAL = 1_000L
+
+        // the longest wait before peers the storage refused are saved again
+        const val MAX_SAVE_RETRY = 60_000L
 
         // far more than an account sees in practice: 2 to 4 mib saved
         const val MAX_PEERS = 50_000

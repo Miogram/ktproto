@@ -457,8 +457,7 @@ public class UpdatesManager(
         if (!known || !loggedIn || writeFailed || !handedOn()) return
         val last = snapshot()
         if (last == stateFlow.value) return
-        storage.save(last)
-        stateFlow.value = last
+        if (stored("saved") { storage.save(last) }) stateFlow.value = last
     }
 
     private fun now() = System.nanoTime() / 1_000_000

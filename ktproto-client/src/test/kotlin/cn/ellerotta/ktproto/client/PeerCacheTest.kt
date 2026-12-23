@@ -37,8 +37,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.security.KeyStoreException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.KeyGenerator
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -190,6 +193,42 @@ class PeerCacheTest {
         assertNull(foreign.inputPeer(PeerUser(501)))
         foreign.close()
         other.close()
+    }
+
+    @Test
+    fun peersAFullDiskDidNotTakeAreSavedOnceItDoes() = test { cluster ->
+        // journal 0279: a refused save ended the cache's saving, and the app with it
+        val full = AtomicBoolean(true)
+        val refused = AtomicInteger()
+        val kept = InMemoryPeerStorage()
+        val storage = object : PeerStorage by kept {
+            override suspend fun save(bytes: ByteArray) {
+                if (full.get()) {
+                    refused.incrementAndGet()
+                    throw IOException("No space left on device")
+                }
+                kept.save(bytes)
+            }
+        }
+        cluster.updates.message(501, "hi", push = false)
+        val client = loggedIn(cluster)
+        val peers = PeerCache(client, storage).also { it.start() }
+        client.dialogs()
+        // tried again by itself
+        eventually { refused.get().takeIf { it >= 2 } }
+        assertEquals(InputPeerUser(501, 501 * 3), peers.inputPeer(PeerUser(501)), "known all the same")
+        assertNull(kept.load())
+        full.set(false)
+        withTimeout(20_000) { while (kept.load() == null) delay(50) }
+        peers.close()
+        val restored = PeerCache(client, storage).also { it.start() }
+        assertEquals(InputPeerUser(501, 501 * 3), restored.inputPeer(PeerUser(501)))
+        // a close with peers the disk refuses still ends
+        full.set(true)
+        cluster.updates.message(502, "you", push = false)
+        client.dialogs()
+        restored.close()
+        client.close()
     }
 
     @Test

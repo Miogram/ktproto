@@ -44,6 +44,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -297,6 +298,52 @@ class TelegramClientTest {
         saving.complete(Unit)
         stuck.join()
         assertTrue(closed, "the close waited for a save that did not end")
+    }
+
+    @Test
+    fun aStorageThatTakesNoWriteEndsNoLoginAndGetsItOnceItDoes() = test { cluster ->
+        // a phone whose disk is full (journal 0279)
+        val full = AtomicBoolean(true)
+        val kept = InMemorySessionStorage(keepsTemporaryKeys = true)
+        val storage = object : SessionStorage by kept {
+            override suspend fun save(session: StoredSession) {
+                if (full.get()) throw IOException("No space left on device")
+                kept.save(session)
+            }
+        }
+        val client = TelegramClient(config(cluster, storage))
+        // the new auth key, its salts, the config and the login all fail to save
+        client.connect()
+        val user = client.login("9996625555")
+        assertEquals(user.id, client.userId)
+        assertEquals(user.id, (client.invoke(GetUsers(listOf(InputUserSelf))).single() as User).id)
+        assertNull(kept.load(), "nothing was written while the disk was full")
+        full.set(false)
+        // nothing else changes the session: it is saved again by itself
+        withTimeout(20_000) { while (kept.load()?.userId != user.id) delay(50) }
+        client.close()
+        val next = TelegramClient(config(cluster, storage))
+        next.connect()
+        assertEquals(user.id, (next.invoke(GetUsers(listOf(InputUserSelf))).single() as User).id, "the login lasts to the next start")
+        next.close()
+    }
+
+    @Test
+    fun aCloseSavesWhatTheStorageRefusedBefore() = test { cluster ->
+        val full = AtomicBoolean(true)
+        val kept = InMemorySessionStorage()
+        val storage = object : SessionStorage by kept {
+            override suspend fun save(session: StoredSession) {
+                if (full.get()) throw IOException("No space left on device")
+                kept.save(session)
+            }
+        }
+        val client = TelegramClient(config(cluster, storage))
+        client.connect()
+        val user = client.login("9996625555")
+        full.set(false)
+        client.close()
+        assertEquals(user.id, kept.load()?.userId)
     }
 
     @Test
